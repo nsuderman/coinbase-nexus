@@ -29,8 +29,8 @@ const SignalMap: React.FC<{
   const y = (v: number) => pad.t + (1 - Math.min(1, v / maxVol)) * plotH;
 
   return (
-    <div ref={ref} className="w-full">
-      <svg width={width} height={H} className="block">
+    <div ref={ref} className="w-full overflow-hidden">
+      <svg width={width} height={H} className="block max-w-full">
         {/* gate zones */}
         <rect x={pad.l} y={pad.t} width={x(-gate) - pad.l} height={plotH} fill="rgb(240 82 98 / 0.05)" />
         <rect x={x(gate)} y={pad.t} width={pad.l + plotW - x(gate)} height={plotH} fill="rgb(46 189 133 / 0.05)" />

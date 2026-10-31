@@ -82,9 +82,9 @@ export const TopBar: React.FC<Props> = ({
 
   return (
     <header className="sticky top-0 z-40 border-b border-line bg-canvas/85 backdrop-blur-xl">
-      <div className="mx-auto flex h-14 max-w-[1680px] items-center gap-2 px-4">
+      <div className="mx-auto flex h-14 max-w-[1680px] items-center gap-1.5 px-2.5 sm:gap-2 sm:px-4">
         {/* Brand mark */}
-        <div className="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-fg">
+        <div className="mr-0.5 hidden h-7 w-7 shrink-0 items-center justify-center rounded-md bg-fg sm:flex">
           <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" aria-hidden>
             <path d="M3 13V3l10 10V3" fill="none" stroke="#0a0b0d" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
@@ -92,13 +92,14 @@ export const TopBar: React.FC<Props> = ({
 
         {/* Workspace pop-down navigation */}
         <Popover
-          width="w-80"
+          width="sm:w-80"
+          mobileSheet
           trigger={({ open, toggle }) => (
             <button
               type="button"
               onClick={toggle}
               className={cn(
-                'flex h-8 items-center gap-2 rounded-md px-2 text-sm font-medium text-fg transition-colors hover:bg-hover',
+                'flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-fg transition-colors hover:bg-hover sm:gap-2 sm:text-sm',
                 open && 'bg-hover'
               )}
             >
@@ -129,7 +130,7 @@ export const TopBar: React.FC<Props> = ({
           )}
         </Popover>
 
-        <span className="mx-1 h-5 w-px bg-line" />
+        <span className="mx-0.5 hidden h-5 w-px bg-line sm:mx-1 sm:block" />
 
         <MarketSwitcher
           scanner={nexus.scanner}
@@ -137,17 +138,20 @@ export const TopBar: React.FC<Props> = ({
           onSelect={nexus.selectProduct}
         />
 
-        <div className="ml-auto flex items-center gap-1.5">
+        <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
           {/* Agent heartbeat → run log */}
           <button
             type="button"
             onClick={onShowRuns}
-            className="flex h-8 items-center gap-2 rounded-md px-2 text-xs text-fg-2 transition-colors hover:bg-hover"
+            className="flex h-8 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs text-fg-2 transition-colors hover:bg-hover sm:gap-2 sm:px-2"
             title={`Agent runs every ~${health.intervalS.toFixed(1)}s · Coinbase feed ${nexus.connected ? 'live' : 'reconnecting'} (${nexus.msgRate} msg/s) — click for run log`}
           >
             <Dot tone={health.tone} pulse={health.state === 'running'} />
             <span className="hidden sm:inline">Agent</span>
-            <span className={cn(health.state === 'stalled' ? 'text-down' : 'text-fg')}>{health.label}</span>
+            <span className={cn(health.state === 'stalled' ? 'text-down' : 'text-fg')}>
+              <span className="sm:hidden">{health.state === 'running' ? 'Live' : health.label}</span>
+              <span className="hidden sm:inline">{health.label}</span>
+            </span>
             {nexus.cycle && (
               <span className="num hidden text-fg-3 lg:inline">· {Math.round(health.ageS)}s ago</span>
             )}
@@ -172,13 +176,14 @@ export const TopBar: React.FC<Props> = ({
           {/* Auto-pilot */}
           <Popover
             align="right"
-            width="w-[340px]"
+            width="sm:w-[340px]"
+            mobileSheet
             trigger={({ open, toggle }) => (
               <button
                 type="button"
                 onClick={toggle}
                 className={cn(
-                  'flex h-8 items-center gap-2 rounded-md border px-2.5 text-xs font-medium transition-colors',
+                  'flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors sm:gap-2 sm:px-2.5',
                   autoOn
                     ? 'border-up/30 bg-up/10 text-up hover:bg-up/15'
                     : 'border-line bg-panel text-fg-2 hover:bg-hover',
@@ -188,7 +193,7 @@ export const TopBar: React.FC<Props> = ({
                 <Bot className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">Auto-pilot</span>
                 <span>{autoOn ? 'On' : 'Off'}</span>
-                <ChevronDown className="h-3 w-3 opacity-60" />
+                <ChevronDown className="hidden h-3 w-3 opacity-60 sm:block" />
               </button>
             )}
           >
@@ -197,11 +202,11 @@ export const TopBar: React.FC<Props> = ({
             )}
           </Popover>
 
-          {/* Paper / Live mode */}
+          {/* Paper / Live mode (available inside Account menu on small screens) */}
           <button
             type="button"
             onClick={onOpenKeys}
-            className="flex h-8 items-center rounded-md px-1.5 transition-colors hover:bg-hover"
+            className="hidden h-8 items-center rounded-md px-1.5 transition-colors hover:bg-hover md:flex"
             title="Execution mode & Coinbase API keys"
           >
             <Badge tone={p?.trading_mode === 'LIVE' ? 'down' : 'neutral'}>
@@ -209,7 +214,16 @@ export const TopBar: React.FC<Props> = ({
             </Badge>
           </button>
 
-          {/* Ask Spark */}
+          {/* Ask Spark (compact icon on mobile, full button on sm+) */}
+          <button
+            type="button"
+            onClick={onOpenAsk}
+            aria-label="Ask Spark"
+            title="Ask Spark"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-line bg-raised text-fg-2 transition-colors hover:bg-hover hover:text-fg sm:hidden"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+          </button>
           <Button size="sm" variant="secondary" onClick={onOpenAsk} className="hidden sm:inline-flex">
             <Sparkles />
             Ask Spark
@@ -219,12 +233,13 @@ export const TopBar: React.FC<Props> = ({
           {/* Account */}
           <Popover
             align="right"
-            width="w-64"
+            width="sm:w-64"
+            mobileSheet
             trigger={({ toggle }) => (
               <button
                 type="button"
                 onClick={toggle}
-                className="ml-1 flex h-8 w-8 items-center justify-center rounded-full bg-raised text-2xs font-semibold text-fg-2 ring-1 ring-line transition hover:ring-line-strong"
+                className="ml-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-raised text-2xs font-semibold text-fg-2 ring-1 ring-line transition hover:ring-line-strong sm:ml-1"
                 aria-label="Account menu"
               >
                 {user?.picture ? (

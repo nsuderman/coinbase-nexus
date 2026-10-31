@@ -146,7 +146,7 @@ export const ReasoningPanel: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
               )}
             </p>
 
-            <div className="mt-3 grid grid-cols-4 gap-px overflow-hidden rounded-md border border-line bg-line">
+            <div className="mt-3 grid grid-cols-2 gap-px overflow-hidden rounded-md border border-line bg-line sm:grid-cols-4">
               {[
                 ['Leverage', d.recommended_leverage !== undefined ? `${d.recommended_leverage}x` : '—'],
                 ['Stop', d.stop_loss_pct !== undefined ? `${d.stop_loss_pct}%` : '—'],

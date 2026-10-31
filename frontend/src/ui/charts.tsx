@@ -7,10 +7,15 @@ import { cn } from '../lib/cn';
 
 export function useMeasuredWidth<T extends HTMLElement = HTMLDivElement>(fallback = 600) {
   const ref = useRef<T>(null);
-  const [width, setWidth] = useState(fallback);
+  const [width, setWidth] = useState(() =>
+    typeof window !== 'undefined' ? Math.max(220, Math.min(fallback, window.innerWidth - 36)) : fallback
+  );
   useEffect(() => {
     const el = ref.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
+    if (!el) return;
+    const initial = el.clientWidth;
+    if (initial > 40) setWidth(Math.round(initial));
+    if (typeof ResizeObserver === 'undefined') return;
     const obs = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect.width ?? 0;
       if (w > 40) setWidth(Math.round(w));
@@ -304,7 +309,7 @@ export const AreaChart: React.FC<{
   const hp = hover !== null ? data[hover] : null;
 
   return (
-    <div ref={ref} className="relative w-full">
+    <div ref={ref} className="relative w-full overflow-hidden">
       {data.length < 2 ? (
         <div
           className="flex items-center justify-center text-xs text-fg-3"
@@ -316,7 +321,7 @@ export const AreaChart: React.FC<{
         <svg
           width={width}
           height={height}
-          className="block"
+          className="block max-w-full"
           onMouseLeave={() => setHover(null)}
           onMouseMove={(e) => {
             const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect();

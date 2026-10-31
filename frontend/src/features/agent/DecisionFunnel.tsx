@@ -54,7 +54,7 @@ export const DecisionFunnel: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
         <div className="space-y-4">
           <div className="space-y-2">
             {steps.map((s) => (
-              <div key={s.label} className="grid grid-cols-[132px_1fr_28px] items-center gap-3">
+              <div key={s.label} className="grid grid-cols-[116px_1fr_28px] items-center gap-2.5 sm:grid-cols-[132px_1fr_28px] sm:gap-3">
                 <span className="truncate text-xs text-fg-2">{s.label}</span>
                 <div className="h-5 rounded-sm bg-white/[0.03]">
                   <div
@@ -89,7 +89,7 @@ export const DecisionFunnel: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
           </div>
 
           <div>
-            <div className="mb-1.5 grid grid-cols-[minmax(0,1fr)_52px_minmax(0,1fr)_96px] gap-3 text-2xs text-fg-3">
+            <div className="mb-1.5 grid grid-cols-[minmax(0,1.15fr)_40px_minmax(0,1fr)_auto] gap-2 text-2xs text-fg-3 sm:grid-cols-[minmax(0,1fr)_52px_minmax(0,1fr)_96px] sm:gap-3">
               <span>Top candidates</span>
               <span>Side</span>
               <span>Conviction vs gate</span>
@@ -104,7 +104,7 @@ export const DecisionFunnel: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
                     key={cand.product_id}
                     type="button"
                     onClick={() => nexus.selectProduct(cand.product_id)}
-                    className="grid w-full grid-cols-[minmax(0,1fr)_52px_minmax(0,1fr)_96px] items-center gap-3 py-2 text-left transition-colors hover:bg-white/[0.02]"
+                    className="grid w-full grid-cols-[minmax(0,1.15fr)_40px_minmax(0,1fr)_auto] items-center gap-2 py-2 text-left transition-colors hover:bg-white/[0.02] sm:grid-cols-[minmax(0,1fr)_52px_minmax(0,1fr)_96px] sm:gap-3"
                   >
                     <span className="flex min-w-0 items-center gap-2">
                       <CoinMark symbol={root} size={18} />

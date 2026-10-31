@@ -39,7 +39,7 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
   const [hover, setHover] = useState<{ idx: number; y: number } | null>(null);
 
   const toolbar = (
-    <div className="flex items-center gap-1.5">
+    <div className="flex flex-wrap items-center gap-1.5">
       <Segmented<Timeframe>
         value={timeframe}
         onChange={onTimeframe}
@@ -66,7 +66,7 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
             )}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
-            Indicators
+            <span className="hidden xs:inline">Indicators</span>
           </button>
         )}
       >
@@ -170,15 +170,15 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
 
   if (!chartData || !geom) {
     return (
-      <div ref={ref} className="rounded-lg border border-line bg-panel">
-        <div className="flex h-11 items-center justify-between border-b border-line px-4">
-          <Skeleton className="h-4 w-40" />
+      <section ref={ref} className="min-w-0 overflow-hidden rounded-lg border border-line bg-panel">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2 sm:px-4">
+          <Skeleton className="h-4 w-32" />
           {toolbar}
         </div>
-        <div className="p-4">
+        <div className="p-3 sm:p-4">
           <Skeleton className="h-[420px] w-full" />
         </div>
-      </div>
+      </section>
     );
   }
 
@@ -222,8 +222,8 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
   );
 
   return (
-    <section ref={ref} className="min-w-0 rounded-lg border border-line bg-panel">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2">
+    <section ref={ref} className="min-w-0 overflow-hidden rounded-lg border border-line bg-panel">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2 sm:px-4">
         <div className="num flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-fg-3">
           <span className="text-fg-2">{timeLabel(insp.time)}</span>
           <span>
@@ -256,7 +256,7 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
       <svg
         width={width}
         height={g.height}
-        className="block cursor-crosshair select-none"
+        className="block max-w-full cursor-crosshair select-none"
         onMouseLeave={() => setHover(null)}
         onMouseMove={(e) => {
           const r = (e.currentTarget as SVGSVGElement).getBoundingClientRect();

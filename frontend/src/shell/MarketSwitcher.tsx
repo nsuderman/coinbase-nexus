@@ -73,7 +73,7 @@ export const MarketSwitcher: React.FC<Props> = ({
   const up = (current?.change_24h_pct ?? 0) >= 0;
 
   return (
-    <div ref={ref} className="relative">
+    <div ref={ref} className="relative min-w-0">
       {variant === 'large' ? (
         <button
           type="button"
@@ -101,12 +101,17 @@ export const MarketSwitcher: React.FC<Props> = ({
           type="button"
           onClick={() => setOpen((o) => !o)}
           className={cn(
-            'flex h-8 items-center gap-2 rounded-md border border-line bg-panel pl-1.5 pr-2 transition-colors hover:border-line-strong hover:bg-hover',
+            'flex h-8 min-w-0 items-center gap-1.5 rounded-md border border-line bg-panel pl-1.5 pr-1.5 transition-colors hover:border-line-strong hover:bg-hover sm:gap-2 sm:pr-2',
             open && 'border-line-strong bg-hover'
           )}
         >
-          <CoinMark symbol={current?.root_symbol || '—'} size={20} />
-          <span className="text-sm font-medium text-fg">{current?.display_name || 'Market'}</span>
+          <CoinMark symbol={current?.root_symbol || '—'} size={18} />
+          <span className="truncate text-xs font-medium text-fg sm:hidden">
+            {current?.root_symbol || 'Mkt'}
+          </span>
+          <span className="hidden truncate text-sm font-medium text-fg sm:inline">
+            {current?.display_name || 'Market'}
+          </span>
           <span className="num hidden text-sm text-fg-2 md:inline">
             {current ? formatPrice(current.price) : ''}
           </span>
@@ -115,12 +120,12 @@ export const MarketSwitcher: React.FC<Props> = ({
               {formatPct(current.change_24h_pct)}
             </span>
           )}
-          <ChevronDown className="h-3.5 w-3.5 text-fg-3" />
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-fg-3" />
         </button>
       )}
 
       {open && (
-        <div className="absolute left-0 top-full z-50 mt-1.5 w-[380px] max-w-[calc(100vw-24px)] animate-fade-in rounded-lg bg-raised shadow-pop">
+        <div className="z-50 animate-fade-in rounded-lg bg-raised shadow-pop max-sm:fixed max-sm:inset-x-3 max-sm:top-[60px] max-sm:w-auto sm:absolute sm:left-0 sm:top-full sm:mt-1.5 sm:w-[380px] sm:max-w-[calc(100vw-24px)]">
           <div className="flex items-center gap-2 border-b border-line px-3">
             <Search className="h-4 w-4 shrink-0 text-fg-3" />
             <input

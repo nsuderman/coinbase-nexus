@@ -59,9 +59,9 @@ export const Panel: React.FC<PanelProps> = ({
   bodyClassName,
   flush,
 }) => (
-  <section className={cn('rounded-lg border border-line bg-panel min-w-0', className)}>
+  <section className={cn('min-w-0 rounded-lg border border-line bg-panel', className)}>
     {(title || actions) && (
-      <header className="flex h-11 items-center justify-between gap-3 border-b border-line px-4">
+      <header className="flex min-h-[44px] flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-1.5 sm:px-4">
         <div className="flex min-w-0 items-center gap-2">
           {icon && <span className="text-fg-3 [&>svg]:h-3.5 [&>svg]:w-3.5">{icon}</span>}
           {title && <h2 className="truncate text-sm font-medium text-fg">{title}</h2>}
@@ -69,10 +69,10 @@ export const Panel: React.FC<PanelProps> = ({
             <span className="hidden truncate text-xs text-fg-3 sm:inline">{description}</span>
           )}
         </div>
-        {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
+        {actions && <div className="flex shrink-0 flex-wrap items-center gap-1.5">{actions}</div>}
       </header>
     )}
-    <div className={cn(!flush && 'p-4', bodyClassName)}>{children}</div>
+    <div className={cn(!flush && 'p-3 sm:p-4', bodyClassName)}>{children}</div>
   </section>
 );
 
@@ -316,12 +316,14 @@ export function Popover({
   children,
   align = 'left',
   width = 'w-72',
+  mobileSheet = false,
   className,
 }: {
   trigger: (state: { open: boolean; toggle: () => void }) => React.ReactNode;
   children: (close: () => void) => React.ReactNode;
   align?: 'left' | 'right';
   width?: string;
+  mobileSheet?: boolean;
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -336,8 +338,11 @@ export function Popover({
       {open && (
         <div
           className={cn(
-            'absolute top-full z-50 mt-1.5 animate-fade-in rounded-lg bg-raised p-1 shadow-pop',
-            align === 'right' ? 'right-0' : 'left-0',
+            'z-50 animate-fade-in rounded-lg bg-raised p-1 shadow-pop max-w-[calc(100vw-24px)]',
+            mobileSheet
+              ? 'max-sm:fixed max-sm:inset-x-3 max-sm:top-[60px] max-sm:w-auto sm:absolute sm:top-full sm:mt-1.5'
+              : 'absolute top-full mt-1.5',
+            align === 'right' ? (mobileSheet ? 'sm:right-0' : 'right-0') : mobileSheet ? 'sm:left-0' : 'left-0',
             width,
             className
           )}

@@ -1,0 +1,500 @@
+"""SQLite WAL persistence layer for portfolio, positions, trades, and DGX Spark decisions."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from backend.config import DATA_DIR, settings
+
+DB_PATH = DATA_DIR / "nexus_quant.db"
+_lock = threading.RLock()
+
+
+def get_conn() -> sqlite3.Connection:
+    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False, timeout=15.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA synchronous = NORMAL;")
+    return conn
+
+
+_conn = get_conn()
+
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "auto_pilot_enabled": True,
+    "trading_mode": settings.trading_mode or "PAPER",
+    "prefer_derivatives": True,
+    "allow_spot": True,
+    "max_open_positions": 6,
+    "default_notional_usd": 2500.0,
+    "default_leverage": 4.0,
+    "max_leverage": 10.0,
+    "stop_loss_pct": 1.35,
+    "take_profit_pct": 2.85,
+    "trailing_stop_pct": 0.90,
+    "min_alpha_score": 52.0,
+    "spark_gate_enabled": True,
+    "spark_eval_interval_sec": 35,
+    "strategies": {
+        "VOL_BREAKOUT_PERP": {
+            "id": "VOL_BREAKOUT_PERP",
+            "name": "Volatility Expansion & Momentum Perp",
+            "description": "Enters LONG or SHORT on CDE Perpetual Futures when ATR volatility expands with aligned L2 Orderbook Imbalance & Tape Delta.",
+            "enabled": True,
+            "weight": 0.35,
+            "target_type": "PERP_FUTURE",
+        },
+        "ZSCORE_STAT_ARB": {
+            "id": "ZSCORE_STAT_ARB",
+            "name": "Z-Score Statistical Mean Reversion",
+            "description": "Shorts extreme +2.1σ Bollinger/VWAP extensions with RSI exhaustion; Longs -2.1σ capitulation flushes.",
+            "enabled": True,
+            "weight": 0.25,
+            "target_type": "PERP_FUTURE",
+        },
+        "BASIS_FUNDING_CARRY": {
+            "id": "BASIS_FUNDING_CARRY",
+            "name": "Perp-Spot Basis & Funding Dislocation",
+            "description": "Captures basis convergence and funding rate skew between Coinbase CDE Perpetuals and Spot Index.",
+            "enabled": True,
+            "weight": 0.15,
+            "target_type": "PERP_FUTURE",
+        },
+        "SPARK_NEURAL_ALPHA": {
+            "id": "SPARK_NEURAL_ALPHA",
+            "name": "DGX Spark Neural Quant Co-Pilot",
+            "description": "Autonomous regime classification & multi-factor synthesis powered by Qwen3.8-Flash-Next on NVIDIA GB10.",
+            "enabled": True,
+            "weight": 0.25,
+            "target_type": "BOTH",
+        },
+    },
+}
+
+
+def init_db() -> None:
+    with _lock:
+        _conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS kv_store (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS positions (
+                id TEXT PRIMARY KEY,
+                product_id TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                contract_type TEXT NOT NULL, -- 'PERP_FUTURE' or 'SPOT'
+                side TEXT NOT NULL,          -- 'LONG' or 'SHORT'
+                contracts REAL NOT NULL,
+                contract_size REAL NOT NULL,
+                base_quantity REAL NOT NULL,
+                leverage REAL NOT NULL,
+                entry_price REAL NOT NULL,
+                mark_price REAL NOT NULL,
+                notional_usd REAL NOT NULL,
+                margin_used_usd REAL NOT NULL,
+                stop_loss REAL NOT NULL,
+                take_profit REAL NOT NULL,
+                high_watermark_price REAL NOT NULL,
+                unrealized_pnl REAL NOT NULL DEFAULT 0.0,
+                unrealized_pnl_pct REAL NOT NULL DEFAULT 0.0,
+                strategy_id TEXT NOT NULL,
+                alpha_score REAL NOT NULL DEFAULT 0.0,
+                spark_conviction REAL NOT NULL DEFAULT 0.0,
+                spark_rationale TEXT NOT NULL DEFAULT '',
+                opened_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS trades (
+                id TEXT PRIMARY KEY,
+                product_id TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                contract_type TEXT NOT NULL,
+                action TEXT NOT NULL,       -- 'OPEN_LONG', 'OPEN_SHORT', 'CLOSE_LONG', 'CLOSE_SHORT'
+                side TEXT NOT NULL,         -- 'BUY' or 'SELL'
+                position_side TEXT NOT NULL,-- 'LONG' or 'SHORT'
+                price REAL NOT NULL,
+                base_quantity REAL NOT NULL,
+                contracts REAL NOT NULL,
+                notional_usd REAL NOT NULL,
+                leverage REAL NOT NULL,
+                fee_usd REAL NOT NULL,
+                realized_pnl REAL NOT NULL DEFAULT 0.0,
+                realized_pnl_pct REAL NOT NULL DEFAULT 0.0,
+                strategy_id TEXT NOT NULL,
+                alpha_score REAL NOT NULL DEFAULT 0.0,
+                spark_conviction REAL NOT NULL DEFAULT 0.0,
+                rationale TEXT NOT NULL DEFAULT '',
+                venue TEXT NOT NULL DEFAULT 'PAPER_SIM',
+                created_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS spark_decisions (
+                id TEXT PRIMARY KEY,
+                trigger_source TEXT NOT NULL,
+                model TEXT NOT NULL,
+                regime TEXT NOT NULL,
+                product_id TEXT NOT NULL,
+                action TEXT NOT NULL,       -- 'LONG', 'SHORT', 'CLOSE', 'HOLD'
+                conviction REAL NOT NULL,
+                recommended_leverage REAL NOT NULL,
+                stop_loss_pct REAL NOT NULL,
+                take_profit_pct REAL NOT NULL,
+                thesis TEXT NOT NULL,
+                risk_notes TEXT NOT NULL,
+                quant_snapshot_json TEXT NOT NULL,
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                latency_ms INTEGER NOT NULL DEFAULT 0,
+                executed INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS equity_history (
+                ts REAL PRIMARY KEY,
+                total_equity REAL NOT NULL,
+                cash_balance REAL NOT NULL,
+                margin_used REAL NOT NULL,
+                unrealized_pnl REAL NOT NULL,
+                realized_pnl REAL NOT NULL,
+                btc_price REAL NOT NULL
+            );
+            """
+        )
+        _conn.commit()
+
+        # Initialize default portfolio & config if absent
+        if get_kv("portfolio") is None:
+            set_kv(
+                "portfolio",
+                {
+                    "initial_capital": 50000.0,
+                    "cash_balance": 50000.0,
+                    "realized_pnl": 0.0,
+                    "total_fees": 0.0,
+                    "win_count": 0,
+                    "loss_count": 0,
+                    "peak_equity": 50000.0,
+                    "max_drawdown_pct": 0.0,
+                    "created_at": time.time(),
+                },
+            )
+        if get_kv("algo_config") is None:
+            set_kv("algo_config", DEFAULT_CONFIG)
+
+
+def get_kv(key: str, default: Any = None) -> Any:
+    with _lock:
+        row = _conn.execute(
+            "SELECT value_json FROM kv_store WHERE key = ?", (key,)
+        ).fetchone()
+        if not row:
+            return default
+        try:
+            return json.loads(row["value_json"])
+        except Exception:
+            return default
+
+
+def set_kv(key: str, value: Any) -> None:
+    with _lock:
+        _conn.execute(
+            """
+            INSERT INTO kv_store (key, value_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value_json = excluded.value_json,
+                updated_at = excluded.updated_at
+            """,
+            (key, json.dumps(value), time.time()),
+        )
+        _conn.commit()
+
+
+def list_positions() -> list[dict[str, Any]]:
+    with _lock:
+        rows = _conn.execute(
+            "SELECT * FROM positions ORDER BY opened_at DESC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def upsert_position(pos: dict[str, Any]) -> None:
+    with _lock:
+        _conn.execute(
+            """
+            INSERT INTO positions (
+                id, product_id, display_name, contract_type, side,
+                contracts, contract_size, base_quantity, leverage,
+                entry_price, mark_price, notional_usd, margin_used_usd,
+                stop_loss, take_profit, high_watermark_price,
+                unrealized_pnl, unrealized_pnl_pct, strategy_id,
+                alpha_score, spark_conviction, spark_rationale,
+                opened_at, updated_at
+            ) VALUES (
+                :id, :product_id, :display_name, :contract_type, :side,
+                :contracts, :contract_size, :base_quantity, :leverage,
+                :entry_price, :mark_price, :notional_usd, :margin_used_usd,
+                :stop_loss, :take_profit, :high_watermark_price,
+                :unrealized_pnl, :unrealized_pnl_pct, :strategy_id,
+                :alpha_score, :spark_conviction, :spark_rationale,
+                :opened_at, :updated_at
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                contracts = excluded.contracts,
+                base_quantity = excluded.base_quantity,
+                entry_price = excluded.entry_price,
+                mark_price = excluded.mark_price,
+                notional_usd = excluded.notional_usd,
+                margin_used_usd = excluded.margin_used_usd,
+                stop_loss = excluded.stop_loss,
+                take_profit = excluded.take_profit,
+                high_watermark_price = excluded.high_watermark_price,
+                unrealized_pnl = excluded.unrealized_pnl,
+                unrealized_pnl_pct = excluded.unrealized_pnl_pct,
+                updated_at = excluded.updated_at
+            """,
+            pos,
+        )
+        _conn.commit()
+
+
+def delete_position(pos_id: str) -> None:
+    with _lock:
+        _conn.execute("DELETE FROM positions WHERE id = ?", (pos_id,))
+        _conn.commit()
+
+
+def insert_trade(trade: dict[str, Any]) -> None:
+    with _lock:
+        _conn.execute(
+            """
+            INSERT INTO trades (
+                id, product_id, display_name, contract_type, action,
+                side, position_side, price, base_quantity, contracts,
+                notional_usd, leverage, fee_usd, realized_pnl,
+                realized_pnl_pct, strategy_id, alpha_score,
+                spark_conviction, rationale, venue, created_at
+            ) VALUES (
+                :id, :product_id, :display_name, :contract_type, :action,
+                :side, :position_side, :price, :base_quantity, :contracts,
+                :notional_usd, :leverage, :fee_usd, :realized_pnl,
+                :realized_pnl_pct, :strategy_id, :alpha_score,
+                :spark_conviction, :rationale, :venue, :created_at
+            )
+            """,
+            trade,
+        )
+        _conn.commit()
+
+
+def list_trades(limit: int = 80) -> list[dict[str, Any]]:
+    with _lock:
+        rows = _conn.execute(
+            "SELECT * FROM trades ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def insert_spark_decision(dec: dict[str, Any]) -> None:
+    with _lock:
+        _conn.execute(
+            """
+            INSERT INTO spark_decisions (
+                id, trigger_source, model, regime, product_id, action,
+                conviction, recommended_leverage, stop_loss_pct, take_profit_pct,
+                thesis, risk_notes, quant_snapshot_json, prompt_tokens,
+                completion_tokens, latency_ms, executed, created_at
+            ) VALUES (
+                :id, :trigger_source, :model, :regime, :product_id, :action,
+                :conviction, :recommended_leverage, :stop_loss_pct, :take_profit_pct,
+                :thesis, :risk_notes, :quant_snapshot_json, :prompt_tokens,
+                :completion_tokens, :latency_ms, :executed, :created_at
+            )
+            """,
+            dec,
+        )
+        _conn.commit()
+
+
+def list_spark_decisions(limit: int = 30) -> list[dict[str, Any]]:
+    with _lock:
+        rows = _conn.execute(
+            "SELECT * FROM spark_decisions ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["quant_snapshot"] = json.loads(d.pop("quant_snapshot_json", "{}"))
+            except Exception:
+                d["quant_snapshot"] = {}
+            out.append(d)
+        return out
+
+
+def record_equity_snapshot(
+    total_equity: float,
+    cash_balance: float,
+    margin_used: float,
+    unrealized_pnl: float,
+    realized_pnl: float,
+    btc_price: float,
+) -> None:
+    now = time.time()
+    with _lock:
+        _conn.execute(
+            """
+            INSERT OR REPLACE INTO equity_history (
+                ts, total_equity, cash_balance, margin_used,
+                unrealized_pnl, realized_pnl, btc_price
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                now,
+                round(total_equity, 2),
+                round(cash_balance, 2),
+                round(margin_used, 2),
+                round(unrealized_pnl, 2),
+                round(realized_pnl, 2),
+                round(btc_price, 2),
+            ),
+        )
+        # Keep recent 1500 points
+        _conn.execute(
+            """
+            DELETE FROM equity_history
+            WHERE ts NOT IN (
+                SELECT ts FROM equity_history ORDER BY ts DESC LIMIT 1500
+            )
+            """
+        )
+        _conn.commit()
+
+
+def get_equity_history(limit: int = 240) -> list[dict[str, Any]]:
+    with _lock:
+        rows = _conn.execute(
+            "SELECT * FROM equity_history ORDER BY ts DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+
+def get_performance_analytics() -> dict[str, Any]:
+    """Compute comprehensive SQLite trade performance analytics across strategies and instruments."""
+    with _lock:
+        all_trades = [
+            dict(r)
+            for r in _conn.execute(
+                "SELECT * FROM trades ORDER BY created_at DESC"
+            ).fetchall()
+        ]
+        closed_trades = [t for t in all_trades if t["action"].startswith("CLOSE_")]
+
+        gross_profit = sum(
+            float(t["realized_pnl"]) for t in closed_trades if float(t["realized_pnl"]) > 0
+        )
+        gross_loss = abs(
+            sum(
+                float(t["realized_pnl"])
+                for t in closed_trades
+                if float(t["realized_pnl"]) < 0
+            )
+        )
+        wins = [t for t in closed_trades if float(t["realized_pnl"]) >= 0]
+        losses = [t for t in closed_trades if float(t["realized_pnl"]) < 0]
+
+        avg_win = (gross_profit / len(wins)) if wins else 0.0
+        avg_loss = -(gross_loss / len(losses)) if losses else 0.0
+        profit_factor = (
+            round(gross_profit / gross_loss, 2)
+            if gross_loss > 0
+            else (99.9 if gross_profit > 0 else 0.0)
+        )
+        expectancy = (
+            round((gross_profit - gross_loss) / len(closed_trades), 2)
+            if closed_trades
+            else 0.0
+        )
+
+        # Breakdown by strategy
+        by_strategy: dict[str, dict[str, Any]] = {}
+        for t in all_trades:
+            sid = t["strategy_id"]
+            st = by_strategy.setdefault(
+                sid,
+                {
+                    "strategy_id": sid,
+                    "entries": 0,
+                    "closed": 0,
+                    "wins": 0,
+                    "losses": 0,
+                    "net_pnl": 0.0,
+                    "fees_usd": 0.0,
+                },
+            )
+            st["fees_usd"] = round(st["fees_usd"] + float(t["fee_usd"]), 2)
+            if t["action"].startswith("OPEN_"):
+                st["entries"] += 1
+            elif t["action"].startswith("CLOSE_"):
+                st["closed"] += 1
+                pnl = float(t["realized_pnl"])
+                st["net_pnl"] = round(st["net_pnl"] + pnl, 2)
+                if pnl >= 0:
+                    st["wins"] += 1
+                else:
+                    st["losses"] += 1
+
+        # Breakdown by coin / instrument
+        by_product: dict[str, dict[str, Any]] = {}
+        for t in all_trades:
+            pid = t["product_id"]
+            pr = by_product.setdefault(
+                pid,
+                {
+                    "product_id": pid,
+                    "display_name": t["display_name"],
+                    "trades": 0,
+                    "closed": 0,
+                    "wins": 0,
+                    "net_pnl": 0.0,
+                    "fees_usd": 0.0,
+                },
+            )
+            pr["trades"] += 1
+            pr["fees_usd"] = round(pr["fees_usd"] + float(t["fee_usd"]), 2)
+            if t["action"].startswith("CLOSE_"):
+                pr["closed"] += 1
+                pnl = float(t["realized_pnl"])
+                pr["net_pnl"] = round(pr["net_pnl"] + pnl, 2)
+                if pnl >= 0:
+                    pr["wins"] += 1
+
+        return {
+            "db_path": str(DB_PATH),
+            "total_executions": len(all_trades),
+            "closed_trades_count": len(closed_trades),
+            "gross_profit_usd": round(gross_profit, 2),
+            "gross_loss_usd": round(gross_loss, 2),
+            "avg_win_usd": round(avg_win, 2),
+            "avg_loss_usd": round(avg_loss, 2),
+            "profit_factor": profit_factor,
+            "expectancy_usd": expectancy,
+            "by_strategy": list(by_strategy.values()),
+            "by_product": sorted(
+                by_product.values(), key=lambda x: x["net_pnl"], reverse=True
+            ),
+        }
+
+
+init_db()

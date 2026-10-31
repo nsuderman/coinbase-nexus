@@ -1,0 +1,822 @@
+"""Autonomous Quantitative Execution Engine, Position Manager, and Risk Guardian."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+import time
+from collections import deque
+from typing import Any, Callable
+
+from backend.coinbase_client import INSTRUMENT_MAP, market_hub
+from backend.config import settings
+from backend.db import (
+    DEFAULT_CONFIG,
+    delete_position,
+    get_equity_history,
+    get_kv,
+    get_performance_analytics,
+    insert_trade,
+    list_positions,
+    list_trades,
+    record_equity_snapshot,
+    set_kv,
+    upsert_position,
+)
+from backend.quant_engine import quant_engine
+from backend.spark_service import spark_service
+
+logger = logging.getLogger(__name__)
+
+
+class AlgoTraderEngine:
+    """Manages autonomous strategy execution, live LONG/SHORT positions, and risk brackets."""
+
+    def __init__(self) -> None:
+        self.config: dict[str, Any] = get_kv("algo_config") or dict(DEFAULT_CONFIG)
+        self.activity_log: deque[dict[str, Any]] = deque(maxlen=100)
+        self.last_algo_cycle_ts: float = time.time()
+        self.algo_cycle_count: int = 0
+        self.risk_checks_count: int = 0
+        self.last_risk_check_ts: float = time.time()
+        self.last_trade_ts: float = 0.0
+        self.last_cycle_report: dict[str, Any] | None = None
+        self._broadcaster: Callable[[dict[str, Any]], Any] | None = None
+        self._lock = asyncio.Lock()
+
+        self._log_event(
+            "SYSTEM",
+            "INFO",
+            "Nexus Quant Autonomous Execution Engine & Risk Guardian initialized.",
+        )
+
+    def set_broadcaster(self, fn: Callable[[dict[str, Any]], Any]) -> None:
+        self._broadcaster = fn
+
+    async def _broadcast(self, payload: dict[str, Any]) -> None:
+        if self._broadcaster:
+            try:
+                res = self._broadcaster(payload)
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception:
+                pass
+
+    def _log_event(
+        self, subsystem: str, level: str, message: str, meta: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        ev = {
+            "id": f"ev-{int(time.time() * 1000)}-{secrets.token_hex(2)}",
+            "subsystem": subsystem,
+            "level": level,
+            "message": message,
+            "meta": meta or {},
+            "ts": time.time(),
+        }
+        self.activity_log.appendleft(ev)
+        return ev
+
+    def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
+        cur = get_kv("algo_config") or dict(DEFAULT_CONFIG)
+        for k, v in patch.items():
+            if k == "strategies" and isinstance(v, dict):
+                cur_strats = cur.get("strategies", {})
+                for sk, sv in v.items():
+                    if sk in cur_strats and isinstance(sv, dict):
+                        cur_strats[sk].update(sv)
+                    else:
+                        cur_strats[sk] = sv
+                cur["strategies"] = cur_strats
+            else:
+                cur[k] = v
+        if "trading_mode" in patch:
+            mode = str(patch["trading_mode"]).upper()
+            cur["trading_mode"] = mode
+            settings.update_env({"TRADING_MODE": mode})
+        self.config = cur
+        set_kv("algo_config", cur)
+        self._log_event(
+            "ALGO_ENGINE",
+            "INFO",
+            f"Updated algorithm configuration (AutoPilot={'ON' if cur.get('auto_pilot_enabled') else 'PAUSED'}, Mode={cur.get('trading_mode')}).",
+        )
+        return cur
+
+    def get_portfolio_summary(self) -> dict[str, Any]:
+        port = get_kv("portfolio") or {
+            "initial_capital": 50000.0,
+            "cash_balance": 50000.0,
+            "realized_pnl": 0.0,
+            "total_fees": 0.0,
+            "win_count": 0,
+            "loss_count": 0,
+            "peak_equity": 50000.0,
+            "max_drawdown_pct": 0.0,
+        }
+        positions = list_positions()
+        margin_used = sum(float(p["margin_used_usd"]) for p in positions)
+        unrealized_pnl = sum(float(p["unrealized_pnl"]) for p in positions)
+        gross_notional = sum(float(p["notional_usd"]) for p in positions)
+        long_notional = sum(
+            float(p["notional_usd"]) for p in positions if p["side"] == "LONG"
+        )
+        short_notional = sum(
+            float(p["notional_usd"]) for p in positions if p["side"] == "SHORT"
+        )
+
+        cash_balance = float(port["cash_balance"])
+        total_equity = cash_balance + margin_used + unrealized_pnl
+        initial_cap = float(port.get("initial_capital") or 50000.0)
+        total_return_usd = total_equity - initial_cap
+        total_return_pct = (total_return_usd / initial_cap) * 100.0 if initial_cap > 0 else 0.0
+
+        peak = max(float(port.get("peak_equity") or initial_cap), total_equity)
+        dd_pct = ((peak - total_equity) / peak) * 100.0 if peak > 0 else 0.0
+        max_dd = max(float(port.get("max_drawdown_pct") or 0.0), dd_pct)
+        if peak > float(port.get("peak_equity") or 0.0) or max_dd > float(
+            port.get("max_drawdown_pct") or 0.0
+        ):
+            port["peak_equity"] = peak
+            port["max_drawdown_pct"] = max_dd
+            set_kv("portfolio", port)
+
+        wins = int(port.get("win_count") or 0)
+        losses = int(port.get("loss_count") or 0)
+        total_closed = wins + losses
+        win_rate_pct = (wins / total_closed) * 100.0 if total_closed > 0 else 0.0
+
+        return {
+            "initial_capital": round(initial_cap, 2),
+            "total_equity": round(total_equity, 2),
+            "available_cash": round(cash_balance, 2),
+            "margin_used": round(margin_used, 2),
+            "margin_utilization_pct": round(
+                (margin_used / total_equity) * 100.0 if total_equity > 0 else 0.0, 1
+            ),
+            "gross_notional": round(gross_notional, 2),
+            "net_exposure_usd": round(long_notional - short_notional, 2),
+            "long_notional": round(long_notional, 2),
+            "short_notional": round(short_notional, 2),
+            "unrealized_pnl": round(unrealized_pnl, 2),
+            "realized_pnl": round(float(port.get("realized_pnl") or 0.0), 2),
+            "total_return_usd": round(total_return_usd, 2),
+            "total_return_pct": round(total_return_pct, 2),
+            "total_fees": round(float(port.get("total_fees") or 0.0), 2),
+            "win_count": wins,
+            "loss_count": losses,
+            "win_rate_pct": round(win_rate_pct, 1),
+            "max_drawdown_pct": round(max_dd, 2),
+            "open_positions_count": len(positions),
+            "positions": positions,
+            "trading_mode": self.config.get("trading_mode", "PAPER"),
+            "coinbase_configured": settings.coinbase_configured,
+            "analytics": get_performance_analytics(),
+        }
+
+    async def on_price_tick(self, product_id: str, ticker: dict[str, Any]) -> None:
+        """Real-time sub-second mark-to-market & Stop-Loss/Take-Profit check."""
+        self.risk_checks_count += 1
+        self.last_risk_check_ts = time.time()
+        price = float(ticker.get("price") or 0.0)
+        if price <= 0:
+            return
+
+        positions = [p for p in list_positions() if p["product_id"] == product_id]
+        if not positions:
+            return
+
+        for pos in positions:
+            entry = float(pos["entry_price"])
+            side = pos["side"]
+            qty = float(pos["base_quantity"])
+            margin = float(pos["margin_used_usd"])
+            fee_rate = 0.0004 if pos["contract_type"] == "PERP_FUTURE" else 0.0006
+            est_exit_fee = price * qty * fee_rate
+
+            if side == "LONG":
+                gross_upnl = (price - entry) * qty
+                hwm = max(float(pos["high_watermark_price"]), price)
+            else:
+                gross_upnl = (entry - price) * qty
+                hwm = min(float(pos["high_watermark_price"]), price)
+
+            upnl = gross_upnl - est_exit_fee
+            upnl_pct = (upnl / margin) * 100.0 if margin > 0 else 0.0
+            pos["mark_price"] = price
+            pos["notional_usd"] = round(price * qty, 2)
+            pos["unrealized_pnl"] = round(upnl, 2)
+            pos["unrealized_pnl_pct"] = round(upnl_pct, 2)
+            pos["high_watermark_price"] = hwm
+            pos["updated_at"] = time.time()
+
+            # Trailing stop ratchet once position is +1.8% in price favor
+            trail_pct = float(self.config.get("trailing_stop_pct") or 0.90) / 100.0
+            if side == "LONG" and price >= entry * 1.012:
+                candidate_sl = round(hwm * (1.0 - trail_pct), 6)
+                if candidate_sl > pos["stop_loss"]:
+                    pos["stop_loss"] = candidate_sl
+            elif side == "SHORT" and price <= entry * 0.988:
+                candidate_sl = round(hwm * (1.0 + trail_pct), 6)
+                if candidate_sl < pos["stop_loss"]:
+                    pos["stop_loss"] = candidate_sl
+
+            upsert_position(pos)
+
+            # Check Stop-Loss / Take-Profit triggers
+            sl = float(pos["stop_loss"])
+            tp = float(pos["take_profit"])
+            if side == "LONG":
+                if price <= sl:
+                    await self.close_position(
+                        pos["id"],
+                        reason=f"Risk Guardian Stop-Loss triggered at ${price:.4g} (SL ${sl:.4g})",
+                    )
+                elif price >= tp:
+                    await self.close_position(
+                        pos["id"],
+                        reason=f"Risk Guardian Take-Profit target hit at ${price:.4g} (TP ${tp:.4g})",
+                    )
+            else:  # SHORT
+                if price >= sl:
+                    await self.close_position(
+                        pos["id"],
+                        reason=f"Risk Guardian Short Stop-Loss triggered at ${price:.4g} (SL ${sl:.4g})",
+                    )
+                elif price <= tp:
+                    await self.close_position(
+                        pos["id"],
+                        reason=f"Risk Guardian Short Take-Profit target hit at ${price:.4g} (TP ${tp:.4g})",
+                    )
+
+    async def open_position(
+        self,
+        *,
+        product_id: str,
+        side: str,  # 'LONG' or 'SHORT'
+        notional_usd: float | None = None,
+        leverage: float | None = None,
+        stop_loss_pct: float | None = None,
+        take_profit_pct: float | None = None,
+        strategy_id: str = "MANUAL_EXECUTION",
+        rationale: str = "",
+        spark_conviction: float = 0.0,
+    ) -> dict[str, Any]:
+        """Open a new LONG or SHORT position on a Coinbase Derivative or Spot pair."""
+        async with self._lock:
+            if product_id not in INSTRUMENT_MAP:
+                raise ValueError(f"Unknown instrument: {product_id}")
+
+            meta = INSTRUMENT_MAP[product_id]
+            tk = market_hub.tickers[product_id]
+            snap = quant_engine.snapshots.get(product_id, {})
+
+            side = side.upper()
+            if side not in ("LONG", "SHORT"):
+                raise ValueError("side must be LONG or SHORT")
+
+            # If user or algo requests SHORT on a SPOT pair, automatically route to its CDE Perpetual Future if one exists!
+            if side == "SHORT" and meta["contract_type"] == "SPOT":
+                perp_match = next(
+                    (
+                        p["product_id"]
+                        for p in INSTRUMENT_MAP.values()
+                        if p["contract_type"] == "PERP_FUTURE"
+                        and p["root_symbol"] == meta["root_symbol"]
+                    ),
+                    None,
+                )
+                if perp_match:
+                    product_id = perp_match
+                    meta = INSTRUMENT_MAP[product_id]
+                    tk = market_hub.tickers[product_id]
+                    snap = quant_engine.snapshots.get(product_id, {})
+                else:
+                    raise ValueError(
+                        f"Spot instrument {product_id} cannot be shorted directly; use a CDE Perpetual Future."
+                    )
+
+            price = float(
+                (tk.get("best_ask") if side == "LONG" else tk.get("best_bid"))
+                or tk.get("price")
+                or 0.0
+            )
+            if price <= 0:
+                raise RuntimeError(f"Market price for {product_id} is not available yet.")
+
+            max_lev = float(meta["max_leverage"])
+            req_lev = float(
+                leverage
+                if leverage is not None
+                else (self.config.get("default_leverage", 4.0) if meta["contract_type"] == "PERP_FUTURE" else 1.0)
+            )
+            eff_lev = max(1.0, min(max_lev, req_lev)) if meta["contract_type"] == "PERP_FUTURE" else 1.0
+
+            target_notional = float(
+                notional_usd or self.config.get("default_notional_usd") or 2500.0
+            )
+            contract_size = float(tk.get("contract_size") or meta["contract_size"] or 1.0)
+
+            if meta["contract_type"] == "PERP_FUTURE":
+                unit_notional = price * contract_size
+                contracts = max(1.0, round(target_notional / unit_notional))
+                base_qty = contracts * contract_size
+                actual_notional = base_qty * price
+            else:
+                contracts = round(target_notional / price, 6)
+                base_qty = contracts
+                actual_notional = base_qty * price
+
+            margin_required = actual_notional / eff_lev
+            fee_rate = 0.0004 if meta["contract_type"] == "PERP_FUTURE" else 0.0006
+            fee_usd = actual_notional * fee_rate
+
+            port = get_kv("portfolio")
+            if float(port["cash_balance"]) < (margin_required + fee_usd):
+                raise RuntimeError(
+                    f"Insufficient available cash (${port['cash_balance']:.2f}) for margin ${margin_required:.2f}."
+                )
+
+            # Check if we are in LIVE mode with configured Coinbase credentials
+            venue = "PAPER_SIM"
+            if self.config.get("trading_mode") == "LIVE" and settings.coinbase_configured:
+                order_side = "BUY" if side == "LONG" else "SELL"
+                await market_hub.place_live_coinbase_order(
+                    product_id=product_id,
+                    side=order_side,
+                    base_size=contracts if meta["contract_type"] == "PERP_FUTURE" else base_qty,
+                )
+                venue = "COINBASE_LIVE"
+
+            sl_pct = float(stop_loss_pct or self.config.get("stop_loss_pct") or 1.35) / 100.0
+            tp_pct = float(take_profit_pct or self.config.get("take_profit_pct") or 2.85) / 100.0
+
+            if side == "LONG":
+                sl_price = round(price * (1.0 - sl_pct), 6)
+                tp_price = round(price * (1.0 + tp_pct), 6)
+            else:
+                sl_price = round(price * (1.0 + sl_pct), 6)
+                tp_price = round(price * (1.0 - tp_pct), 6)
+
+            now = time.time()
+            pos_id = f"pos-{int(now * 1000)}-{secrets.token_hex(3)}"
+            alpha_val = float(snap.get("alpha_score") or 0.0)
+            if not rationale:
+                rationale = snap.get("quant_summary") or f"{strategy_id} signal on {product_id}"
+
+            pos = {
+                "id": pos_id,
+                "product_id": product_id,
+                "display_name": meta["display_name"],
+                "contract_type": meta["contract_type"],
+                "side": side,
+                "contracts": round(contracts, 4),
+                "contract_size": contract_size,
+                "base_quantity": round(base_qty, 6),
+                "leverage": round(eff_lev, 2),
+                "entry_price": price,
+                "mark_price": price,
+                "notional_usd": round(actual_notional, 2),
+                "margin_used_usd": round(margin_required, 2),
+                "stop_loss": sl_price,
+                "take_profit": tp_price,
+                "high_watermark_price": price,
+                "unrealized_pnl": 0.0,
+                "unrealized_pnl_pct": 0.0,
+                "strategy_id": strategy_id,
+                "alpha_score": alpha_val,
+                "spark_conviction": round(spark_conviction or abs(alpha_val), 1),
+                "spark_rationale": rationale,
+                "opened_at": now,
+                "updated_at": now,
+            }
+            upsert_position(pos)
+
+            port["cash_balance"] = round(
+                float(port["cash_balance"]) - margin_required - fee_usd, 2
+            )
+            port["total_fees"] = round(float(port.get("total_fees") or 0.0) + fee_usd, 2)
+            set_kv("portfolio", port)
+
+            trade_rec = {
+                "id": f"trd-{int(now * 1000)}-{secrets.token_hex(3)}",
+                "product_id": product_id,
+                "display_name": meta["display_name"],
+                "contract_type": meta["contract_type"],
+                "action": f"OPEN_{side}",
+                "side": "BUY" if side == "LONG" else "SELL",
+                "position_side": side,
+                "price": price,
+                "base_quantity": round(base_qty, 6),
+                "contracts": round(contracts, 4),
+                "notional_usd": round(actual_notional, 2),
+                "leverage": round(eff_lev, 2),
+                "fee_usd": round(fee_usd, 2),
+                "realized_pnl": 0.0,
+                "realized_pnl_pct": 0.0,
+                "strategy_id": strategy_id,
+                "alpha_score": alpha_val,
+                "spark_conviction": round(spark_conviction or abs(alpha_val), 1),
+                "rationale": rationale,
+                "venue": venue,
+                "created_at": now,
+            }
+            insert_trade(trade_rec)
+            self.last_trade_ts = now
+
+            ev = self._log_event(
+                "EXECUTION",
+                "SUCCESS",
+                f"Opened {side} {meta['display_name']} ({contracts:g} contracts @ ${price:.4g}, {eff_lev}x, Notional ${actual_notional:.0f}) via {strategy_id}",
+                {"trade": trade_rec, "position": pos},
+            )
+            await self._broadcast(
+                {
+                    "type": "algo_event",
+                    "event": ev,
+                    "portfolio": self.get_portfolio_summary(),
+                    "trade": trade_rec,
+                }
+            )
+            return pos
+
+    async def close_position(
+        self, pos_id: str, reason: str = "Manual Close"
+    ) -> dict[str, Any] | None:
+        """Close an open LONG or SHORT position and realize PnL."""
+        async with self._lock:
+            positions = list_positions()
+            pos = next((p for p in positions if p["id"] == pos_id), None)
+            if not pos:
+                return None
+
+            pid = pos["product_id"]
+            tk = market_hub.tickers.get(pid, {})
+            side = pos["side"]
+            exit_price = float(
+                (tk.get("best_bid") if side == "LONG" else tk.get("best_ask"))
+                or tk.get("price")
+                or pos["mark_price"]
+                or pos["entry_price"]
+            )
+            entry_price = float(pos["entry_price"])
+            qty = float(pos["base_quantity"])
+            margin = float(pos["margin_used_usd"])
+            notional_exit = exit_price * qty
+            fee_rate = 0.0004 if pos["contract_type"] == "PERP_FUTURE" else 0.0006
+            fee_usd = notional_exit * fee_rate
+
+            if side == "LONG":
+                gross_pnl = (exit_price - entry_price) * qty
+            else:
+                gross_pnl = (entry_price - exit_price) * qty
+
+            net_pnl = gross_pnl - fee_usd
+            pnl_pct = (net_pnl / margin) * 100.0 if margin > 0 else 0.0
+
+            venue = "PAPER_SIM"
+            if self.config.get("trading_mode") == "LIVE" and settings.coinbase_configured:
+                close_side = "SELL" if side == "LONG" else "BUY"
+                await market_hub.place_live_coinbase_order(
+                    product_id=pid,
+                    side=close_side,
+                    base_size=(
+                        pos["contracts"]
+                        if pos["contract_type"] == "PERP_FUTURE"
+                        else qty
+                    ),
+                )
+                venue = "COINBASE_LIVE"
+
+            delete_position(pos_id)
+
+            port = get_kv("portfolio")
+            port["cash_balance"] = round(
+                float(port["cash_balance"]) + margin + net_pnl, 2
+            )
+            port["realized_pnl"] = round(
+                float(port.get("realized_pnl") or 0.0) + net_pnl, 2
+            )
+            port["total_fees"] = round(float(port.get("total_fees") or 0.0) + fee_usd, 2)
+            if net_pnl >= 0:
+                port["win_count"] = int(port.get("win_count") or 0) + 1
+            else:
+                port["loss_count"] = int(port.get("loss_count") or 0) + 1
+            set_kv("portfolio", port)
+
+            now = time.time()
+            trade_rec = {
+                "id": f"trd-{int(now * 1000)}-{secrets.token_hex(3)}",
+                "product_id": pid,
+                "display_name": pos["display_name"],
+                "contract_type": pos["contract_type"],
+                "action": f"CLOSE_{side}",
+                "side": "SELL" if side == "LONG" else "BUY",
+                "position_side": side,
+                "price": exit_price,
+                "base_quantity": round(qty, 6),
+                "contracts": pos["contracts"],
+                "notional_usd": round(notional_exit, 2),
+                "leverage": pos["leverage"],
+                "fee_usd": round(fee_usd, 2),
+                "realized_pnl": round(net_pnl, 2),
+                "realized_pnl_pct": round(pnl_pct, 2),
+                "strategy_id": pos["strategy_id"],
+                "alpha_score": pos["alpha_score"],
+                "spark_conviction": pos["spark_conviction"],
+                "rationale": reason,
+                "venue": venue,
+                "created_at": now,
+            }
+            insert_trade(trade_rec)
+            self.last_trade_ts = now
+
+            ev = self._log_event(
+                "EXECUTION",
+                "SUCCESS" if net_pnl >= 0 else "WARN",
+                f"Closed {side} {pos['display_name']} @ ${exit_price:.4g} | Net PnL: ${net_pnl:+.2f} ({pnl_pct:+.2f}%) — {reason}",
+                {"trade": trade_rec},
+            )
+            await self._broadcast(
+                {
+                    "type": "algo_event",
+                    "event": ev,
+                    "portfolio": self.get_portfolio_summary(),
+                    "trade": trade_rec,
+                }
+            )
+            return trade_rec
+
+    async def flatten_all(self, reason: str = "Emergency Flatten All triggered") -> list[dict[str, Any]]:
+        positions = list_positions()
+        closed = []
+        for p in positions:
+            res = await self.close_position(p["id"], reason=reason)
+            if res:
+                closed.append(res)
+        return closed
+
+    async def run_autonomous_cycle(self) -> None:
+        """Evaluate quantitative scanner & DGX Spark decisions to open/manage positions automatically.
+
+        Every cycle publishes an ``agent_cycle`` report describing the decision funnel
+        (universe -> conviction gate -> eligibility -> execution) so the UI can visualise
+        exactly what the agent considered and why it did or did not trade.
+        """
+        self.algo_cycle_count += 1
+        self.last_algo_cycle_ts = time.time()
+
+        # Record equity curve snapshot
+        summary = self.get_portfolio_summary()
+        btc_price = float(
+            (market_hub.tickers.get("BTC-USD") or {}).get("price")
+            or (market_hub.tickers.get("BIP-20DEC30-CDE") or {}).get("price")
+            or 77450.0
+        )
+        record_equity_snapshot(
+            total_equity=summary["total_equity"],
+            cash_balance=summary["available_cash"],
+            margin_used=summary["margin_used"],
+            unrealized_pnl=summary["unrealized_pnl"],
+            realized_pnl=summary["realized_pnl"],
+            btc_price=btc_price,
+        )
+
+        report: dict[str, Any] = {
+            "cycle": self.algo_cycle_count,
+            "ts": time.time(),
+            "auto_pilot": bool(self.config.get("auto_pilot_enabled", True)),
+            "min_conviction": float(self.config.get("min_alpha_score") or 52.0),
+            "max_positions": int(self.config.get("max_open_positions") or 6),
+            "universe": len(quant_engine.snapshots),
+            "passed_conviction": 0,
+            "eligible": 0,
+            "executed": 0,
+            "exits": 0,
+            "open_positions": 0,
+            "outcome": "",
+            "spark": None,
+            "candidates": [],
+        }
+        try:
+            await self._run_cycle_logic(report)
+        except Exception as exc:  # never let reporting break the trading loop
+            logger.debug("Autonomous cycle error: %s", exc)
+            report["outcome"] = f"Cycle error: {exc}"
+        finally:
+            report["open_positions"] = len(list_positions())
+            self.last_cycle_report = report
+            await self._broadcast({"type": "agent_cycle", "report": report})
+
+    async def _run_cycle_logic(self, report: dict[str, Any]) -> None:
+        """Core autonomous decision logic; annotates ``report`` with every gate it applies."""
+        auto_on = report["auto_pilot"]
+        min_alpha = report["min_conviction"]
+        max_pos = report["max_positions"]
+        strats = self.config.get("strategies", {})
+        prefer_derivs = bool(self.config.get("prefer_derivatives", True))
+        allow_spot = bool(self.config.get("allow_spot", True))
+
+        positions = list_positions()
+
+        # 1. Check open positions for quantitative signal reversal exit
+        if auto_on:
+            for pos in positions:
+                snap = quant_engine.snapshots.get(pos["product_id"])
+                if not snap:
+                    continue
+                alpha = float(snap["alpha_score"])
+                if pos["side"] == "LONG" and alpha <= -44.0:
+                    await self.close_position(
+                        pos["id"],
+                        reason=f"Quant Alpha Reversal ({alpha:+.1f} Strong Short flip)",
+                    )
+                    report["exits"] += 1
+                elif pos["side"] == "SHORT" and alpha >= 44.0:
+                    await self.close_position(
+                        pos["id"],
+                        reason=f"Quant Alpha Reversal ({alpha:+.1f} Strong Long flip)",
+                    )
+                    report["exits"] += 1
+            positions = list_positions()
+
+        open_by_pid = {p["product_id"]: p for p in positions}
+        open_roots = {INSTRUMENT_MAP.get(p["product_id"], {}).get("root_symbol") for p in positions}
+        at_capacity = len(positions) >= max_pos
+
+        # 2. Annotate every instrument with the gate that would stop it (decision funnel)
+        candidates = list(quant_engine.snapshots.values())
+        if prefer_derivs:
+            # Sort Perpetual Futures first when conviction is high so we can both LONG and SHORT
+            candidates.sort(
+                key=lambda s: (
+                    1 if s["contract_type"] == "PERP_FUTURE" else 0,
+                    s["conviction_abs"],
+                ),
+                reverse=True,
+            )
+        else:
+            candidates.sort(key=lambda s: s["conviction_abs"], reverse=True)
+
+        annotated: list[tuple[dict[str, Any], str]] = []
+        for cand in candidates:
+            side = cand["recommended_side"]
+            strat_id = cand["dominant_strategy"]
+            if cand["price"] <= 0:
+                status = "NO_PRICE"
+            elif cand["conviction_abs"] < min_alpha:
+                status = "BELOW_THRESHOLD"
+            elif cand["product_id"] in open_by_pid or cand["root_symbol"] in open_roots:
+                status = "IN_POSITION"
+            elif not strats.get(strat_id, {}).get("enabled", True):
+                status = "STRATEGY_OFF"
+            elif side == "SHORT" and cand["contract_type"] == "SPOT":
+                status = "SPOT_NO_SHORT"
+            elif cand["contract_type"] == "SPOT" and not allow_spot:
+                status = "SPOT_DISABLED"
+            elif not auto_on:
+                status = "PAUSED"
+            elif at_capacity:
+                status = "CAPACITY"
+            else:
+                status = "ELIGIBLE"
+            annotated.append((cand, status))
+
+        report["passed_conviction"] = sum(
+            1 for c, _ in annotated if c["conviction_abs"] >= min_alpha and c["price"] > 0
+        )
+        report["eligible"] = sum(
+            1 for _, s in annotated if s in ("ELIGIBLE", "PAUSED", "CAPACITY")
+        )
+        status_by_pid = {c["product_id"]: s for c, s in annotated}
+
+        def _finalize_candidates() -> None:
+            ranked = sorted(annotated, key=lambda cs: cs[0]["conviction_abs"], reverse=True)[:10]
+            report["candidates"] = [
+                {
+                    "product_id": c["product_id"],
+                    "display_name": c["display_name"],
+                    "contract_type": c["contract_type"],
+                    "side": c["recommended_side"],
+                    "conviction": round(float(c["conviction_abs"]), 1),
+                    "alpha": round(float(c["alpha_score"]), 1),
+                    "strategy": c["dominant_strategy"],
+                    "status": status_by_pid.get(c["product_id"], "ELIGIBLE"),
+                }
+                for c, _ in ranked
+            ]
+
+        # 3. DGX Spark decision gate (report its status even when paused)
+        last_dec = spark_service.last_decision
+        if last_dec:
+            spark_info: dict[str, Any] = {
+                "id": last_dec.get("id"),
+                "product_id": last_dec.get("product_id"),
+                "action": last_dec.get("action"),
+                "conviction": float(last_dec.get("conviction") or 0),
+                "age_s": round(time.time() - float(last_dec.get("created_at") or 0), 1),
+                "status": "EXECUTED" if last_dec.get("executed") else "PENDING",
+            }
+            report["spark"] = spark_info
+
+        if not auto_on:
+            report["outcome"] = "Auto-pilot paused — monitoring signals only."
+            _finalize_candidates()
+            return
+        if at_capacity:
+            report["outcome"] = f"At capacity ({len(positions)}/{max_pos} positions) — no new entries."
+            _finalize_candidates()
+            return
+
+        if (
+            last_dec
+            and not last_dec.get("executed")
+            and strats.get("SPARK_NEURAL_ALPHA", {}).get("enabled", True)
+        ):
+            spark_info = report["spark"]
+            pid = last_dec["product_id"]
+            act = last_dec.get("action")
+            conv = float(last_dec.get("conviction") or 0)
+            if time.time() - float(last_dec.get("created_at") or 0) >= 45.0:
+                spark_info["status"] = "STALE"
+            elif act == "HOLD":
+                spark_info["status"] = "HOLD"
+            elif act == "CLOSE":
+                if pid in open_by_pid and conv >= 65.0:
+                    last_dec["executed"] = 1
+                    await self.close_position(
+                        open_by_pid[pid]["id"],
+                        reason=f"[DGX Spark CLOSE {conv:.0f}%] {last_dec.get('thesis', '')[:120]}",
+                    )
+                    spark_info["status"] = "EXECUTED"
+                    report["exits"] += 1
+                    report["outcome"] = f"Closed {pid} on DGX Spark CLOSE signal ({conv:.0f}%)."
+                    _finalize_candidates()
+                    return
+                spark_info["status"] = "NO_POSITION" if pid not in open_by_pid else "BELOW_THRESHOLD"
+            elif act in ("LONG", "SHORT"):
+                root = INSTRUMENT_MAP.get(pid, {}).get("root_symbol")
+                if conv < max(58.0, min_alpha):
+                    spark_info["status"] = "BELOW_THRESHOLD"
+                elif pid in open_by_pid or root in open_roots:
+                    spark_info["status"] = "IN_POSITION"
+                else:
+                    try:
+                        last_dec["executed"] = 1
+                        await self.open_position(
+                            product_id=pid,
+                            side=act,
+                            leverage=float(last_dec.get("recommended_leverage") or 4.0),
+                            stop_loss_pct=float(last_dec.get("stop_loss_pct") or 1.35),
+                            take_profit_pct=float(last_dec.get("take_profit_pct") or 2.85),
+                            strategy_id="SPARK_NEURAL_ALPHA",
+                            rationale=f"[DGX Spark {conv:.0f}%] {last_dec['thesis']}",
+                            spark_conviction=conv,
+                        )
+                        spark_info["status"] = "EXECUTED"
+                        status_by_pid[pid] = "EXECUTED"
+                        report["executed"] += 1
+                        report["outcome"] = f"Opened {act} {pid} on DGX Spark signal ({conv:.0f}%)."
+                        _finalize_candidates()
+                        return
+                    except Exception as exc:
+                        spark_info["status"] = "REJECTED"
+                        logger.debug("Spark auto-exec skipped: %s", exc)
+
+        # 4. Execute the highest-ranked eligible quantitative setup
+        for cand, status in annotated:
+            if status != "ELIGIBLE":
+                continue
+            pid = cand["product_id"]
+            try:
+                await self.open_position(
+                    product_id=pid,
+                    side=cand["recommended_side"],
+                    strategy_id=cand["dominant_strategy"],
+                    rationale=cand["quant_summary"],
+                    spark_conviction=cand["conviction_abs"],
+                )
+                status_by_pid[pid] = "EXECUTED"
+                report["executed"] += 1
+                report["outcome"] = (
+                    f"Opened {cand['recommended_side']} {cand['display_name']} "
+                    f"({cand['conviction_abs']:.0f} conviction, {cand['dominant_strategy']})."
+                )
+                break
+            except Exception as exc:
+                status_by_pid[pid] = "REJECTED"
+                logger.debug("Auto trade candidate %s skipped: %s", pid, exc)
+
+        if not report["outcome"]:
+            if report["passed_conviction"] == 0:
+                report["outcome"] = (
+                    f"No setups above {min_alpha:.0f} conviction — standing aside."
+                )
+            elif report["eligible"] == 0:
+                report["outcome"] = "Setups above threshold are already held or filtered."
+            else:
+                report["outcome"] = "Eligible setups were rejected by risk checks."
+        _finalize_candidates()
+
+
+algo_trader = AlgoTraderEngine()

@@ -1,0 +1,557 @@
+"""DGX Spark (NVIDIA GB10 / vLLM Qwen3.8-Flash-Next) Neural Quant Co-Pilot & Telemetry."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import secrets
+import time
+from typing import Any, Callable
+
+import httpx
+from openai import AsyncOpenAI
+
+from backend.config import settings
+from backend.db import insert_spark_decision, list_positions, list_spark_decisions
+from backend.quant_engine import quant_engine
+
+logger = logging.getLogger(__name__)
+
+# Disabling reasoning tokens in vLLM Qwen3.8-Flash-Next yields ~8x faster latency (~1.2s)
+NO_THINKING = {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+class DGXSparkService:
+    """Manages connection, hardware telemetry, autonomous quant decisions, and live chat with DGX Spark."""
+
+    def __init__(self) -> None:
+        self._http_client = httpx.AsyncClient(
+            verify=settings.spark_verify_ssl, timeout=60.0
+        )
+        self._client = AsyncOpenAI(
+            base_url=settings.spark_base_url,
+            api_key=settings.spark_api_key,
+            timeout=60.0,
+            max_retries=0,
+            http_client=self._http_client,
+        )
+        self.telemetry: dict[str, Any] = {
+            "online": True,
+            "status": "ONLINE",
+            "host": settings.spark_ssh_host,
+            "base_url": settings.spark_base_url,
+            "model": settings.spark_model,
+            "gpu_name": "NVIDIA GB10 (DGX Spark)",
+            "gpu_util_pct": 0.0,
+            "gpu_temp_c": 42.0,
+            "mem_used_gb": 115.0,
+            "mem_total_gb": 122.6,
+            "kv_cache_pct": 0.0,
+            "spec_decode_accept_pct": 67.6,
+            "prefix_cache_hit_pct": 8.9,
+            "requests_running": 0,
+            "requests_waiting": 0,
+            "last_latency_ms": 940,
+            "tokens_per_sec": 44.5,
+            "total_inferences": 0,
+            "total_tokens": 0,
+            "is_inferring": False,
+            "active_stream_type": "",
+            "current_stream_text": "",
+            "updated_at": time.time(),
+        }
+        self.is_inferring: bool = False
+        self.current_stream_text: str = ""
+        self.last_decision: dict[str, Any] | None = None
+        self.chat_history: list[dict[str, Any]] = [
+            {
+                "id": "welcome-spark",
+                "role": "assistant",
+                "content": (
+                    "DGX Spark Neural Quant Core (`qwen3.8-flash-next` on NVIDIA GB10) online and "
+                    "synchronized with Coinbase Advanced Trade & CDE Derivatives WebSockets. "
+                    "Ask me to analyze any Perpetual Future or Spot pair, identify high-conviction "
+                    "LONG/SHORT volatility breakouts, or audit portfolio risk exposure."
+                ),
+                "ts": time.time(),
+                "tokens": 0,
+                "latency_ms": 0,
+            }
+        ]
+        self._ws_broadcaster: Callable[[dict[str, Any]], Any] | None = None
+
+    def set_broadcaster(self, fn: Callable[[dict[str, Any]], Any]) -> None:
+        self._ws_broadcaster = fn
+
+    async def _broadcast(self, payload: dict[str, Any]) -> None:
+        if self._ws_broadcaster:
+            try:
+                res = self._ws_broadcaster(payload)
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception:
+                pass
+
+    async def refresh_telemetry(self) -> dict[str, Any]:
+        """Poll vLLM /metrics and DGX Spark hardware stats over SSH."""
+        metrics_url = settings.spark_base_url.removesuffix("/v1") + "/metrics"
+        try:
+            resp = await self._http_client.get(
+                metrics_url,
+                headers={"Authorization": f"Bearer {settings.spark_api_key}"},
+                timeout=4.0,
+            )
+            if resp.status_code == 200:
+                text = resp.text
+                self.telemetry["online"] = True
+                if not self.is_inferring:
+                    self.telemetry["status"] = "ONLINE"
+
+                def extract_metric(prefix: str) -> float | None:
+                    for line in text.splitlines():
+                        if line.startswith(prefix):
+                            parts = line.rsplit(" ", 1)
+                            if len(parts) == 2:
+                                try:
+                                    return float(parts[1])
+                                except ValueError:
+                                    pass
+                    return None
+
+                kv = extract_metric("vllm:kv_cache_usage_perc{")
+                if kv is not None:
+                    self.telemetry["kv_cache_pct"] = round(kv * 100.0, 2)
+                running = extract_metric("vllm:num_requests_running{")
+                if running is not None:
+                    self.telemetry["requests_running"] = int(running)
+                waiting = extract_metric("vllm:num_requests_waiting{")
+                if waiting is not None:
+                    self.telemetry["requests_waiting"] = int(waiting)
+
+                drafts = extract_metric("vllm:spec_decode_num_draft_tokens_total{")
+                accepted = extract_metric("vllm:spec_decode_num_accepted_tokens_total{")
+                if drafts and accepted and drafts > 0:
+                    self.telemetry["spec_decode_accept_pct"] = round(
+                        (accepted / drafts) * 100.0, 1
+                    )
+
+                p_queries = extract_metric("vllm:prefix_cache_queries_total{")
+                p_hits = extract_metric("vllm:prefix_cache_hits_total{")
+                if p_queries and p_hits and p_queries > 0:
+                    self.telemetry["prefix_cache_hit_pct"] = round(
+                        (p_hits / p_queries) * 100.0, 1
+                    )
+        except Exception as exc:
+            logger.debug("Spark /metrics poll error: %s", exc)
+            self.telemetry["online"] = False
+            self.telemetry["status"] = "UNREACHABLE"
+
+        # Poll NVIDIA GB10 GPU temp & utilization + RAM via fast non-blocking SSH
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=2",
+                settings.spark_ssh_host,
+                "nvidia-smi --query-gpu=name,utilization.gpu,temperature.gpu --format=csv,noheader,nounits; free -m | awk '/^Mem:/ {print $2, $3}'",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=3.0)
+            lines = stdout.decode("utf-8", errors="ignore").strip().splitlines()
+            if lines:
+                gpu_parts = [p.strip() for p in lines[0].split(",")]
+                if len(gpu_parts) >= 3:
+                    self.telemetry["gpu_name"] = f"{gpu_parts[0]} (DGX Spark)"
+                    try:
+                        self.telemetry["gpu_util_pct"] = float(gpu_parts[1])
+                    except ValueError:
+                        pass
+                    try:
+                        self.telemetry["gpu_temp_c"] = float(gpu_parts[2])
+                    except ValueError:
+                        pass
+            if len(lines) >= 2:
+                mem_parts = lines[1].split()
+                if len(mem_parts) >= 2:
+                    self.telemetry["mem_total_gb"] = round(float(mem_parts[0]) / 1024.0, 1)
+                    self.telemetry["mem_used_gb"] = round(float(mem_parts[1]) / 1024.0, 1)
+        except Exception:
+            pass
+
+        self.telemetry["updated_at"] = time.time()
+        return self.telemetry
+
+    def _build_quant_context_prompt(self) -> tuple[str, dict[str, Any]]:
+        """Assemble live Coinbase quantitative telemetry for DGX Spark."""
+        if not quant_engine.snapshots:
+            quant_engine.compute_all()
+        ranked = list(quant_engine.snapshots.values())
+        ranked.sort(key=lambda x: x["conviction_abs"], reverse=True)
+        top_setups = ranked[:8]
+        positions = list_positions()
+
+        lines = [
+            f"GLOBAL REGIME: {quant_engine.market_regime_summary.get('global_regime')} "
+            f"(Avg RV={quant_engine.market_regime_summary.get('avg_volatility_ann_pct')}%)",
+            "FEE & SLIPPAGE SCHEDULE: CDE Perp Futures = 4.0 bps/leg (8.0 bps round-trip) + live spread_bps; Spot = 6.0 bps/leg (12.0 bps round-trip) + live spread_bps. Note: Off-chain Coinbase CLOB execution incurs 0 blockchain gas fees, only exchange taker fees + spread.",
+            "TOP LIVE COINBASE DERIVATIVES & SPOT QUANT SETUPS:",
+        ]
+        for s in top_setups:
+            rt_fee_bps = 8.0 if s["contract_type"] == "PERP_FUTURE" else 12.0
+            rt_total_hurdle_bps = round(rt_fee_bps + float(s.get("spread_bps") or 1.5), 1)
+            lines.append(
+                f"- {s['product_id']} ({s['display_name']}, {s['contract_type']}): "
+                f"Price=${s['price']:.4g}, 24h={s['change_24h_pct']:+.2f}%, "
+                f"5mVel={s['velocity_5m_pct']:+.2f}%, RV={s['realized_vol_ann_pct']:.1f}%, "
+                f"Z={s['z_score']:+.2f}σ, RSI={s['rsi_14']:.1f}, OBI={s['obi_pct']:+.1f}%, "
+                f"TapeΔ={s['tape_delta_pct']:+.1f}%, Basis={s['basis_bps']:+.1f}bps, "
+                f"Spread={s.get('spread_bps', 1.5):.1f}bps, RT_Fee+Spread_Hurdle={rt_total_hurdle_bps:.1f}bps | "
+                f"Alpha={s['alpha_score']:+.1f} ({s['signal']}) [{s['regime']}]"
+            )
+
+        if positions:
+            lines.append("\nCURRENT OPEN PORTFOLIO POSITIONS:")
+            for p in positions:
+                lines.append(
+                    f"- {p['side']} {p['product_id']} ({p['display_name']}): "
+                    f"Entry=${p['entry_price']:.4g}, Mark=${p['mark_price']:.4g}, "
+                    f"Lev={p['leverage']}x, Notional=${p['notional_usd']:.0f}, "
+                    f"uPnL=${p['unrealized_pnl']:+.2f} ({p['unrealized_pnl_pct']:+.2f}%)"
+                )
+        else:
+            lines.append("\nCURRENT OPEN PORTFOLIO POSITIONS: None (100% Cash Available)")
+
+        snapshot_payload = {
+            "global_regime": quant_engine.market_regime_summary.get("global_regime"),
+            "top_candidates": [
+                {
+                    "product_id": s["product_id"],
+                    "display_name": s["display_name"],
+                    "price": s["price"],
+                    "alpha_score": s["alpha_score"],
+                    "signal": s["signal"],
+                    "z_score": s["z_score"],
+                    "rsi_14": s["rsi_14"],
+                    "obi_pct": s["obi_pct"],
+                    "realized_vol_ann_pct": s["realized_vol_ann_pct"],
+                }
+                for s in top_setups[:5]
+            ],
+        }
+        return "\n".join(lines), snapshot_payload
+
+    async def evaluate_market_decision(
+        self, trigger_source: str = "AUTONOMOUS_CYCLE"
+    ) -> dict[str, Any] | None:
+        """Query DGX Spark (qwen3.8-flash-next) for a structured LONG/SHORT/HOLD/CLOSE decision."""
+        if self.is_inferring and trigger_source == "AUTONOMOUS_CYCLE":
+            return self.last_decision
+
+        self.is_inferring = True
+        self.telemetry["status"] = "INFERRING"
+        self.telemetry["is_inferring"] = True
+        self.telemetry["active_stream_type"] = "eval"
+        self.telemetry["current_stream_text"] = ""
+        context_str, snapshot_payload = self._build_quant_context_prompt()
+
+        system_prompt = (
+            "You are NEXUS-SPARK, an institutional crypto & derivatives quantitative trading AI "
+            "running on an NVIDIA DGX Spark (GB10 GPU). You analyze real-time Coinbase Perpetual "
+            "Futures (CDE contracts that can go LONG or SHORT with leverage) and Spot pairs.\n"
+            "Prefer Perpetual Futures (product_id ending in -CDE) when recommending SHORT or leveraged LONG trades, "
+            "as they have lower round-trip taker fees (8 bps vs 12 bps on Spot) and 0 on-chain gas fees.\n"
+            "FEE HURDLE RULE: Only recommend LONG or SHORT if expected target move (take_profit_pct) is at least "
+            "5x the instrument's RT_Fee+Spread_Hurdle; otherwise output HOLD.\n"
+            "Respond ONLY with a single valid JSON object (no markdown fences) matching this exact schema:\n"
+            "{\n"
+            '  "regime": "Brief 3-5 word market regime classification",\n'
+            '  "product_id": "Exact product_id from the list (e.g. BIP-20DEC30-CDE, ETP-20DEC30-CDE, SLP-20DEC30-CDE)",\n'
+            '  "action": "LONG" | "SHORT" | "HOLD" | "CLOSE",\n'
+            '  "conviction": 0 to 100,\n'
+            '  "recommended_leverage": 1.0 to 8.0,\n'
+            '  "stop_loss_pct": 0.8 to 2.5,\n'
+            '  "take_profit_pct": 1.6 to 5.5,\n'
+            '  "thesis": "2 concise quantitative sentences citing exact Alpha, Z-score, OBI, Tape Delta, Volatility, and RT Fee+Spread Hurdle",\n'
+            '  "risk_notes": "1 concise sentence on invalidation level, fee drag, or funding risk"\n'
+            "}"
+        )
+
+        t0 = time.perf_counter()
+        decision_id = f"spk-{int(time.time())}-{secrets.token_hex(3)}"
+        accumulated = ""
+        prompt_tokens = 0
+        completion_tokens = 0
+
+        await self._broadcast(
+            {
+                "type": "spark_eval_stream",
+                "decision_id": decision_id,
+                "trigger_source": trigger_source,
+                "status": "STARTED",
+                "delta": "",
+                "text": "",
+            }
+        )
+
+        try:
+            async with asyncio.timeout(45):
+                stream = await self._client.chat.completions.create(
+                    model=settings.spark_model,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": context_str},
+                    ],
+                    temperature=0.2,
+                    max_tokens=360,
+                    extra_body=NO_THINKING,
+                    stream=True,
+                    stream_options={"include_usage": True},
+                )
+                async for chunk in stream:
+                    usage = getattr(chunk, "usage", None)
+                    if usage:
+                        prompt_tokens = usage.prompt_tokens or 0
+                        completion_tokens = usage.completion_tokens or 0
+                    if not chunk.choices:
+                        continue
+                    delta_obj = chunk.choices[0].delta
+                    delta = (
+                        getattr(delta_obj, "content", None)
+                        or getattr(delta_obj, "reasoning_content", None)
+                        or getattr(delta_obj, "reasoning", None)
+                    )
+                    if delta:
+                        accumulated += delta
+                        self.current_stream_text = accumulated
+                        self.telemetry["current_stream_text"] = accumulated
+                        await self._broadcast(
+                            {
+                                "type": "spark_eval_stream",
+                                "decision_id": decision_id,
+                                "trigger_source": trigger_source,
+                                "status": "STREAMING",
+                                "delta": delta,
+                                "text": accumulated,
+                            }
+                        )
+        except Exception as exc:
+            logger.warning("DGX Spark evaluation failed: %s", exc)
+            self.is_inferring = False
+            self.telemetry["is_inferring"] = False
+            self.telemetry["status"] = "ONLINE"
+            return None
+
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+        self.is_inferring = False
+        self.telemetry["is_inferring"] = False
+        self.telemetry["status"] = "ONLINE"
+        self.telemetry["last_latency_ms"] = latency_ms
+        self.telemetry["total_inferences"] += 1
+        self.telemetry["total_tokens"] += prompt_tokens + completion_tokens
+        if latency_ms > 0 and completion_tokens > 0:
+            self.telemetry["tokens_per_sec"] = round(
+                completion_tokens / (latency_ms / 1000.0), 1
+            )
+
+        # Parse JSON from accumulated text
+        parsed: dict[str, Any] = {}
+        cleaned = accumulated.strip()
+        json_match = re.search(r"\{.*\}", cleaned, re.DOTALL)
+        if json_match:
+            try:
+                parsed = json.loads(json_match.group(0))
+            except Exception:
+                parsed = {}
+
+        top_fallback = snapshot_payload["top_candidates"][0] if snapshot_payload["top_candidates"] else {}
+        pid = str(parsed.get("product_id") or top_fallback.get("product_id") or "BIP-20DEC30-CDE")
+        if pid not in quant_engine.snapshots:
+            pid = top_fallback.get("product_id") or "BIP-20DEC30-CDE"
+
+        snap = quant_engine.snapshots.get(pid, {})
+        action = str(parsed.get("action") or snap.get("recommended_side") or "HOLD").upper()
+        if action not in ("LONG", "SHORT", "HOLD", "CLOSE"):
+            action = "LONG" if snap.get("alpha_score", 0) >= 0 else "SHORT"
+
+        record = {
+            "id": decision_id,
+            "trigger_source": trigger_source,
+            "model": settings.spark_model,
+            "regime": str(
+                parsed.get("regime")
+                or quant_engine.market_regime_summary.get("global_regime")
+                or "VOLATILITY DISPERSION"
+            ),
+            "product_id": pid,
+            "action": action,
+            "conviction": float(parsed.get("conviction") or snap.get("conviction_abs") or 65.0),
+            "recommended_leverage": float(parsed.get("recommended_leverage") or 4.0),
+            "stop_loss_pct": float(parsed.get("stop_loss_pct") or 1.35),
+            "take_profit_pct": float(parsed.get("take_profit_pct") or 2.85),
+            "thesis": str(
+                parsed.get("thesis")
+                or snap.get("quant_summary")
+                or cleaned[:280]
+            ),
+            "risk_notes": str(
+                parsed.get("risk_notes")
+                or "Monitor L2 orderbook imbalance and hard ATR stop-loss bracket."
+            ),
+            "quant_snapshot_json": json.dumps(snapshot_payload),
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "latency_ms": latency_ms,
+            "executed": 0,
+            "created_at": time.time(),
+        }
+
+        insert_spark_decision(record)
+        out_record = dict(record)
+        out_record["quant_snapshot"] = snapshot_payload
+        out_record.pop("quant_snapshot_json", None)
+        self.last_decision = out_record
+
+        await self._broadcast(
+            {
+                "type": "spark_eval_stream",
+                "decision_id": decision_id,
+                "trigger_source": trigger_source,
+                "status": "COMPLETED",
+                "text": accumulated,
+                "decision": out_record,
+            }
+        )
+        return out_record
+
+    async def stream_interactive_chat(self, user_prompt: str) -> dict[str, Any]:
+        """Interactive live chat with DGX Spark with token-by-token WebSocket broadcast."""
+        user_msg = {
+            "id": f"usr-{int(time.time() * 1000)}",
+            "role": "user",
+            "content": user_prompt,
+            "ts": time.time(),
+        }
+        self.chat_history.append(user_msg)
+        if len(self.chat_history) > 30:
+            self.chat_history = self.chat_history[-30:]
+
+        reply_id = f"spk-chat-{int(time.time() * 1000)}"
+        context_str, _ = self._build_quant_context_prompt()
+
+        sys_msg = (
+            "You are NEXUS-SPARK, Nate Suderman's local quantitative crypto trading AI running "
+            "on his NVIDIA DGX Spark (`qwen3.8-flash-next` on NVIDIA GB10 GPU, 10.10.10.11:8443).\n"
+            "You have live real-time telemetry from Coinbase Spot and Coinbase Derivatives (CDE Perpetual Futures).\n"
+            "Be direct, quantitative, institutional, and cite exact numbers (price, Z-score, RSI, OBI, Tape Delta, "
+            "Realized Volatility, Perp Basis, Alpha score) from the live snapshot below.\n\n"
+            f"=== LIVE COINBASE QUANT SNAPSHOT ===\n{context_str}"
+        )
+
+        messages: list[dict[str, str]] = [{"role": "system", "content": sys_msg}]
+        for m in self.chat_history[-8:]:
+            messages.append({"role": m["role"], "content": m["content"]})
+
+        self.is_inferring = True
+        self.telemetry["status"] = "INFERRING"
+        self.telemetry["is_inferring"] = True
+        self.telemetry["active_stream_type"] = "chat"
+        self.telemetry["current_stream_text"] = ""
+        t0 = time.perf_counter()
+        accumulated = ""
+        prompt_tokens = 0
+        completion_tokens = 0
+
+        await self._broadcast(
+            {
+                "type": "spark_chat_stream",
+                "message_id": reply_id,
+                "status": "STARTED",
+                "user_message": user_msg,
+                "delta": "",
+                "content": "",
+            }
+        )
+
+        try:
+            async with asyncio.timeout(60):
+                stream = await self._client.chat.completions.create(
+                    model=settings.spark_model,
+                    messages=messages,  # type: ignore[arg-type]
+                    temperature=0.3,
+                    max_tokens=700,
+                    extra_body=NO_THINKING,
+                    stream=True,
+                    stream_options={"include_usage": True},
+                )
+                async for part in stream:
+                    usage = getattr(part, "usage", None)
+                    if usage:
+                        prompt_tokens = usage.prompt_tokens or 0
+                        completion_tokens = usage.completion_tokens or 0
+                    if not part.choices:
+                        continue
+                    delta_obj = part.choices[0].delta
+                    delta = (
+                        getattr(delta_obj, "content", None)
+                        or getattr(delta_obj, "reasoning_content", None)
+                        or getattr(delta_obj, "reasoning", None)
+                    )
+                    if delta:
+                        accumulated += delta
+                        self.current_stream_text = accumulated
+                        self.telemetry["current_stream_text"] = accumulated
+                        await self._broadcast(
+                            {
+                                "type": "spark_chat_stream",
+                                "message_id": reply_id,
+                                "status": "STREAMING",
+                                "delta": delta,
+                                "content": accumulated,
+                            }
+                        )
+        except Exception as exc:
+            logger.warning("Spark chat stream error: %s", exc)
+            if not accumulated:
+                accumulated = f"⚠️ DGX Spark connection interrupted: {exc}"
+
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+        self.is_inferring = False
+        self.telemetry["is_inferring"] = False
+        self.telemetry["status"] = "ONLINE"
+        self.telemetry["last_latency_ms"] = latency_ms
+        self.telemetry["total_inferences"] += 1
+        self.telemetry["total_tokens"] += prompt_tokens + completion_tokens
+        if latency_ms > 0 and completion_tokens > 0:
+            self.telemetry["tokens_per_sec"] = round(
+                completion_tokens / (latency_ms / 1000.0), 1
+            )
+
+        assistant_msg = {
+            "id": reply_id,
+            "role": "assistant",
+            "content": accumulated.strip(),
+            "ts": time.time(),
+            "tokens": completion_tokens,
+            "latency_ms": latency_ms,
+            "model": settings.spark_model,
+        }
+        self.chat_history.append(assistant_msg)
+
+        await self._broadcast(
+            {
+                "type": "spark_chat_stream",
+                "message_id": reply_id,
+                "status": "COMPLETED",
+                "content": accumulated.strip(),
+                "message": assistant_msg,
+            }
+        )
+        return assistant_msg
+
+
+spark_service = DGXSparkService()

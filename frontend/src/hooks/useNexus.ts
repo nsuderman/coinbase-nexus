@@ -1,0 +1,539 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type {
+  ActivityEvent,
+  AgentCycleReport,
+  BackendProcessStatus,
+  ChartSeriesData,
+  InstrumentSnapshot,
+  MarketTradeTape,
+  PortfolioSummary,
+  SparkChatMessage,
+  SparkDecision,
+  SparkTelemetry,
+  Toast,
+  TradeRecord,
+} from '../types';
+
+export type Timeframe = '1m' | '5m' | '15m' | '1h';
+
+/**
+ * Pipeline edges animated in the Agent view:
+ *   ingest  : Market data  -> Signal engine   (live ticks)
+ *   signal  : Signal engine -> DGX Spark      (evaluation started)
+ *   reason  : DGX Spark    -> Risk gate       (decision produced)
+ *   gate    : Signal engine -> Risk gate      (autonomous cycle)
+ *   execute : Risk gate    -> Execution       (fill)
+ */
+export type PipelineEdge = 'ingest' | 'signal' | 'reason' | 'gate' | 'execute';
+export type PulseCounters = Record<PipelineEdge, number>;
+
+export interface StreamState {
+  active: boolean;
+  text: string;
+  source?: string;
+  startedAt?: number;
+}
+
+const HISTORY = 60;
+const push = (arr: number[], v: number) => [...arr.slice(-(HISTORY - 1)), v];
+
+interface PendingTick {
+  price: number;
+  best_bid: number;
+  best_ask: number;
+  spread_bps: number;
+  change_24h_pct: number;
+  volume_24h: number;
+  dir: 'up' | 'down';
+}
+
+export function useNexus(enabled: boolean) {
+  // ------------------------------------------------------------------ state
+  const [connected, setConnected] = useState(false);
+  const [scanner, setScanner] = useState<InstrumentSnapshot[]>([]);
+  const [regime, setRegime] = useState<any>(null);
+  const [portfolio, setPortfolio] = useState<PortfolioSummary | null>(null);
+  const [trades, setTrades] = useState<TradeRecord[]>([]);
+  const [equityHistory, setEquityHistory] = useState<any[]>([]);
+  const [algoConfig, setAlgoConfig] = useState<any>(null);
+  const [activity, setActivity] = useState<ActivityEvent[]>([]);
+  const [spark, setSpark] = useState<SparkTelemetry | null>(null);
+  const [decisions, setDecisions] = useState<SparkDecision[]>([]);
+  const [chat, setChat] = useState<SparkChatMessage[]>([]);
+  const [processes, setProcesses] = useState<BackendProcessStatus[]>([]);
+  const [chartData, setChartData] = useState<ChartSeriesData | null>(null);
+  const [tape, setTape] = useState<MarketTradeTape[]>([]);
+  const [cycle, setCycle] = useState<AgentCycleReport | null>(null);
+  const [evalStream, setEvalStream] = useState<StreamState>({ active: false, text: '' });
+  const [lastEvalText, setLastEvalText] = useState('');
+  const [chatStream, setChatStream] = useState<StreamState>({ active: false, text: '' });
+  const [tickDir, setTickDir] = useState<Record<string, 'up' | 'down'>>({});
+  const [msgRate, setMsgRate] = useState(0);
+  const [msgRateHistory, setMsgRateHistory] = useState<number[]>([]);
+  const [convictionHistory, setConvictionHistory] = useState<number[]>([]);
+  const [pulses, setPulses] = useState<PulseCounters>({
+    ingest: 0,
+    signal: 0,
+    reason: 0,
+    gate: 0,
+    execute: 0,
+  });
+  const [toasts, setToasts] = useState<Toast[]>([]);
+
+  const [selectedProduct, setSelectedProduct] = useState('BIP-20DEC30-CDE');
+  const [timeframe, setTimeframeState] = useState<Timeframe>('5m');
+
+  // ------------------------------------------------------------------- refs
+  const wsRef = useRef<WebSocket | null>(null);
+  const selectedRef = useRef(selectedProduct);
+  const timeframeRef = useRef<Timeframe>(timeframe);
+  const pendingTicks = useRef(new Map<string, PendingTick>());
+  const pendingTape = useRef<MarketTradeTape[]>([]);
+  const lastPrice = useRef<Record<string, number>>({});
+  const msgCount = useRef(0);
+  const toastId = useRef(0);
+  const evalTextRef = useRef('');
+
+  selectedRef.current = selectedProduct;
+  timeframeRef.current = timeframe;
+
+  const pulse = useCallback((edge: PipelineEdge) => {
+    setPulses((p) => ({ ...p, [edge]: p[edge] + 1 }));
+  }, []);
+
+  const toast = useCallback((message: string, tone: Toast['tone'] = 'neutral') => {
+    const id = ++toastId.current;
+    setToasts((t) => [...t.slice(-3), { id, message, tone }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4500);
+  }, []);
+  const dismissToast = useCallback(
+    (id: number) => setToasts((t) => t.filter((x) => x.id !== id)),
+    []
+  );
+
+  const fetchChart = useCallback((productId: string, tf: Timeframe) => {
+    fetch(`/api/chart/${productId}?timeframe=${tf}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && d.product_id === selectedRef.current) setChartData(d);
+      })
+      .catch(() => {});
+  }, []);
+
+  // ------------------------------------------- batched tick flush (4 Hz)
+  useEffect(() => {
+    if (!enabled) return;
+    const flush = setInterval(() => {
+      const ticks = pendingTicks.current;
+      if (ticks.size) {
+        const batch = new Map(ticks);
+        ticks.clear();
+        setScanner((prev) =>
+          prev.map((item) => {
+            const t = batch.get(item.product_id);
+            return t
+              ? {
+                  ...item,
+                  price: t.price,
+                  best_bid: t.best_bid,
+                  best_ask: t.best_ask,
+                  spread_bps: t.spread_bps,
+                  change_24h_pct: t.change_24h_pct,
+                  volume_24h: t.volume_24h,
+                }
+              : item;
+          })
+        );
+        setTickDir((prev) => {
+          const next = { ...prev };
+          batch.forEach((t, pid) => (next[pid] = t.dir));
+          return next;
+        });
+        const sel = batch.get(selectedRef.current);
+        if (sel) {
+          setChartData((prev) => {
+            if (!prev || prev.product_id !== selectedRef.current) return prev;
+            const candles = prev.candles.slice();
+            if (candles.length) {
+              const last = { ...candles[candles.length - 1] };
+              last.close = sel.price;
+              last.high = Math.max(last.high, sel.price);
+              last.low = Math.min(last.low, sel.price);
+              candles[candles.length - 1] = last;
+            }
+            return {
+              ...prev,
+              candles,
+              snapshot: {
+                ...prev.snapshot,
+                price: sel.price,
+                best_bid: sel.best_bid,
+                best_ask: sel.best_ask,
+                change_24h_pct: sel.change_24h_pct,
+              },
+            };
+          });
+        }
+        pulse('ingest');
+      }
+      if (pendingTape.current.length) {
+        const fresh = pendingTape.current.reverse();
+        pendingTape.current = [];
+        setTape((prev) => [...fresh, ...prev].slice(0, 40));
+      }
+    }, 250);
+
+    const rate = setInterval(() => {
+      const n = msgCount.current;
+      msgCount.current = 0;
+      setMsgRate(n);
+      setMsgRateHistory((h) => push(h, n));
+    }, 1000);
+
+    return () => {
+      clearInterval(flush);
+      clearInterval(rate);
+    };
+  }, [enabled, pulse]);
+
+  // ------------------------------------------------------------- websocket
+  useEffect(() => {
+    if (!enabled) return;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let disposed = false;
+
+    const connect = () => {
+      if (disposed) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${window.location.host}/api/ws`);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        setConnected(true);
+        ws.send(JSON.stringify({ type: 'select_product', product_id: selectedRef.current }));
+        fetchChart(selectedRef.current, timeframeRef.current);
+      };
+
+      ws.onmessage = (event) => {
+        let msg: any;
+        try {
+          msg = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        msgCount.current += 1;
+
+        switch (msg.type) {
+          case 'initial_state': {
+            setScanner(msg.scanner || []);
+            setRegime(msg.regime_summary || null);
+            setPortfolio(msg.portfolio || null);
+            setTrades(msg.trades || []);
+            setEquityHistory(msg.equity_history || []);
+            setAlgoConfig(msg.algo_config || null);
+            setActivity(msg.activity_log || []);
+            setSpark(msg.spark_telemetry || null);
+            setDecisions(msg.spark_decisions || []);
+            setChat(msg.spark_chat_history || []);
+            setProcesses(msg.backend_processes || []);
+            setTape(msg.recent_market_trades || []);
+            if (msg.agent_cycle) setCycle(msg.agent_cycle);
+            const tel = msg.spark_telemetry as SparkTelemetry | undefined;
+            if (tel?.is_inferring && tel.current_stream_text) {
+              if (tel.active_stream_type === 'chat')
+                setChatStream({ active: true, text: tel.current_stream_text });
+              else setEvalStream({ active: true, text: tel.current_stream_text });
+            }
+            (msg.scanner || []).forEach(
+              (s: InstrumentSnapshot) => (lastPrice.current[s.product_id] = s.price)
+            );
+            break;
+          }
+
+          case 'market_tick': {
+            const pid = msg.product_id as string;
+            const prev = lastPrice.current[pid] ?? msg.price;
+            lastPrice.current[pid] = msg.price;
+            const existing = pendingTicks.current.get(pid);
+            pendingTicks.current.set(pid, {
+              price: msg.price,
+              best_bid: msg.best_bid,
+              best_ask: msg.best_ask,
+              spread_bps: msg.spread_bps,
+              change_24h_pct: msg.change_24h_pct,
+              volume_24h: msg.volume_24h,
+              dir: msg.price > prev ? 'up' : msg.price < prev ? 'down' : existing?.dir ?? 'up',
+            });
+            break;
+          }
+
+          case 'trade_tape':
+            if (msg.trade) pendingTape.current.push(msg.trade);
+            break;
+
+          case 'scanner_update': {
+            const sc: InstrumentSnapshot[] = msg.scanner || [];
+            setScanner(sc);
+            setRegime(msg.regime_summary || null);
+            if (msg.portfolio) setPortfolio(msg.portfolio);
+            if (msg.backend_processes) setProcesses(msg.backend_processes);
+            if (msg.spark_telemetry) setSpark(msg.spark_telemetry);
+            if (sc.length) {
+              const top = Math.max(...sc.map((s) => s.conviction_abs || 0));
+              setConvictionHistory((h) => push(h, top));
+            }
+            break;
+          }
+
+          case 'chart_book_update': {
+            const cd: ChartSeriesData | undefined = msg.chart_data;
+            if (!cd || cd.product_id !== selectedRef.current) break;
+            if (timeframeRef.current === '1m') setChartData(cd);
+            else
+              setChartData((prev) =>
+                prev && prev.product_id === cd.product_id
+                  ? { ...prev, snapshot: cd.snapshot, orderbook: cd.orderbook }
+                  : prev
+              );
+            break;
+          }
+
+          case 'algo_event':
+            if (msg.portfolio) setPortfolio(msg.portfolio);
+            if (msg.trade) {
+              setTrades((prev) => [msg.trade, ...prev].slice(0, 120));
+              pulse('execute');
+            }
+            if (msg.event) {
+              setActivity((prev) => [msg.event, ...prev].slice(0, 60));
+              const lvl = String(msg.event.level || '');
+              toast(
+                msg.event.message,
+                lvl === 'SUCCESS' ? 'up' : lvl === 'WARN' ? 'warn' : 'neutral'
+              );
+            }
+            break;
+
+          case 'agent_cycle':
+            if (msg.report) {
+              setCycle(msg.report);
+              pulse('gate');
+            }
+            break;
+
+          case 'config_updated':
+            setAlgoConfig(msg.algo_config);
+            break;
+
+          case 'spark_eval_stream':
+            if (msg.status === 'STARTED') {
+              setEvalStream({
+                active: true,
+                text: '',
+                source: msg.trigger_source,
+                startedAt: Date.now(),
+              });
+              pulse('signal');
+            } else if (msg.status === 'STREAMING') {
+              evalTextRef.current = msg.text || '';
+              setEvalStream((s) => ({ ...s, active: true, text: msg.text || '' }));
+            } else if (msg.status === 'COMPLETED') {
+              setLastEvalText(msg.text || evalTextRef.current);
+              evalTextRef.current = '';
+              setEvalStream({ active: false, text: '' });
+              if (msg.decision) setDecisions((prev) => [msg.decision, ...prev].slice(0, 30));
+              pulse('reason');
+            }
+            break;
+
+          case 'spark_chat_stream':
+            if (msg.status === 'STARTED') {
+              setChatStream({ active: true, text: '', startedAt: Date.now() });
+              if (msg.user_message) setChat((prev) => [...prev, msg.user_message]);
+            } else if (msg.status === 'STREAMING') {
+              setChatStream((s) => ({ ...s, active: true, text: msg.content || '' }));
+            } else if (msg.status === 'COMPLETED') {
+              setChatStream({ active: false, text: '' });
+              if (msg.message) setChat((prev) => [...prev, msg.message].slice(-30));
+            }
+            break;
+        }
+      };
+
+      ws.onclose = () => {
+        setConnected(false);
+        if (!disposed) reconnectTimer = setTimeout(connect, 2000);
+      };
+    };
+
+    connect();
+    return () => {
+      disposed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      wsRef.current?.close();
+    };
+  }, [enabled, fetchChart, pulse, toast]);
+
+  // --------------------------------------------------------------- actions
+  const send = (payload: Record<string, unknown>) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
+      return true;
+    }
+    return false;
+  };
+
+  const selectProduct = useCallback(
+    (productId: string) => {
+      setSelectedProduct(productId);
+      selectedRef.current = productId;
+      setChartData((prev) => (prev && prev.product_id === productId ? prev : null));
+      send({ type: 'select_product', product_id: productId });
+      fetchChart(productId, timeframeRef.current);
+    },
+    [fetchChart]
+  );
+
+  const setTimeframe = useCallback(
+    (tf: Timeframe) => {
+      setTimeframeState(tf);
+      timeframeRef.current = tf;
+      fetchChart(selectedRef.current, tf);
+    },
+    [fetchChart]
+  );
+
+  const postJson = async (url: string, body?: unknown) => {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, data };
+  };
+
+  const openOrder = useCallback(
+    async (
+      productId: string,
+      side: 'LONG' | 'SHORT',
+      opts: {
+        notional_usd?: number;
+        leverage?: number;
+        stop_loss_pct?: number;
+        take_profit_pct?: number;
+        rationale?: string;
+      } = {}
+    ) => {
+      try {
+        const { ok, data } = await postJson('/api/orders/open', {
+          product_id: productId,
+          side,
+          ...opts,
+          rationale: opts.rationale || '',
+        });
+        if (!ok) {
+          toast(`Order rejected — ${data.detail || 'unknown error'}`, 'down');
+          return;
+        }
+        setPortfolio(data.portfolio);
+        setTrades(data.trades);
+      } catch (e: any) {
+        toast(`Order failed — ${e.message}`, 'down');
+      }
+    },
+    [toast]
+  );
+
+  const closePosition = useCallback(async (posId: string) => {
+    const { ok, data } = await postJson(`/api/orders/close/${posId}`);
+    if (ok) {
+      setPortfolio(data.portfolio);
+      setTrades(data.trades);
+    }
+  }, []);
+
+  const reversePosition = useCallback(async (posId: string) => {
+    const { ok, data } = await postJson(`/api/orders/reverse/${posId}`);
+    if (ok) {
+      setPortfolio(data.portfolio);
+      setTrades(data.trades);
+    }
+  }, []);
+
+  const flattenAll = useCallback(async () => {
+    const { ok, data } = await postJson('/api/orders/flatten');
+    if (ok) {
+      setPortfolio(data.portfolio);
+      setTrades(data.trades);
+      toast(`Closed ${data.closed_count} positions`, 'neutral');
+    }
+  }, [toast]);
+
+  const resetPortfolio = useCallback(async () => {
+    const { ok, data } = await postJson('/api/portfolio/reset');
+    if (ok) {
+      setPortfolio(data.portfolio);
+      toast('Paper account reset to $50,000', 'neutral');
+    }
+  }, [toast]);
+
+  const updateConfig = useCallback(async (patch: Record<string, unknown>) => {
+    const { ok, data } = await postJson('/api/config', patch);
+    if (ok) setAlgoConfig(data.algo_config);
+  }, []);
+
+  const triggerEval = useCallback(() => {
+    if (!send({ type: 'trigger_spark_eval' })) postJson('/api/spark/evaluate');
+  }, []);
+
+  const sendChat = useCallback((prompt: string) => {
+    if (!send({ type: 'spark_chat', prompt })) postJson('/api/spark/chat', { prompt });
+  }, []);
+
+  return {
+    // state
+    connected,
+    scanner,
+    regime,
+    portfolio,
+    trades,
+    equityHistory,
+    algoConfig,
+    activity,
+    spark,
+    decisions,
+    chat,
+    processes,
+    chartData,
+    tape,
+    cycle,
+    evalStream,
+    lastEvalText,
+    chatStream,
+    tickDir,
+    msgRate,
+    msgRateHistory,
+    convictionHistory,
+    pulses,
+    toasts,
+    selectedProduct,
+    timeframe,
+    // actions
+    selectProduct,
+    setTimeframe,
+    openOrder,
+    closePosition,
+    reversePosition,
+    flattenAll,
+    resetPortfolio,
+    updateConfig,
+    triggerEval,
+    sendChat,
+    toast,
+    dismissToast,
+  };
+}
+
+export type Nexus = ReturnType<typeof useNexus>;

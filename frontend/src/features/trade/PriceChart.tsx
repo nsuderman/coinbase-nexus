@@ -1,0 +1,452 @@
+import React, { useMemo, useState } from 'react';
+import { Check, SlidersHorizontal } from 'lucide-react';
+import type { ChartSeriesData, EnrichedCandle, Position } from '../../types';
+import type { Timeframe } from '../../hooks/useNexus';
+import { cn } from '../../lib/cn';
+import { formatPrice, formatPriceBare } from '../../lib/format';
+import { MenuItem, Popover, Segmented, Skeleton } from '../../ui/primitives';
+import { niceTicks, useMeasuredWidth } from '../../ui/charts';
+
+const C = {
+  up: '#2ebd85',
+  down: '#f05262',
+  grid: 'rgba(255,255,255,0.045)',
+  axis: '#70707b',
+  ema9: '#5c8dff',
+  ema21: '#a395ff',
+  vwap: '#f0aa3c',
+  bb: 'rgba(255,255,255,0.16)',
+};
+
+type Indicator = 'ema' | 'vwap' | 'bb' | 'rsi';
+
+interface Props {
+  chartData: ChartSeriesData | null;
+  timeframe: Timeframe;
+  onTimeframe: (tf: Timeframe) => void;
+  positions: Position[];
+}
+
+export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe, positions }) => {
+  const { ref, width } = useMeasuredWidth(900);
+  const [style, setStyle] = useState<'candles' | 'line'>('candles');
+  const [ind, setInd] = useState<Record<Indicator, boolean>>({
+    ema: true,
+    vwap: false,
+    bb: true,
+    rsi: true,
+  });
+  const [hover, setHover] = useState<{ idx: number; y: number } | null>(null);
+
+  const toolbar = (
+    <div className="flex items-center gap-1.5">
+      <Segmented<Timeframe>
+        value={timeframe}
+        onChange={onTimeframe}
+        options={(['1m', '5m', '15m', '1h'] as Timeframe[]).map((t) => ({ value: t, label: t }))}
+      />
+      <Segmented<'candles' | 'line'>
+        value={style}
+        onChange={setStyle}
+        options={[
+          { value: 'candles', label: 'Candles' },
+          { value: 'line', label: 'Line' },
+        ]}
+      />
+      <Popover
+        align="right"
+        width="w-52"
+        trigger={({ toggle, open }) => (
+          <button
+            type="button"
+            onClick={toggle}
+            className={cn(
+              'flex h-7 items-center gap-1.5 rounded-md border border-line px-2 text-xs text-fg-2 transition-colors hover:border-line-strong hover:text-fg',
+              open && 'border-line-strong text-fg'
+            )}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Indicators
+          </button>
+        )}
+      >
+        {() => (
+          <>
+            {(
+              [
+                ['ema', 'EMA 9 / 21'],
+                ['bb', 'Bollinger bands (20, 2σ)'],
+                ['vwap', 'VWAP'],
+                ['rsi', 'RSI 14 pane'],
+              ] as [Indicator, string][]
+            ).map(([k, label]) => (
+              <MenuItem
+                key={k}
+                label={label}
+                right={ind[k] ? <Check className="h-3.5 w-3.5 text-fg" /> : <span className="h-3.5 w-3.5" />}
+                onClick={() => setInd((s) => ({ ...s, [k]: !s[k] }))}
+              />
+            ))}
+          </>
+        )}
+      </Popover>
+    </div>
+  );
+
+  const geom = useMemo(() => {
+    if (!chartData?.candles?.length) return null;
+    const padL = 0;
+    const padR = 72;
+    const plotW = Math.max(200, width - padL - padR);
+    const maxBars = Math.max(40, Math.min(160, Math.floor(plotW / 8)));
+    const bars: EnrichedCandle[] = chartData.candles.slice(-maxBars);
+
+    const priceTop = 8;
+    const priceH = 320;
+    const volTop = priceTop + priceH + 10;
+    const volH = 52;
+    const rsiTop = volTop + volH + 12;
+    const rsiH = ind.rsi ? 64 : 0;
+    const axisTop = (ind.rsi ? rsiTop + rsiH : volTop + volH) + 6;
+    const height = axisTop + 18;
+
+    let lo = Infinity;
+    let hi = -Infinity;
+    let maxVol = 1e-9;
+    bars.forEach((c) => {
+      if (c.low > 0) lo = Math.min(lo, c.low);
+      if (c.high > 0) hi = Math.max(hi, c.high);
+      if (ind.bb && c.bb_lower > 0 && c.bb_upper > 0) {
+        lo = Math.min(lo, c.bb_lower);
+        hi = Math.max(hi, c.bb_upper);
+      }
+      maxVol = Math.max(maxVol, c.volume);
+    });
+    const ref = chartData.snapshot.price;
+    if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo) {
+      lo = ref * 0.997;
+      hi = ref * 1.003;
+    }
+    const span = Math.max(hi - lo, ref * 0.0006);
+    const minP = lo - span * 0.07;
+    const maxP = hi + span * 0.07;
+
+    const step = plotW / bars.length;
+    const x = (i: number) => padL + i * step + step / 2;
+    const y = (v: number) => priceTop + priceH - ((v - minP) / (maxP - minP)) * priceH;
+    const yRsi = (v: number) => rsiTop + rsiH - (Math.max(0, Math.min(100, v)) / 100) * rsiH;
+    const path = (get: (c: EnrichedCandle) => number, fy = y) =>
+      bars
+        .map((c, i) => {
+          const v = get(c);
+          return v > 0 || fy === yRsi ? `${i ? 'L' : 'M'}${x(i).toFixed(1)},${fy(v).toFixed(1)}` : '';
+        })
+        .filter(Boolean)
+        .join('');
+
+    return {
+      bars,
+      padL,
+      padR,
+      plotW,
+      priceTop,
+      priceH,
+      volTop,
+      volH,
+      rsiTop,
+      rsiH,
+      axisTop,
+      height,
+      minP,
+      maxP,
+      maxVol,
+      step,
+      x,
+      y,
+      yRsi,
+      path,
+    };
+  }, [chartData, width, ind.bb, ind.rsi]);
+
+  if (!chartData || !geom) {
+    return (
+      <div ref={ref} className="rounded-lg border border-line bg-panel">
+        <div className="flex h-11 items-center justify-between border-b border-line px-4">
+          <Skeleton className="h-4 w-40" />
+          {toolbar}
+        </div>
+        <div className="p-4">
+          <Skeleton className="h-[420px] w-full" />
+        </div>
+      </div>
+    );
+  }
+
+  const g = geom;
+  const bars = g.bars;
+  const cw = Math.max(1.5, Math.min(12, g.step * 0.62));
+  const ticks = niceTicks(g.minP, g.maxP, 6);
+  const last = bars[bars.length - 1];
+  const insp = hover ? bars[hover.idx] : last;
+  const lastUp = last.close >= last.open;
+  const pos = positions.find((p) => p.product_id === chartData.product_id);
+  const inRange = (v: number) => v > g.minP && v < g.maxP;
+  const hoverPrice =
+    hover && hover.y >= g.priceTop && hover.y <= g.priceTop + g.priceH
+      ? g.minP + ((g.priceTop + g.priceH - hover.y) / g.priceH) * (g.maxP - g.minP)
+      : null;
+  const timeLabel = (t: number) =>
+    new Date(t * 1000).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      ...(timeframe === '1h' ? { month: 'short', day: 'numeric' } : {}),
+    });
+  const labelEvery = Math.max(1, Math.round(110 / g.step));
+  const chg = insp.close - insp.open;
+
+  const priceTag = (v: number, fill: string, text = '#0a0b0d', key?: string) => (
+    <g key={key}>
+      <rect x={g.padL + g.plotW + 4} y={g.y(v) - 9} width={g.padR - 6} height={18} rx={3} fill={fill} />
+      <text
+        x={g.padL + g.plotW + 10}
+        y={g.y(v) + 3.5}
+        fill={text}
+        fontSize="10.5"
+        fontWeight="600"
+        className="num"
+      >
+        {formatPriceBare(v)}
+      </text>
+    </g>
+  );
+
+  return (
+    <section ref={ref} className="min-w-0 rounded-lg border border-line bg-panel">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2">
+        <div className="num flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-fg-3">
+          <span className="text-fg-2">{timeLabel(insp.time)}</span>
+          <span>
+            O <span className="text-fg">{formatPriceBare(insp.open)}</span>
+          </span>
+          <span>
+            H <span className="text-fg">{formatPriceBare(insp.high)}</span>
+          </span>
+          <span>
+            L <span className="text-fg">{formatPriceBare(insp.low)}</span>
+          </span>
+          <span>
+            C <span className="text-fg">{formatPriceBare(insp.close)}</span>
+          </span>
+          <span className={chg >= 0 ? 'text-up' : 'text-down'}>
+            {chg >= 0 ? '+' : ''}
+            {((chg / insp.open) * 100).toFixed(2)}%
+          </span>
+          {ind.ema && (
+            <>
+              <span style={{ color: C.ema9 }}>EMA9 {formatPriceBare(insp.ema9)}</span>
+              <span style={{ color: C.ema21 }}>EMA21 {formatPriceBare(insp.ema21)}</span>
+            </>
+          )}
+          {ind.vwap && <span style={{ color: C.vwap }}>VWAP {formatPriceBare(insp.vwap)}</span>}
+        </div>
+        {toolbar}
+      </header>
+
+      <svg
+        width={width}
+        height={g.height}
+        className="block cursor-crosshair select-none"
+        onMouseLeave={() => setHover(null)}
+        onMouseMove={(e) => {
+          const r = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
+          const px = e.clientX - r.left - g.padL;
+          const idx = Math.max(0, Math.min(bars.length - 1, Math.floor(px / g.step)));
+          setHover({ idx, y: e.clientY - r.top });
+        }}
+      >
+        {/* price grid + axis */}
+        {ticks.map((t) => (
+          <g key={t}>
+            <line x1={g.padL} x2={g.padL + g.plotW} y1={g.y(t)} y2={g.y(t)} stroke={C.grid} />
+            <text x={g.padL + g.plotW + 10} y={g.y(t) + 3.5} fill={C.axis} fontSize="10.5" className="num">
+              {formatPriceBare(t)}
+            </text>
+          </g>
+        ))}
+        <line x1={g.padL + g.plotW} x2={g.padL + g.plotW} y1={0} y2={g.axisTop} stroke={C.grid} />
+
+        {/* time grid */}
+        {bars.map((c, i) =>
+          i % labelEvery === 0 ? (
+            <g key={`t${c.time}`}>
+              <line x1={g.x(i)} x2={g.x(i)} y1={g.priceTop} y2={g.axisTop} stroke={C.grid} />
+              <text x={g.x(i)} y={g.axisTop + 13} fill={C.axis} fontSize="10.5" textAnchor="middle" className="num">
+                {timeLabel(c.time)}
+              </text>
+            </g>
+          ) : null
+        )}
+
+        {/* Bollinger */}
+        {ind.bb && (
+          <>
+            <path
+              d={`${g.path((c) => c.bb_upper)}${bars
+                .slice()
+                .reverse()
+                .map((c, ri) => `L${g.x(bars.length - 1 - ri).toFixed(1)},${g.y(c.bb_lower).toFixed(1)}`)
+                .join('')}Z`}
+              fill="rgba(255,255,255,0.025)"
+            />
+            <path d={g.path((c) => c.bb_upper)} fill="none" stroke={C.bb} strokeWidth="1" />
+            <path d={g.path((c) => c.bb_lower)} fill="none" stroke={C.bb} strokeWidth="1" />
+          </>
+        )}
+
+        {/* price */}
+        {style === 'line' ? (
+          <>
+            <defs>
+              <linearGradient id="pc-area" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={lastUp ? C.up : C.down} stopOpacity="0.18" />
+                <stop offset="100%" stopColor={lastUp ? C.up : C.down} stopOpacity="0" />
+              </linearGradient>
+            </defs>
+            <path
+              d={`${g.path((c) => c.close)}L${g.x(bars.length - 1)},${g.priceTop + g.priceH}L${g.x(0)},${g.priceTop + g.priceH}Z`}
+              fill="url(#pc-area)"
+            />
+            <path d={g.path((c) => c.close)} fill="none" stroke={lastUp ? C.up : C.down} strokeWidth="1.6" />
+          </>
+        ) : (
+          bars.map((c, i) => {
+            const up = c.close >= c.open;
+            const col = up ? C.up : C.down;
+            const yO = g.y(c.open);
+            const yC = g.y(c.close);
+            return (
+              <g key={c.time}>
+                <line x1={g.x(i)} x2={g.x(i)} y1={g.y(c.high)} y2={g.y(c.low)} stroke={col} strokeWidth="1" />
+                <rect
+                  x={g.x(i) - cw / 2}
+                  y={Math.min(yO, yC)}
+                  width={cw}
+                  height={Math.max(1, Math.abs(yC - yO))}
+                  fill={col}
+                  rx={cw > 4 ? 1 : 0}
+                />
+              </g>
+            );
+          })
+        )}
+
+        {ind.ema && (
+          <>
+            <path d={g.path((c) => c.ema9)} fill="none" stroke={C.ema9} strokeWidth="1.2" />
+            <path d={g.path((c) => c.ema21)} fill="none" stroke={C.ema21} strokeWidth="1.2" />
+          </>
+        )}
+        {ind.vwap && (
+          <path d={g.path((c) => c.vwap)} fill="none" stroke={C.vwap} strokeWidth="1.2" strokeDasharray="4 3" />
+        )}
+
+        {/* position levels */}
+        {pos &&
+          (
+            [
+              ['Entry', pos.entry_price, '#a4a4af'],
+              ['Stop', pos.stop_loss, C.down],
+              ['Target', pos.take_profit, C.up],
+            ] as [string, number, string][]
+          )
+            .filter(([, v]) => inRange(v))
+            .map(([label, v, col]) => (
+              <g key={label}>
+                <line
+                  x1={g.padL}
+                  x2={g.padL + g.plotW}
+                  y1={g.y(v)}
+                  y2={g.y(v)}
+                  stroke={col}
+                  strokeDasharray="5 4"
+                  strokeOpacity="0.7"
+                />
+                <text x={g.padL + 6} y={g.y(v) - 4} fill={col} fontSize="10.5" fontWeight="500">
+                  {label} {pos.side === 'LONG' ? '↑' : '↓'} {formatPrice(v)}
+                </text>
+              </g>
+            ))}
+
+        {/* volume */}
+        {bars.map((c, i) => {
+          const h = (c.volume / g.maxVol) * g.volH;
+          return (
+            <rect
+              key={`v${c.time}`}
+              x={g.x(i) - cw / 2}
+              y={g.volTop + g.volH - h}
+              width={cw}
+              height={Math.max(0.5, h)}
+              fill={c.close >= c.open ? C.up : C.down}
+              opacity="0.35"
+            />
+          );
+        })}
+        <text x={g.padL + g.plotW + 10} y={g.volTop + 10} fill={C.axis} fontSize="10">
+          Vol
+        </text>
+
+        {/* RSI */}
+        {ind.rsi && (
+          <>
+            <rect
+              x={g.padL}
+              y={g.yRsi(70)}
+              width={g.plotW}
+              height={g.yRsi(30) - g.yRsi(70)}
+              fill="rgba(255,255,255,0.025)"
+            />
+            {[30, 70].map((lv) => (
+              <g key={lv}>
+                <line x1={g.padL} x2={g.padL + g.plotW} y1={g.yRsi(lv)} y2={g.yRsi(lv)} stroke={C.grid} strokeDasharray="3 3" />
+                <text x={g.padL + g.plotW + 10} y={g.yRsi(lv) + 3.5} fill={C.axis} fontSize="10" className="num">
+                  {lv}
+                </text>
+              </g>
+            ))}
+            <path d={g.path((c) => c.rsi ?? 50, g.yRsi)} fill="none" stroke="#c9c9d1" strokeWidth="1.2" />
+            <text x={g.padL + 6} y={g.rsiTop + 10} fill={C.axis} fontSize="10" className="num">
+              RSI 14 · {(insp.rsi ?? 50).toFixed(1)}
+            </text>
+          </>
+        )}
+
+        {/* last price */}
+        <line
+          x1={g.padL}
+          x2={g.padL + g.plotW}
+          y1={g.y(chartData.snapshot.price)}
+          y2={g.y(chartData.snapshot.price)}
+          stroke={lastUp ? C.up : C.down}
+          strokeOpacity="0.55"
+          strokeDasharray="2 3"
+        />
+        {priceTag(chartData.snapshot.price, lastUp ? C.up : C.down, '#0a0b0d', 'last')}
+
+        {/* crosshair */}
+        {hover && (
+          <g pointerEvents="none">
+            <line x1={g.x(hover.idx)} x2={g.x(hover.idx)} y1={0} y2={g.axisTop} stroke="rgba(255,255,255,0.22)" strokeDasharray="3 3" />
+            {hoverPrice !== null && (
+              <>
+                <line x1={g.padL} x2={g.padL + g.plotW} y1={hover.y} y2={hover.y} stroke="rgba(255,255,255,0.22)" strokeDasharray="3 3" />
+                {priceTag(hoverPrice, '#e6e6ea', '#0a0b0d', 'hover')}
+              </>
+            )}
+          </g>
+        )}
+      </svg>
+    </section>
+  );
+};

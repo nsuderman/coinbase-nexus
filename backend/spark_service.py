@@ -194,16 +194,23 @@ class DGXSparkService:
         liquid_snaps = [
             s
             for s in all_snaps
-            if (
-                s.get("contract_type") in ("PERP_FUTURE", "DATED_FUTURE")
-                and (float(s.get("quote_volume_24h") or 0.0) >= 25_000.0 or float(s.get("open_interest") or 0.0) > 0)
-                and float(s.get("spread_bps") or 0.0) <= 35.0
-            )
-            or (
-                s.get("contract_type") == "SPOT"
-                and s.get("recommended_side") == "LONG"
-                and float(s.get("quote_volume_24h") or 0.0) >= 250_000.0
-                and float(s.get("spread_bps") or 0.0) <= 22.0
+            if s.get("has_live_bbo")
+            and s.get("has_real_candles")
+            and (
+                (
+                    s.get("contract_type") in ("PERP_FUTURE", "DATED_FUTURE")
+                    and (
+                        float(s.get("quote_volume_24h") or 0.0) >= 100_000.0
+                        or s.get("category") in ("Crypto Perp", "Macro / Index Perp")
+                    )
+                    and float(s.get("spread_bps") or 25.0) <= 15.0
+                )
+                or (
+                    s.get("contract_type") == "SPOT"
+                    and s.get("recommended_side") == "LONG"
+                    and float(s.get("quote_volume_24h") or 0.0) >= 2_500_000.0
+                    and float(s.get("spread_bps") or 25.0) <= 12.0
+                )
             )
         ]
         ranked = liquid_snaps if liquid_snaps else all_snaps

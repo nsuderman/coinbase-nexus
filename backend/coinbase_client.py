@@ -337,16 +337,21 @@ class CoinbaseMarketHub:
         t = self.tickers[pid]
         price = float(data.get("price") or 0.0)
         if price > 0:
-            best_bid = float(data.get("best_bid_price") or price * 0.9998)
-            best_ask = float(data.get("best_ask_price") or price * 1.0002)
+            raw_bid = float(data.get("best_bid_price") or 0.0)
+            raw_ask = float(data.get("best_ask_price") or 0.0)
+            has_bbo = raw_bid > 0 and raw_ask >= raw_bid
+            best_bid = raw_bid if has_bbo else price * 0.9995
+            best_ask = raw_ask if has_bbo else price * 1.0005
             if best_bid > 0 and best_ask >= best_bid:
                 mid = (best_bid + best_ask) / 2.0
-                if price < best_bid or price > best_ask or t["contract_type"] == "PERP_FUTURE":
+                if has_bbo and (price < best_bid or price > best_ask or t["contract_type"] == "PERP_FUTURE"):
                     price = round(mid, 6)
-                t["spread_bps"] = round(((best_ask - best_bid) / mid) * 10000.0, 2)
+                t["spread_bps"] = round(((best_ask - best_bid) / mid) * 10000.0, 2) if has_bbo else 25.0
             t["price"] = price
             t["best_bid"] = best_bid
             t["best_ask"] = best_ask
+            if has_bbo:
+                t["has_live_bbo"] = True
         t["change_24h_pct"] = float(data.get("price_percentage_change_24h") or 0.0)
         t["volume_24h"] = float(data.get("volume_24h") or 0.0)
         t["quote_volume_24h"] = float(
@@ -587,16 +592,21 @@ class CoinbaseMarketHub:
         asyncio.create_task(self._background_warm_candles())
 
     async def _background_warm_candles(self) -> None:
-        """Gently warm real 1m Coinbase candles for the top 30 markets by volume."""
+        """Gently warm real 1m Coinbase candles for all Perpetuals + top 30 liquid markets."""
         try:
-            top_pids = sorted(
-                ALL_PRODUCT_IDS,
+            perp_pids = [
+                pid
+                for pid in ALL_PRODUCT_IDS
+                if INSTRUMENT_MAP.get(pid, {}).get("category") in ("Crypto Perp", "Macro / Index Perp")
+            ]
+            top_vol_pids = sorted(
+                [pid for pid in ALL_PRODUCT_IDS if pid not in perp_pids],
                 key=lambda pid: float(self.tickers.get(pid, {}).get("quote_volume_24h") or 0.0),
                 reverse=True,
             )[:30]
-            for pid in top_pids:
+            for pid in perp_pids + top_vol_pids:
                 await self.fetch_timeframe_candles(pid, "1m")
-                await asyncio.sleep(0.14)
+                await asyncio.sleep(0.10)
         except Exception as exc:
             logger.debug("Background candle warm error: %s", exc)
 
@@ -831,6 +841,15 @@ class CoinbaseMarketHub:
                             "obi_pct": round(obi, 2),
                             "updated_at": time.time(),
                         }
+                        if bids and asks and pid in self.tickers:
+                            bb = bids[0]["price"]
+                            ba = asks[0]["price"]
+                            if bb > 0 and ba >= bb:
+                                mid = (bb + ba) / 2.0
+                                self.tickers[pid]["best_bid"] = bb
+                                self.tickers[pid]["best_ask"] = ba
+                                self.tickers[pid]["spread_bps"] = round(((ba - bb) / mid) * 10000.0, 2)
+                                self.tickers[pid]["has_live_bbo"] = True
                 except Exception:
                     pass
                 await asyncio.sleep(0.22)
@@ -979,6 +998,8 @@ class CoinbaseMarketHub:
                                         t["spread_bps"] = round(
                                             ((best_ask - best_bid) / mid) * 10000.0, 2
                                         )
+                                        if float(tk.get("best_bid") or 0.0) > 0 and float(tk.get("best_ask") or 0.0) > 0:
+                                            t["has_live_bbo"] = True
 
                                     # Update synthetic L2 OBI slightly from top-of-book bid/ask qty if L2 book not yet polled
                                     bid_q = float(tk.get("best_bid_quantity") or 0.0)

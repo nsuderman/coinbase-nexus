@@ -616,6 +616,7 @@ class AlgoTraderEngine:
             reset_paper_account(initial_capital=initial_capital)
             self.algo_cycle_count = 0
             self.last_trade_ts = 0.0
+            self.last_reset_ts = time.time()
             self.last_closed_by_pid.clear()
             self.last_closed_by_root.clear()
             self.last_cycle_report = None
@@ -791,11 +792,20 @@ class AlgoTraderEngine:
             strat_id = cand["dominant_strategy"]
             is_deriv = cand["contract_type"] == "PERP_FUTURE"
             qvol = float(cand.get("quote_volume_24h") or 0.0)
-            spread = float(cand.get("spread_bps") or 0.0)
+            spread = float(cand.get("spread_bps") or 25.0)
+            has_live_bbo = bool(cand.get("has_live_bbo"))
+            has_real_candles = bool(cand.get("has_real_candles"))
             illiquid = (
-                (qvol < 25_000 and float(cand.get("open_interest") or 0.0) <= 0) or spread > 35.0
-                if is_deriv
-                else (qvol < 250_000 or spread > 22.0)
+                not has_live_bbo
+                or not has_real_candles
+                or (
+                    (
+                        (qvol < 100_000 and cand.get("category") not in ("Crypto Perp", "Macro / Index Perp"))
+                        or spread > 15.0
+                    )
+                    if is_deriv
+                    else (qvol < 2_500_000 or spread > 12.0)
+                )
             )
             if cand["price"] <= 0:
                 status = "NO_PRICE"
@@ -876,7 +886,10 @@ class AlgoTraderEngine:
             pid = last_dec["product_id"]
             act = last_dec.get("action")
             conv = float(last_dec.get("conviction") or 0)
-            if time.time() - float(last_dec.get("created_at") or 0) >= 45.0:
+            if (
+                time.time() - float(last_dec.get("created_at") or 0) >= 45.0
+                or float(last_dec.get("created_at") or 0) < getattr(self, "last_reset_ts", 0.0)
+            ):
                 spark_info["status"] = "STALE"
             elif act == "HOLD":
                 spark_info["status"] = "HOLD"
@@ -910,6 +923,8 @@ class AlgoTraderEngine:
                 )
                 if conv < max(58.0, min_alpha):
                     spark_info["status"] = "BELOW_THRESHOLD"
+                elif status_by_pid.get(pid) == "LOW_LIQUIDITY":
+                    spark_info["status"] = "LOW_LIQUIDITY"
                 elif pid in open_by_pid or root in open_roots:
                     spark_info["status"] = "IN_POSITION"
                 elif _in_cooldown(pid, root):

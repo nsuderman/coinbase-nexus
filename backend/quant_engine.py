@@ -444,6 +444,8 @@ class QuantEngine:
             "best_bid": tk["best_bid"],
             "best_ask": tk["best_ask"],
             "spread_bps": tk["spread_bps"],
+            "has_live_bbo": bool(tk.get("has_live_bbo")),
+            "has_real_candles": pid in market_hub._real_1m_loaded,
             "change_24h_pct": round(tk["change_24h_pct"], 2),
             "volume_24h": round(tk["volume_24h"], 2),
             "quote_volume_24h": round(tk["quote_volume_24h"], 0),

@@ -8,10 +8,6 @@ export interface AuthUser {
 export interface AuthStateResponse {
   authenticated: boolean;
   user: AuthUser | null;
-  allowed_email: string;
-  google_client_id: string;
-  google_redirect_uri: string;
-  telegram_2fa_available: boolean;
 }
 
 export interface QuantFactors {

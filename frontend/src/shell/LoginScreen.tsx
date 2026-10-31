@@ -1,32 +1,28 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, Lock } from 'lucide-react';
-import type { AuthStateResponse } from '../types';
+import { AlertTriangle } from 'lucide-react';
 
-export const LoginScreen: React.FC<{ authState: AuthStateResponse }> = ({ authState }) => {
+export const LoginScreen: React.FC = () => {
   const [error, setError] = useState('');
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const err = params.get('auth_error');
-    if (err) setError(params.get('detail') || `Google sign-in failed (${err}).`);
+    if (params.get('auth_error')) {
+      setError(params.get('detail') || 'Sign-in failed. Please try again.');
+      window.history.replaceState({}, '', window.location.pathname);
+    }
   }, []);
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-canvas p-6">
-      <div className="w-full max-w-[380px]">
-        <div className="mb-8 flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-md bg-fg">
-            <svg viewBox="0 0 16 16" className="h-4 w-4" aria-hidden>
-              <path d="M3 13V3l10 10V3" fill="none" stroke="#0a0b0d" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </div>
-          <span className="text-base font-semibold tracking-tight text-fg">Nexus</span>
+      <div className="w-full max-w-[340px]">
+        <div className="mb-8 flex h-8 w-8 items-center justify-center rounded-md bg-fg">
+          <svg viewBox="0 0 16 16" className="h-4 w-4" aria-hidden>
+            <path d="M3 13V3l10 10V3" fill="none" stroke="#0a0b0d" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </div>
 
         <h1 className="text-xl font-semibold tracking-tight text-fg">Sign in</h1>
-        <p className="mt-1.5 text-sm text-fg-3">
-          Autonomous crypto & derivatives trading on Coinbase, reasoned by DGX Spark.
-        </p>
+        <p className="mt-1.5 text-sm text-fg-3">Continue with your Google account.</p>
 
         {error && (
           <div className="mt-6 flex items-start gap-2.5 rounded-md border border-down/30 bg-down/10 px-3 py-2.5 text-xs text-down">
@@ -47,11 +43,6 @@ export const LoginScreen: React.FC<{ authState: AuthStateResponse }> = ({ authSt
           </svg>
           Continue with Google
         </a>
-
-        <div className="mt-6 flex items-center gap-2 border-t border-line pt-4 text-xs text-fg-3">
-          <Lock className="h-3.5 w-3.5" />
-          Restricted to <span className="text-fg-2">{authState.allowed_email}</span>
-        </div>
       </div>
     </div>
   );

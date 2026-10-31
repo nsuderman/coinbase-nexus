@@ -18,7 +18,6 @@ from fastapi.responses import RedirectResponse
 from google.auth import transport as google_transport
 from google.oauth2 import id_token as google_id_token
 from jose import JWTError, jwt
-from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from backend.config import settings
@@ -116,7 +115,7 @@ def get_current_user(request: Request) -> AuthenticatedUser:
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Authentication required ({settings.allowed_email} only).",
+            detail="Not authenticated.",
         )
     return user
 
@@ -159,7 +158,7 @@ async def verify_google_token(credential: str) -> AuthenticatedUser:
         logger.warning("Blocked unauthorized Google login attempt from %s", email)
         raise HTTPException(
             status_code=403,
-            detail=f"Access Denied: '{email}' is not authorized. Only {settings.allowed_email} is permitted.",
+            detail="Access denied.",
         )
 
     return AuthenticatedUser(
@@ -186,10 +185,6 @@ async def auth_me(request: Request):
             if user
             else None
         ),
-        "allowed_email": settings.allowed_email,
-        "google_client_id": settings.google_client_id,
-        "google_redirect_uri": settings.google_redirect_uri,
-        "telegram_2fa_available": False,
     }
 
 
@@ -222,7 +217,6 @@ async def google_start():
             "code_challenge_method": "S256",
             "access_type": "online",
             "prompt": "select_account",
-            "login_hint": settings.allowed_email,
         }
     )
     resp = RedirectResponse(
@@ -255,7 +249,7 @@ async def google_callback(
         return out
 
     if error:
-        return bounce(error, "Google sign-in was cancelled or denied.")
+        return bounce("cancelled", "Sign-in was cancelled.")
     if not code or not state:
         return bounce("missing_params", "Missing OAuth code or state.")
 
@@ -299,34 +293,13 @@ async def google_callback(
     try:
         user = await verify_google_token(raw_id_token)
     except HTTPException as exc:
-        return bounce("unauthorized_email", str(exc.detail))
+        return bounce("denied", "This account can't sign in here.")
 
     jwt_token = create_session_jwt(user)
     out = RedirectResponse("/", status_code=status.HTTP_303_SEE_OTHER)
     out.delete_cookie(OAUTH_STATE_COOKIE, path="/api/auth/google")
     _set_session_cookie(out, jwt_token)
     return out
-
-
-class GoogleCredentialBody(BaseModel):
-    credential: str
-
-
-@router.post("/google/credential")
-async def google_credential_login(body: GoogleCredentialBody, response: Response):
-    """Verify a Google Identity Services (GIS) ID token directly."""
-    user = await verify_google_token(body.credential)
-    jwt_token = create_session_jwt(user)
-    _set_session_cookie(response, jwt_token)
-    return {
-        "ok": True,
-        "user": {
-            "email": user.email,
-            "name": user.name,
-            "picture": user.picture,
-            "auth_method": user.auth_method,
-        },
-    }
 
 
 @router.post("/logout")

@@ -302,13 +302,8 @@ app.include_router(auth_router)
 
 @app.get("/api/health")
 async def api_health():
-    return {
-        "ok": True,
-        "ws_connected": market_hub.ws_connected,
-        "spark_online": spark_service.telemetry.get("online", False),
-        "instruments": len(INSTRUMENT_MAP),
-        "ts": time.time(),
-    }
+    """Public liveness probe — intentionally reveals nothing about the system."""
+    return {"ok": True}
 
 
 @app.get("/api/dashboard")

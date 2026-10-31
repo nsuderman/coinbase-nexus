@@ -179,7 +179,7 @@ export const CoinbaseKeysModal: React.FC<Props> = ({ isOpen, onClose, currentMod
               />
             </label>
             <p className="text-2xs text-fg-4">
-              Saved to the server’s .env. Grant View + Trade permissions; optionally allow-list 146.86.132.149.
+              Saved to the server’s .env. Grant View + Trade permissions; optionally allow-list this server’s IP.
             </p>
           </div>
 

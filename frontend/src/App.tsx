@@ -40,6 +40,12 @@ export const App: React.FC = () => {
   const [askOpen, setAskOpen] = useState(false);
   const [keysOpen, setKeysOpen] = useState(false);
 
+  // Only reveal the app name once signed in; logged-out visitors just see "Sign in".
+  useEffect(() => {
+    const label = VIEWS.find((v) => v.id === view)?.label;
+    document.title = authed ? `${label} · Nexus` : 'Sign in';
+  }, [authed, view]);
+
   // Global shortcuts: 1–4 switch workspace, "/" opens Ask Spark
   useEffect(() => {
     if (!authed) return;
@@ -96,20 +102,7 @@ export const App: React.FC = () => {
   }
 
   if (!authed) {
-    return (
-      <LoginScreen
-        authState={
-          auth || {
-            authenticated: false,
-            user: null,
-            allowed_email: 'natesuderman@gmail.com',
-            google_client_id: '',
-            google_redirect_uri: '',
-            telegram_2fa_available: false,
-          }
-        }
-      />
-    );
+    return <LoginScreen />;
   }
 
   return (

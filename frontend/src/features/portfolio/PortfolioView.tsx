@@ -9,13 +9,15 @@ import { PositionsTable } from '../trade/PositionsTable';
 
 type LedgerFilter = 'ALL' | 'CLOSED' | 'OPEN';
 
-const PnlBars: React.FC<{ rows: { label: string; value: number; sub?: string }[] }> = ({ rows }) => {
-  const max = Math.max(1, ...rows.map((r) => Math.abs(r.value)));
+const PnlBars: React.FC<{
+  rows: { label: string; value: number; gross?: number; fees?: number; sub?: string }[];
+}> = ({ rows }) => {
+  const max = Math.max(1, ...rows.map((r) => Math.max(Math.abs(r.value), Math.abs(r.gross ?? 0), r.fees ?? 0)));
   if (!rows.length) return <Empty title="No closed trades yet" />;
   return (
     <div className="space-y-2.5">
       {rows.map((r) => (
-        <div key={r.label} className="grid grid-cols-[minmax(0,140px)_1fr_80px] items-center gap-3">
+        <div key={r.label} className="grid grid-cols-[minmax(0,130px)_1fr_auto] items-center gap-3">
           <div className="min-w-0">
             <div className="truncate text-xs text-fg">{r.label}</div>
             {r.sub && <div className="truncate text-2xs text-fg-4">{r.sub}</div>}
@@ -30,12 +32,188 @@ const PnlBars: React.FC<{ rows: { label: string; value: number; sub?: string }[]
               style={{ width: `${(Math.abs(r.value) / max) * 50}%` }}
             />
           </div>
-          <span className={cn('num text-right text-xs font-medium', r.value >= 0 ? 'text-up' : 'text-down')}>
-            {formatUsd(r.value, { sign: true })}
-          </span>
+          <div className="num text-right text-xs">
+            <span className={cn('font-medium', r.value >= 0 ? 'text-up' : 'text-down')}>
+              {formatUsd(r.value, { sign: true })}
+            </span>
+            {r.gross !== undefined && (
+              <div className="text-[10px] text-fg-4">
+                gross {formatUsd(r.gross, { sign: true })}
+              </div>
+            )}
+          </div>
         </div>
       ))}
     </div>
+  );
+};
+
+const FeeBridge: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
+  const p = nexus.portfolio;
+  if (!p) return null;
+  const a = p.analytics;
+  const net = p.total_return_usd;
+  const totalFees = p.total_fees;
+  const grossRealized = p.gross_realized_pnl ?? p.realized_pnl + (p.closed_fees ?? totalFees);
+  const grossUnrealized = p.gross_unrealized_pnl ?? p.unrealized_pnl + (p.open_entry_fees ?? 0);
+  const grossTotal = p.gross_pnl ?? grossRealized + grossUnrealized;
+  const entryFees = a?.entry_fees_usd ?? p.open_entry_fees ?? totalFees / 2;
+  const exitFees = a?.exit_fees_usd ?? Math.max(0, totalFees - entryFees);
+
+  const scale = Math.max(
+    1,
+    Math.abs(grossRealized),
+    Math.abs(grossUnrealized),
+    Math.abs(grossTotal),
+    totalFees,
+    Math.abs(net)
+  );
+
+  const steps: {
+    label: string;
+    detail: string;
+    value: number;
+    tone: 'up' | 'down' | 'warn' | 'neutral';
+  }[] = [
+    {
+      label: 'Closed price PnL (before fees)',
+      detail: `${a?.closed_trades_count ?? p.win_count + p.loss_count} closed trades`,
+      value: grossRealized,
+      tone: grossRealized >= 0 ? 'up' : 'down',
+    },
+    {
+      label: 'Open mark-to-market (before fees)',
+      detail: `${p.open_positions_count} open positions`,
+      value: grossUnrealized,
+      tone: grossUnrealized >= 0 ? 'up' : 'down',
+    },
+    {
+      label: 'Total Gross PnL (price gains)',
+      detail: 'Pure trading alpha before exchange fees',
+      value: grossTotal,
+      tone: grossTotal >= 0 ? 'up' : 'down',
+    },
+    {
+      label: 'Coinbase entry fees (4–6 bps/leg)',
+      detail: `${a?.open_trades_count ?? 0} opens · avg ${formatUsd(a?.avg_fee_per_fill_usd ?? 1)}/fill`,
+      value: -entryFees,
+      tone: 'warn',
+    },
+    {
+      label: 'Coinbase exit fees (4–6 bps/leg)',
+      detail: `${a?.closed_trades_count ?? 0} closes`,
+      value: -exitFees,
+      tone: 'warn',
+    },
+    {
+      label: 'Net PnL / Total return',
+      detail: `${formatUsd(p.initial_capital, { decimals: 0 })} + (${formatUsd(grossTotal, { sign: true })} − ${formatUsd(totalFees)}) = ${formatUsd(p.total_equity)}`,
+      value: net,
+      tone: net >= 0 ? 'up' : 'down',
+    },
+  ];
+
+  return (
+    <Panel
+      title="PnL & fee bridge"
+      description="How gross price gains and Coinbase taker fees add up to your exact equity"
+      actions={
+        <Badge tone={grossTotal >= 0 ? 'up' : 'neutral'}>
+          Gross {formatUsd(grossTotal, { sign: true })} − Fees {formatUsd(totalFees)} = Net {formatUsd(net, { sign: true })}
+        </Badge>
+      }
+    >
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="space-y-2.5 lg:col-span-8">
+          {steps.map((s, idx) => {
+            const pct = Math.min(100, (Math.abs(s.value) / scale) * 50);
+            const isTotal = idx === 2 || idx === 5;
+            return (
+              <div
+                key={s.label}
+                className={cn(
+                  'grid grid-cols-[minmax(0,1.2fr)_minmax(80px,1fr)_88px] items-center gap-3 rounded-md px-2.5 py-1.5',
+                  isTotal ? 'bg-white/[0.03] font-medium' : ''
+                )}
+              >
+                <div className="min-w-0">
+                  <div className="truncate text-xs text-fg">{s.label}</div>
+                  <div className="truncate text-2xs text-fg-3">{s.detail}</div>
+                </div>
+                <div className="relative h-4">
+                  <div className="absolute inset-y-0 left-1/2 w-px bg-line-strong" />
+                  <div
+                    className={cn(
+                      'absolute inset-y-0.5 rounded-sm transition-all duration-500',
+                      s.tone === 'up'
+                        ? 'left-1/2 bg-up/75'
+                        : s.tone === 'warn'
+                        ? 'right-1/2 bg-warn/75'
+                        : 'right-1/2 bg-down/75'
+                    )}
+                    style={{ width: `${Math.max(1.5, pct)}%` }}
+                  />
+                </div>
+                <span
+                  className={cn(
+                    'num text-right text-xs font-semibold',
+                    s.tone === 'up' ? 'text-up' : s.tone === 'warn' ? 'text-warn' : 'text-down'
+                  )}
+                >
+                  {formatUsd(s.value, { sign: true })}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-col justify-between rounded-md border border-line bg-canvas p-3.5 lg:col-span-4">
+          <div className="space-y-3">
+            <div className="label">Fee breakdown</div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded bg-panel p-2.5">
+                <div className="text-2xs text-fg-3">Entry fees</div>
+                <div className="num mt-0.5 text-sm font-semibold text-warn">
+                  −{formatUsd(entryFees)}
+                </div>
+                <div className="text-[10px] text-fg-4">
+                  {formatUsd(p.open_entry_fees ?? 0)} on open positions
+                </div>
+              </div>
+              <div className="rounded bg-panel p-2.5">
+                <div className="text-2xs text-fg-3">Exit fees</div>
+                <div className="num mt-0.5 text-sm font-semibold text-warn">
+                  −{formatUsd(exitFees)}
+                </div>
+                <div className="text-[10px] text-fg-4">
+                  {a?.closed_trades_count ?? 0} closed legs
+                </div>
+              </div>
+            </div>
+            <div>
+              <div className="flex items-center justify-between text-2xs text-fg-3">
+                <span>Entry vs exit fee split</span>
+                <span className="num">{formatUsd(totalFees)} total</span>
+              </div>
+              <SplitBar
+                left={entryFees}
+                right={exitFees}
+                leftTone="warn"
+                rightTone="accent"
+                className="mt-1.5 h-2"
+              />
+              <div className="num mt-1 flex justify-between text-[10px] text-fg-4">
+                <span>Entry ({totalFees > 0 ? ((entryFees / totalFees) * 100).toFixed(0) : 50}%)</span>
+                <span>Exit ({totalFees > 0 ? ((exitFees / totalFees) * 100).toFixed(0) : 50}%)</span>
+              </div>
+            </div>
+          </div>
+          <div className="mt-3 border-t border-line pt-2.5 text-2xs leading-relaxed text-fg-3">
+            Perpetuals pay <span className="num text-fg-2">4 bps (0.04%)</span> per leg (<span className="num text-fg-2">~$1.00</span> on a $2,500 order, <span className="num text-fg-2">~$2.00</span> round-trip). Spot pays <span className="num text-fg-2">6 bps (0.06%)</span> per leg.
+          </div>
+        </div>
+      </div>
+    </Panel>
   );
 };
 
@@ -55,7 +233,8 @@ export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
 
   if (!p) return <Empty title="Loading portfolio…" />;
 
-  const net = p.realized_pnl + p.unrealized_pnl;
+  const net = p.total_return_usd;
+  const gross = p.gross_pnl ?? net + p.total_fees;
   const utilization = Math.min(100, p.margin_utilization_pct);
 
   return (
@@ -63,16 +242,21 @@ export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
       <section className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line bg-line md:grid-cols-3 xl:grid-cols-6 [&>*]:bg-panel [&>*]:p-4">
         <Stat label="Equity" value={formatUsd(p.total_equity)} sub={`Start ${formatUsd(p.initial_capital, { decimals: 0 })}`} />
         <Stat
-          label="Total return"
-          value={formatPct(p.total_return_pct)}
-          tone={p.total_return_pct > 0 ? 'up' : p.total_return_pct < 0 ? 'down' : 'neutral'}
-          sub={formatUsd(p.total_return_usd, { sign: true })}
+          label="Gross PnL (before fees)"
+          value={formatUsd(gross, { sign: true })}
+          tone={gross > 0 ? 'up' : gross < 0 ? 'down' : 'neutral'}
+          sub={`Closed ${formatUsd(p.gross_realized_pnl ?? 0, { sign: true })} · Open ${formatUsd(p.gross_unrealized_pnl ?? 0, { sign: true })}`}
         />
         <Stat
-          label="Net PnL"
+          label="Fees paid"
+          value={`−${formatUsd(p.total_fees)}`}
+          sub={`Entry −${formatUsd(a?.entry_fees_usd ?? 0)} · Exit −${formatUsd(a?.exit_fees_usd ?? 0)}`}
+        />
+        <Stat
+          label="Net PnL (total return)"
           value={formatUsd(net, { sign: true })}
           tone={net > 0 ? 'up' : net < 0 ? 'down' : 'neutral'}
-          sub={`Realized ${formatUsd(p.realized_pnl, { sign: true })}`}
+          sub={`${formatPct(p.total_return_pct)} · Realized ${formatUsd(p.realized_pnl, { sign: true })}`}
         />
         <div className="flex items-center gap-3">
           <Ring value={p.win_rate_pct} tone="up" size={44}>
@@ -85,8 +269,9 @@ export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
           value={formatUsd(a?.expectancy_usd ?? 0, { sign: true })}
           sub={`Avg win ${formatUsd(a?.avg_win_usd ?? 0)} · loss ${formatUsd(a?.avg_loss_usd ?? 0)}`}
         />
-        <Stat label="Fees paid" value={formatUsd(p.total_fees)} sub={`Max drawdown ${p.max_drawdown_pct.toFixed(2)}%`} />
       </section>
+
+      <FeeBridge nexus={nexus} />
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <Panel
@@ -142,27 +327,31 @@ export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
           </div>
         </Panel>
 
-        <Panel className="xl:col-span-6" title="PnL by strategy">
+        <Panel className="xl:col-span-6" title="PnL by strategy" description="Net after fees (gross in sub-label)">
           <PnlBars
             rows={(a?.by_strategy ?? [])
-              .filter((s) => s.closed > 0)
+              .filter((s) => s.closed > 0 || s.entries > 0)
               .sort((x, y) => y.net_pnl - x.net_pnl)
               .map((s) => ({
                 label: s.strategy_id.replace(/_/g, ' ').toLowerCase(),
                 value: s.net_pnl,
-                sub: `${s.wins}W · ${s.losses}L · fees ${formatUsd(s.fees_usd)}`,
+                gross: s.gross_pnl,
+                fees: s.fees_usd,
+                sub: `${s.wins}W · ${s.losses}L · fees −${formatUsd(s.fees_usd)}`,
               }))}
           />
         </Panel>
 
-        <Panel className="xl:col-span-6" title="PnL by market">
+        <Panel className="xl:col-span-6" title="PnL by market" description="Net after fees (gross in sub-label)">
           <PnlBars
             rows={(a?.by_product ?? [])
-              .filter((s) => s.closed > 0)
+              .filter((s) => s.closed > 0 || s.trades > 0)
               .map((s) => ({
                 label: s.display_name,
                 value: s.net_pnl,
-                sub: `${s.wins}/${s.closed} wins · fees ${formatUsd(s.fees_usd)}`,
+                gross: s.gross_pnl,
+                fees: s.fees_usd,
+                sub: `${s.wins}/${s.closed} wins · fees −${formatUsd(s.fees_usd)}`,
               }))}
           />
         </Panel>

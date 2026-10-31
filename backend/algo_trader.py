@@ -120,20 +120,49 @@ class AlgoTraderEngine:
             "max_drawdown_pct": 0.0,
         }
         positions = list_positions()
-        margin_used = sum(float(p["margin_used_usd"]) for p in positions)
-        unrealized_pnl = sum(float(p["unrealized_pnl"]) for p in positions)
-        gross_notional = sum(float(p["notional_usd"]) for p in positions)
-        long_notional = sum(
-            float(p["notional_usd"]) for p in positions if p["side"] == "LONG"
+        margin_used = round(sum(float(p["margin_used_usd"]) for p in positions), 2)
+        gross_notional = round(sum(float(p["notional_usd"]) for p in positions), 2)
+        long_notional = round(
+            sum(float(p["notional_usd"]) for p in positions if p["side"] == "LONG"), 2
         )
-        short_notional = sum(
-            float(p["notional_usd"]) for p in positions if p["side"] == "SHORT"
+        short_notional = round(
+            sum(float(p["notional_usd"]) for p in positions if p["side"] == "SHORT"), 2
         )
 
-        cash_balance = float(port["cash_balance"])
-        total_equity = cash_balance + margin_used + unrealized_pnl
-        initial_cap = float(port.get("initial_capital") or 50000.0)
-        total_return_usd = total_equity - initial_cap
+        open_gross_upnl = 0.0
+        open_entry_fees = 0.0
+        for p in positions:
+            entry_px = float(p["entry_price"])
+            mark_px = float(p["mark_price"] or entry_px)
+            qty = float(p["base_quantity"])
+            fee_rate = 0.0004 if p["contract_type"] == "PERP_FUTURE" else 0.0006
+            e_fee = round(entry_px * qty * fee_rate, 2)
+            g_upnl = (mark_px - entry_px) * qty if p["side"] == "LONG" else (entry_px - mark_px) * qty
+            n_upnl = round(g_upnl - e_fee, 2)
+            p["unrealized_pnl"] = n_upnl
+            p["unrealized_pnl_pct"] = round(
+                (n_upnl / float(p["margin_used_usd"])) * 100.0
+                if float(p["margin_used_usd"]) > 0
+                else 0.0,
+                2,
+            )
+            open_gross_upnl += g_upnl
+            open_entry_fees += e_fee
+
+        open_gross_upnl = round(open_gross_upnl, 2)
+        open_entry_fees = round(open_entry_fees, 2)
+        unrealized_pnl = round(open_gross_upnl - open_entry_fees, 2)
+
+        initial_cap = round(float(port.get("initial_capital") or 50000.0), 2)
+        realized_pnl = round(float(port.get("realized_pnl") or 0.0), 2)
+        total_fees = round(float(port.get("total_fees") or 0.0), 2)
+        closed_fees = round(max(0.0, total_fees - open_entry_fees), 2)
+        gross_realized_pnl = round(realized_pnl + closed_fees, 2)
+        gross_pnl = round(gross_realized_pnl + open_gross_upnl, 2)
+
+        total_return_usd = round(realized_pnl + unrealized_pnl, 2)
+        total_equity = round(initial_cap + total_return_usd, 2)
+        cash_balance = round(initial_cap + realized_pnl - margin_used - open_entry_fees, 2)
         total_return_pct = (total_return_usd / initial_cap) * 100.0 if initial_cap > 0 else 0.0
 
         peak = max(float(port.get("peak_equity") or initial_cap), total_equity)
@@ -152,22 +181,27 @@ class AlgoTraderEngine:
         win_rate_pct = (wins / total_closed) * 100.0 if total_closed > 0 else 0.0
 
         return {
-            "initial_capital": round(initial_cap, 2),
-            "total_equity": round(total_equity, 2),
-            "available_cash": round(cash_balance, 2),
-            "margin_used": round(margin_used, 2),
+            "initial_capital": initial_cap,
+            "total_equity": total_equity,
+            "available_cash": cash_balance,
+            "margin_used": margin_used,
             "margin_utilization_pct": round(
                 (margin_used / total_equity) * 100.0 if total_equity > 0 else 0.0, 1
             ),
-            "gross_notional": round(gross_notional, 2),
+            "gross_notional": gross_notional,
             "net_exposure_usd": round(long_notional - short_notional, 2),
-            "long_notional": round(long_notional, 2),
-            "short_notional": round(short_notional, 2),
-            "unrealized_pnl": round(unrealized_pnl, 2),
-            "realized_pnl": round(float(port.get("realized_pnl") or 0.0), 2),
-            "total_return_usd": round(total_return_usd, 2),
+            "long_notional": long_notional,
+            "short_notional": short_notional,
+            "unrealized_pnl": unrealized_pnl,
+            "realized_pnl": realized_pnl,
+            "gross_realized_pnl": gross_realized_pnl,
+            "gross_unrealized_pnl": open_gross_upnl,
+            "gross_pnl": gross_pnl,
+            "closed_fees": closed_fees,
+            "open_entry_fees": open_entry_fees,
+            "total_return_usd": total_return_usd,
             "total_return_pct": round(total_return_pct, 2),
-            "total_fees": round(float(port.get("total_fees") or 0.0), 2),
+            "total_fees": total_fees,
             "win_count": wins,
             "loss_count": losses,
             "win_rate_pct": round(win_rate_pct, 1),
@@ -197,7 +231,7 @@ class AlgoTraderEngine:
             qty = float(pos["base_quantity"])
             margin = float(pos["margin_used_usd"])
             fee_rate = 0.0004 if pos["contract_type"] == "PERP_FUTURE" else 0.0006
-            est_exit_fee = price * qty * fee_rate
+            entry_fee = round(entry * qty * fee_rate, 2)
 
             if side == "LONG":
                 gross_upnl = (price - entry) * qty
@@ -206,7 +240,7 @@ class AlgoTraderEngine:
                 gross_upnl = (entry - price) * qty
                 hwm = min(float(pos["high_watermark_price"]), price)
 
-            upnl = gross_upnl - est_exit_fee
+            upnl = gross_upnl - entry_fee
             upnl_pct = (upnl / margin) * 100.0 if margin > 0 else 0.0
             pos["mark_price"] = price
             pos["notional_usd"] = round(price * qty, 2)
@@ -386,8 +420,8 @@ class AlgoTraderEngine:
                 "stop_loss": sl_price,
                 "take_profit": tp_price,
                 "high_watermark_price": price,
-                "unrealized_pnl": 0.0,
-                "unrealized_pnl_pct": 0.0,
+                "unrealized_pnl": round(-fee_usd, 2),
+                "unrealized_pnl_pct": round((-fee_usd / margin_required) * 100.0 if margin_required > 0 else 0.0, 2),
                 "strategy_id": strategy_id,
                 "alpha_score": alpha_val,
                 "spark_conviction": round(spark_conviction or abs(alpha_val), 1),
@@ -469,14 +503,16 @@ class AlgoTraderEngine:
             margin = float(pos["margin_used_usd"])
             notional_exit = exit_price * qty
             fee_rate = 0.0004 if pos["contract_type"] == "PERP_FUTURE" else 0.0006
-            fee_usd = notional_exit * fee_rate
+            entry_fee = round(entry_price * qty * fee_rate, 2)
+            fee_usd = round(notional_exit * fee_rate, 2)
 
             if side == "LONG":
                 gross_pnl = (exit_price - entry_price) * qty
             else:
                 gross_pnl = (entry_price - exit_price) * qty
 
-            net_pnl = gross_pnl - fee_usd
+            # Round-trip net realized PnL deducts both the entry fee (paid on open) and exit fee (paid on close)
+            net_pnl = round(gross_pnl - entry_fee - fee_usd, 2)
             pnl_pct = (net_pnl / margin) * 100.0 if margin > 0 else 0.0
 
             venue = "PAPER_SIM"
@@ -496,8 +532,9 @@ class AlgoTraderEngine:
             delete_position(pos_id)
 
             port = get_kv("portfolio")
+            # entry_fee was already deducted from cash_balance when opened; return margin + gross_pnl - exit fee
             port["cash_balance"] = round(
-                float(port["cash_balance"]) + margin + net_pnl, 2
+                float(port["cash_balance"]) + margin + gross_pnl - fee_usd, 2
             )
             port["realized_pnl"] = round(
                 float(port.get("realized_pnl") or 0.0) + net_pnl, 2

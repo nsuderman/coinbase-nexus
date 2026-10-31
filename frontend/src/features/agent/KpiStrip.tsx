@@ -9,7 +9,8 @@ export const KpiStrip: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
   const now = useNow(5000);
   const p = nexus.portfolio;
   const equity = nexus.equityHistory.map((e) => Number(e.total_equity)).slice(-120);
-  const net = (p?.realized_pnl ?? 0) + (p?.unrealized_pnl ?? 0);
+  const net = p ? p.total_return_usd : 0;
+  const gross = p?.gross_pnl ?? net + (p?.total_fees ?? 0);
   const last = nexus.decisions[0];
 
   return (
@@ -17,7 +18,7 @@ export const KpiStrip: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
       <Stat
         label="Equity"
         value={p ? formatUsd(p.total_equity) : '—'}
-        sub={p ? `${formatPct(p.total_return_pct)} since start` : undefined}
+        sub={p ? `${formatPct(p.total_return_pct)} (${formatUsd(p.total_return_usd, { sign: true })})` : undefined}
       >
         <div className="mt-2">
           <Sparkline
@@ -30,12 +31,12 @@ export const KpiStrip: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
       </Stat>
 
       <Stat
-        label="Net PnL"
+        label="Net PnL (after fees)"
         value={formatUsd(net, { sign: true })}
         tone={net > 0 ? 'up' : net < 0 ? 'down' : 'neutral'}
         sub={
           p
-            ? `Realized ${formatUsd(p.realized_pnl, { sign: true })} · Open ${formatUsd(p.unrealized_pnl, { sign: true })}`
+            ? `Gross ${formatUsd(gross, { sign: true })} · Fees −${formatUsd(p.total_fees)}`
             : undefined
         }
       />

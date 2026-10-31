@@ -206,6 +206,80 @@ def init_db() -> None:
         if get_kv("algo_config") is None:
             set_kv("algo_config", DEFAULT_CONFIG)
 
+        # One-time migration: ensure historical CLOSE_* rows include their OPEN_* entry fee in realized_pnl
+        if not get_kv("fee_accounting_v2"):
+            _reconcile_portfolio_accounting_locked()
+            set_kv("fee_accounting_v2", True)
+
+
+def _reconcile_portfolio_accounting_locked() -> None:
+    """Ensure every CLOSE_* trade's realized_pnl is net of both entry & exit fees and portfolio KV matches."""
+    trades = [
+        dict(r)
+        for r in _conn.execute("SELECT * FROM trades ORDER BY created_at ASC").fetchall()
+    ]
+    positions = [dict(r) for r in _conn.execute("SELECT * FROM positions").fetchall()]
+
+    # Match each CLOSE_* to the preceding OPEN_* for the same product_id to deduct its entry fee
+    open_fee_queue: dict[str, list[float]] = {}
+    for t in trades:
+        pid = t["product_id"]
+        if t["action"].startswith("OPEN_"):
+            open_fee_queue.setdefault(pid, []).append(float(t["fee_usd"]))
+        elif t["action"].startswith("CLOSE_"):
+            q = open_fee_queue.get(pid) or []
+            entry_fee = q.pop(0) if q else float(t["fee_usd"])
+            new_pnl = round(float(t["realized_pnl"]) - entry_fee, 2)
+            _conn.execute(
+                "UPDATE trades SET realized_pnl = ? WHERE id = ?",
+                (new_pnl, t["id"]),
+            )
+    _conn.commit()
+
+    # Recompute portfolio summary KV from the canonical ledger + open positions
+    trades = [
+        dict(r)
+        for r in _conn.execute("SELECT * FROM trades ORDER BY created_at ASC").fetchall()
+    ]
+    port = get_kv("portfolio") or {"initial_capital": 50000.0}
+    initial_cap = float(port.get("initial_capital") or 50000.0)
+    closed = [t for t in trades if t["action"].startswith("CLOSE_")]
+    realized_pnl = round(sum(float(t["realized_pnl"]) for t in closed), 2)
+    total_fees = round(sum(float(t["fee_usd"]) for t in trades), 2)
+    wins = sum(1 for t in closed if float(t["realized_pnl"]) >= 0)
+    losses = sum(1 for t in closed if float(t["realized_pnl"]) < 0)
+
+    margin_used = round(sum(float(p["margin_used_usd"]) for p in positions), 2)
+    open_entry_fees = round(
+        sum(
+            float(p["entry_price"])
+            * float(p["base_quantity"])
+            * (0.0004 if p["contract_type"] == "PERP_FUTURE" else 0.0006)
+            for p in positions
+        ),
+        2,
+    )
+    cash_balance = round(initial_cap + realized_pnl - margin_used - open_entry_fees, 2)
+    port.update(
+        {
+            "initial_capital": initial_cap,
+            "cash_balance": cash_balance,
+            "realized_pnl": realized_pnl,
+            "total_fees": total_fees,
+            "win_count": wins,
+            "loss_count": losses,
+        }
+    )
+    _conn.execute(
+        """
+        INSERT INTO kv_store (key, value_json, updated_at)
+        VALUES ('portfolio', ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+        """,
+        (json.dumps(port), time.time()),
+    )
+    _conn.commit()
+
 
 def get_kv(key: str, default: Any = None) -> Any:
     with _lock:
@@ -503,7 +577,12 @@ def get_performance_analytics() -> dict[str, Any]:
                 "SELECT * FROM trades ORDER BY created_at DESC"
             ).fetchall()
         ]
+        open_trades = [t for t in all_trades if t["action"].startswith("OPEN_")]
         closed_trades = [t for t in all_trades if t["action"].startswith("CLOSE_")]
+
+        entry_fees_usd = round(sum(float(t["fee_usd"]) for t in open_trades), 2)
+        exit_fees_usd = round(sum(float(t["fee_usd"]) for t in closed_trades), 2)
+        total_fees_usd = round(entry_fees_usd + exit_fees_usd, 2)
 
         gross_profit = sum(
             float(t["realized_pnl"]) for t in closed_trades if float(t["realized_pnl"]) > 0
@@ -530,8 +609,11 @@ def get_performance_analytics() -> dict[str, Any]:
             if closed_trades
             else 0.0
         )
+        avg_fee_per_fill = (
+            round(total_fees_usd / len(all_trades), 2) if all_trades else 0.0
+        )
 
-        # Breakdown by strategy
+        # Breakdown by strategy (with gross_pnl, fees_usd, and net_pnl)
         by_strategy: dict[str, dict[str, Any]] = {}
         for t in all_trades:
             sid = t["strategy_id"]
@@ -543,11 +625,13 @@ def get_performance_analytics() -> dict[str, Any]:
                     "closed": 0,
                     "wins": 0,
                     "losses": 0,
+                    "gross_pnl": 0.0,
                     "net_pnl": 0.0,
                     "fees_usd": 0.0,
                 },
             )
-            st["fees_usd"] = round(st["fees_usd"] + float(t["fee_usd"]), 2)
+            fee = float(t["fee_usd"])
+            st["fees_usd"] = round(st["fees_usd"] + fee, 2)
             if t["action"].startswith("OPEN_"):
                 st["entries"] += 1
             elif t["action"].startswith("CLOSE_"):
@@ -558,8 +642,10 @@ def get_performance_analytics() -> dict[str, Any]:
                     st["wins"] += 1
                 else:
                     st["losses"] += 1
+        for st in by_strategy.values():
+            st["gross_pnl"] = round(st["net_pnl"] + st["fees_usd"], 2)
 
-        # Breakdown by coin / instrument
+        # Breakdown by coin / instrument (with gross_pnl, fees_usd, and net_pnl)
         by_product: dict[str, dict[str, Any]] = {}
         for t in all_trades:
             pid = t["product_id"]
@@ -571,6 +657,7 @@ def get_performance_analytics() -> dict[str, Any]:
                     "trades": 0,
                     "closed": 0,
                     "wins": 0,
+                    "gross_pnl": 0.0,
                     "net_pnl": 0.0,
                     "fees_usd": 0.0,
                 },
@@ -583,11 +670,18 @@ def get_performance_analytics() -> dict[str, Any]:
                 pr["net_pnl"] = round(pr["net_pnl"] + pnl, 2)
                 if pnl >= 0:
                     pr["wins"] += 1
+        for pr in by_product.values():
+            pr["gross_pnl"] = round(pr["net_pnl"] + pr["fees_usd"], 2)
 
         return {
             "db_path": str(DB_PATH),
             "total_executions": len(all_trades),
+            "open_trades_count": len(open_trades),
             "closed_trades_count": len(closed_trades),
+            "entry_fees_usd": entry_fees_usd,
+            "exit_fees_usd": exit_fees_usd,
+            "total_fees_usd": total_fees_usd,
+            "avg_fee_per_fill_usd": avg_fee_per_fill,
             "gross_profit_usd": round(gross_profit, 2),
             "gross_loss_usd": round(gross_loss, 2),
             "avg_win_usd": round(avg_win, 2),

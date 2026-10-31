@@ -111,6 +111,11 @@ export interface PortfolioSummary {
   short_notional: number;
   unrealized_pnl: number;
   realized_pnl: number;
+  gross_realized_pnl?: number;
+  gross_unrealized_pnl?: number;
+  gross_pnl?: number;
+  closed_fees?: number;
+  open_entry_fees?: number;
   total_return_usd: number;
   total_return_pct: number;
   total_fees: number;
@@ -125,7 +130,12 @@ export interface PortfolioSummary {
   analytics?: {
     db_path: string;
     total_executions: number;
+    open_trades_count?: number;
     closed_trades_count: number;
+    entry_fees_usd?: number;
+    exit_fees_usd?: number;
+    total_fees_usd?: number;
+    avg_fee_per_fill_usd?: number;
     gross_profit_usd: number;
     gross_loss_usd: number;
     avg_win_usd: number;
@@ -138,6 +148,7 @@ export interface PortfolioSummary {
       closed: number;
       wins: number;
       losses: number;
+      gross_pnl?: number;
       net_pnl: number;
       fees_usd: number;
     }[];
@@ -147,6 +158,7 @@ export interface PortfolioSummary {
       trades: number;
       closed: number;
       wins: number;
+      gross_pnl?: number;
       net_pnl: number;
       fees_usd: number;
     }[];

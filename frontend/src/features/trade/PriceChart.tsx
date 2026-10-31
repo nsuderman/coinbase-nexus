@@ -43,7 +43,7 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
       <Segmented<Timeframe>
         value={timeframe}
         onChange={onTimeframe}
-        options={(['1m', '5m', '15m', '1h'] as Timeframe[]).map((t) => ({ value: t, label: t }))}
+        options={(['1m', '5m', '15m', '1h', '1d', '1w'] as Timeframe[]).map((t) => ({ value: t, label: t }))}
       />
       <Segmented<'candles' | 'line'>
         value={style}
@@ -195,13 +195,21 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
     hover && hover.y >= g.priceTop && hover.y <= g.priceTop + g.priceH
       ? g.minP + ((g.priceTop + g.priceH - hover.y) / g.priceH) * (g.maxP - g.minP)
       : null;
-  const timeLabel = (t: number) =>
-    new Date(t * 1000).toLocaleTimeString([], {
+  const timeLabel = (t: number) => {
+    const d = new Date(t * 1000);
+    if (timeframe === '1w') {
+      return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: '2-digit' });
+    }
+    if (timeframe === '1d') {
+      return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    }
+    return d.toLocaleTimeString([], {
       hour: '2-digit',
       minute: '2-digit',
       hour12: false,
       ...(timeframe === '1h' ? { month: 'short', day: 'numeric' } : {}),
     });
+  };
   const labelEvery = Math.max(1, Math.round(110 / g.step));
   const chg = insp.close - insp.open;
 

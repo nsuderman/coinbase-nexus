@@ -283,6 +283,7 @@ class CoinbaseMarketHub:
             pid: deque(maxlen=150) for pid in ALL_PRODUCT_IDS
         }
         self.perp_details: dict[str, dict[str, Any]] = {}
+        self._tf_cache: dict[tuple[str, str], tuple[float, list[dict[str, float]]]] = {}
 
         # Telemetry for backend process dashboard
         self.ws_connected: bool = False
@@ -525,50 +526,185 @@ class CoinbaseMarketHub:
             # 4. Fetch initial batch of L2 books
             await self.refresh_l2_books(batch_size=6)
 
+    @staticmethod
+    def _aggregate_candles(
+        candles: list[dict[str, float]], bucket_sec: int
+    ) -> list[dict[str, float]]:
+        """Aggregate sorted OHLCV candles into larger time buckets (e.g. 1d -> 1w)."""
+        if not candles:
+            return []
+        buckets: dict[int, dict[str, float]] = {}
+        for c in candles:
+            b = (int(c["time"]) // bucket_sec) * bucket_sec
+            if b not in buckets:
+                buckets[b] = {
+                    "time": b,
+                    "open": c["open"],
+                    "high": c["high"],
+                    "low": c["low"],
+                    "close": c["close"],
+                    "volume": c["volume"],
+                }
+            else:
+                cur = buckets[b]
+                cur["high"] = max(cur["high"], c["high"])
+                cur["low"] = min(cur["low"], c["low"])
+                cur["close"] = c["close"]
+                cur["volume"] = round(cur["volume"] + c["volume"], 4)
+        return [buckets[k] for k in sorted(buckets.keys())]
+
     async def fetch_timeframe_candles(
         self, product_id: str, timeframe: str = "1m"
     ) -> list[dict[str, float]]:
-        """Fetch real Coinbase candles for 1m, 5m, 15m, or 1h timeframe."""
+        """Fetch real Coinbase candles for 1m, 5m, 15m, 1h, 1d, or 1w timeframe."""
         pid = product_id if product_id in INSTRUMENT_MAP else "BIP-20DEC30-CDE"
         if timeframe == "1m" and len(self.candles_1m.get(pid, [])) >= 20:
             return list(self.candles_1m[pid])
 
+        now = time.time()
+        ttl = 60.0 if timeframe in ("1d", "1w") else 15.0
+        cached = self._tf_cache.get((pid, timeframe))
+        if cached and now - cached[0] < ttl and cached[1]:
+            series = [dict(c) for c in cached[1]]
+            live_px = float(self.tickers[pid].get("price") or 0.0)
+            if live_px > 0 and series:
+                series[-1]["close"] = live_px
+                series[-1]["high"] = max(series[-1]["high"], live_px)
+                series[-1]["low"] = min(series[-1]["low"], live_px)
+            return series
+
         meta = INSTRUMENT_MAP[pid]
-        gran_map = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600}
+        gran_map = {
+            "1m": 60,
+            "5m": 300,
+            "15m": 900,
+            "1h": 3600,
+            "1d": 86400,
+            "1w": 86400,  # fetched as daily bars and aggregated into 7-day weekly bars
+        }
         gran_sec = gran_map.get(timeframe, 60)
         spot_pair = meta["spot_pair"]
+        result: list[dict[str, float]] = []
 
         if not spot_pair.endswith("-CDE"):
             try:
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    r = await client.get(
-                        f"{EXCHANGE_REST_BASE}/products/{spot_pair}/candles",
-                        params={"granularity": str(gran_sec)},
-                    )
-                    if r.status_code == 200 and isinstance(r.json(), list):
-                        raw = r.json()[:90]
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    if timeframe == "1w":
+                        # Fetch up to ~600 days (2 pages of 300 daily candles) for ~85 weekly bars
+                        now_s = int(now)
+                        mid_s = now_s - 300 * 86400
+                        start_s = now_s - 600 * 86400
+                        r_recent, r_older = await asyncio.gather(
+                            client.get(
+                                f"{EXCHANGE_REST_BASE}/products/{spot_pair}/candles",
+                                params={
+                                    "granularity": "86400",
+                                    "start": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(mid_s)),
+                                    "end": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_s)),
+                                },
+                            ),
+                            client.get(
+                                f"{EXCHANGE_REST_BASE}/products/{spot_pair}/candles",
+                                params={
+                                    "granularity": "86400",
+                                    "start": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start_s)),
+                                    "end": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(mid_s)),
+                                },
+                            ),
+                            return_exceptions=True,
+                        )
+                        raw_rows: list[list[Any]] = []
+                        for resp in (r_older, r_recent):
+                            if (
+                                not isinstance(resp, Exception)
+                                and resp.status_code == 200
+                                and isinstance(resp.json(), list)
+                            ):
+                                raw_rows.extend(resp.json())
+                        by_ts = {int(c[0]): c for c in raw_rows}
+                        sorted_c = [by_ts[k] for k in sorted(by_ts.keys())]
+                    else:
+                        r = await client.get(
+                            f"{EXCHANGE_REST_BASE}/products/{spot_pair}/candles",
+                            params={"granularity": str(gran_sec)},
+                        )
+                        raw = r.json()[:140] if (r.status_code == 200 and isinstance(r.json(), list)) else []
                         sorted_c = sorted(raw, key=lambda c: int(c[0]))
-                        if sorted_c:
-                            last_spot = float(sorted_c[-1][4])
-                            cur_price = float(self.tickers[pid].get("price") or last_spot)
-                            ratio = (
-                                (cur_price / last_spot)
-                                if (last_spot > 0 and cur_price > 0)
-                                else 1.0
-                            )
-                            return [
-                                {
-                                    "time": int(c[0]),
-                                    "low": round(float(c[1]) * ratio, 6),
-                                    "high": round(float(c[2]) * ratio, 6),
-                                    "open": round(float(c[3]) * ratio, 6),
-                                    "close": round(float(c[4]) * ratio, 6),
-                                    "volume": round(float(c[5]), 4),
-                                }
-                                for c in sorted_c
-                            ]
-            except Exception:
-                pass
+
+                    if sorted_c:
+                        last_spot = float(sorted_c[-1][4])
+                        cur_price = float(self.tickers[pid].get("price") or last_spot)
+                        ratio = (
+                            (cur_price / last_spot)
+                            if (last_spot > 0 and cur_price > 0)
+                            else 1.0
+                        )
+                        daily_or_tf = [
+                            {
+                                "time": int(c[0]),
+                                "low": round(float(c[1]) * ratio, 6),
+                                "high": round(float(c[2]) * ratio, 6),
+                                "open": round(float(c[3]) * ratio, 6),
+                                "close": round(float(c[4]) * ratio, 6),
+                                "volume": round(float(c[5]), 4),
+                            }
+                            for c in sorted_c
+                        ]
+                        result = (
+                            self._aggregate_candles(daily_or_tf, 7 * 86400)
+                            if timeframe == "1w"
+                            else daily_or_tf[-120:]
+                        )
+            except Exception as exc:
+                logger.debug("fetch_timeframe_candles(%s, %s) exchange error: %s", pid, timeframe, exc)
+
+        # Fallback / CDE-only product (e.g. HYP-20DEC30-CDE) via v3 brokerage candles
+        if not result:
+            v3_gran_map = {
+                "1m": ("ONE_MINUTE", 60, 120),
+                "5m": ("FIVE_MINUTE", 300, 120),
+                "15m": ("FIFTEEN_MINUTE", 900, 120),
+                "1h": ("ONE_HOUR", 3600, 120),
+                "1d": ("ONE_DAY", 86400, 120),
+                "1w": ("ONE_DAY", 86400, 300),
+            }
+            gran_name, step_s, bar_cnt = v3_gran_map.get(timeframe, ("ONE_MINUTE", 60, 120))
+            try:
+                now_s = int(now)
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    r_v3 = await client.get(
+                        f"{REST_BASE}/api/v3/brokerage/market/products/{pid}/candles",
+                        params={
+                            "start": str(now_s - bar_cnt * step_s),
+                            "end": str(now_s),
+                            "granularity": gran_name,
+                        },
+                    )
+                    if r_v3.status_code == 200:
+                        raw_v3 = r_v3.json().get("candles", [])
+                        bars = [
+                            {
+                                "time": int(c["start"]),
+                                "open": float(c["open"]),
+                                "high": float(c["high"]),
+                                "low": float(c["low"]),
+                                "close": float(c["close"]),
+                                "volume": float(c["volume"]),
+                            }
+                            for c in sorted(raw_v3, key=lambda x: int(x["start"]))
+                        ]
+                        result = (
+                            self._aggregate_candles(bars, 7 * 86400)
+                            if timeframe == "1w"
+                            else bars[-120:]
+                        )
+            except Exception as exc:
+                logger.debug("fetch_timeframe_candles(%s, %s) v3 error: %s", pid, timeframe, exc)
+
+        if result:
+            self._tf_cache[(pid, timeframe)] = (now, result)
+            return result
+
         return list(self.candles_1m.get(pid, []))
 
     async def refresh_l2_books(self, batch_size: int = 5) -> None:

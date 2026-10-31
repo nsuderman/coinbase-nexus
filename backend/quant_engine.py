@@ -492,7 +492,7 @@ class QuantEngine:
             "product_id": pid,
             "timeframe": timeframe,
             "snapshot": self.snapshots.get(pid) or self._compute_instrument(pid),
-            "candles": enriched[-80:],
+            "candles": enriched[-120:],
             "orderbook": market_hub.l2_books.get(pid, {"bids": [], "asks": [], "obi_pct": 0.0}),
             "recent_trades": list(market_hub.product_trades.get(pid, []))[:30],
         }

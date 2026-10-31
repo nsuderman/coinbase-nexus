@@ -15,7 +15,7 @@ import type {
   TradeRecord,
 } from '../types';
 
-export type Timeframe = '1m' | '5m' | '15m' | '1h';
+export type Timeframe = '1m' | '5m' | '15m' | '1h' | '1d' | '1w';
 
 /**
  * Pipeline edges animated in the Agent view:
@@ -118,7 +118,13 @@ export function useNexus(enabled: boolean) {
     fetch(`/api/chart/${productId}?timeframe=${tf}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (d && d.product_id === selectedRef.current) setChartData(d);
+        if (
+          d &&
+          d.product_id === selectedRef.current &&
+          (!d.timeframe || d.timeframe === timeframeRef.current)
+        ) {
+          setChartData(d);
+        }
       })
       .catch(() => {});
   }, []);

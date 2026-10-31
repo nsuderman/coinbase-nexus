@@ -313,6 +313,8 @@ export type CandidateStatus =
   | 'EXECUTED'
   | 'ELIGIBLE'
   | 'BELOW_THRESHOLD'
+  | 'LOW_LIQUIDITY'
+  | 'COOLDOWN'
   | 'IN_POSITION'
   | 'STRATEGY_OFF'
   | 'SPOT_NO_SHORT'

@@ -142,17 +142,48 @@ class QuantEngine:
     def _compute_instrument(self, pid: str) -> dict[str, Any]:
         tk = market_hub.tickers[pid]
         meta = INSTRUMENT_MAP[pid]
+        spot_pair = meta["spot_pair"]
         candles = list(market_hub.candles_1m.get(pid, []))
         book = market_hub.l2_books.get(pid, {})
         trades = list(market_hub.product_trades.get(pid, []))
 
-        price = float(tk.get("price") or 0.0)
+        best_bid = float(tk.get("best_bid") or 0.0)
+        best_ask = float(tk.get("best_ask") or 0.0)
+        raw_px = float(tk.get("price") or 0.0)
+        if best_bid > 0 and best_ask >= best_bid and (
+            raw_px <= 0 or raw_px < best_bid or raw_px > best_ask or meta["contract_type"] == "PERP_FUTURE"
+        ):
+            price = round((best_bid + best_ask) / 2.0, 6)
+        else:
+            price = raw_px
         if price <= 0 and candles:
             price = candles[-1]["close"]
 
+        # For CDE Perpetual Futures backed by a high-frequency Spot pair, anchor the 1m candle history
+        # to the Spot candle series scaled to the Perp's live mid-price so indicators (Vel5m, Z, RSI, MACD)
+        # never flatline between sparse CDE trade prints.
+        if meta["contract_type"] == "PERP_FUTURE" and spot_pair != pid:
+            spot_candles = list(market_hub.candles_1m.get(spot_pair, []))
+            if len(spot_candles) >= 15 and spot_candles[-1]["close"] > 0 and price > 0:
+                scale = price / spot_candles[-1]["close"]
+                candles = [
+                    {
+                        "time": c["time"],
+                        "open": round(c["open"] * scale, 6),
+                        "high": round(c["high"] * scale, 6),
+                        "low": round(c["low"] * scale, 6),
+                        "close": round(c["close"] * scale, 6),
+                        "volume": c["volume"],
+                    }
+                    for c in spot_candles
+                ]
+
         closes = [c["close"] for c in candles if c["close"] > 0]
-        if price > 0 and (not closes or closes[-1] != price):
-            closes.append(price)
+        if price > 0:
+            if not closes:
+                closes.append(price)
+            else:
+                closes[-1] = price
 
         highs = [c["high"] for c in candles if c["high"] > 0]
         lows = [c["low"] for c in candles if c["low"] > 0]
@@ -261,22 +292,36 @@ class QuantEngine:
 
         # 6. Orderbook Imbalance (OBI) & Aggressive Trade Tape Delta
         obi_pct = float(book.get("obi_pct") or 0.0)
+        if meta["contract_type"] == "PERP_FUTURE" and spot_pair != pid:
+            spot_book = market_hub.l2_books.get(spot_pair, {})
+            spot_obi = float(spot_book.get("obi_pct") or 0.0)
+            if spot_obi != 0.0:
+                obi_pct = obi_pct * 0.6 + spot_obi * 0.4
+
         now = time.time()
-        recent_t = [t for t in trades if t["ts"] >= now - 300.0] or trades[:30]
+        recent_t = [t for t in trades if t["ts"] >= now - 300.0]
+        if meta["contract_type"] == "PERP_FUTURE" and len(recent_t) < 10 and spot_pair != pid:
+            spot_trades = list(market_hub.product_trades.get(spot_pair, []))
+            recent_t = recent_t + [t for t in spot_trades if t["ts"] >= now - 300.0]
+        if not recent_t:
+            recent_t = trades[:20]
         buy_notional = sum(t["notional_usd"] for t in recent_t if t["side"] == "BUY")
         sell_notional = sum(t["notional_usd"] for t in recent_t if t["side"] == "SELL")
         tot_notional = buy_notional + sell_notional
+        sample_confidence = min(1.0, len(recent_t) / 8.0)
         tape_delta_pct = (
-            ((buy_notional - sell_notional) / tot_notional) * 100.0
+            ((buy_notional - sell_notional) / tot_notional) * 100.0 * sample_confidence
             if tot_notional > 0
             else 0.0
         )
 
-        # 7. Perpetual Basis (bps) & Funding Rate
-        spot_pair = meta["spot_pair"]
+        # 7. Perpetual Basis (bps) & Funding Rate (compare live Perp mid vs live Spot mid)
         spot_tk = market_hub.tickers.get(spot_pair, {})
+        s_bid = float(spot_tk.get("best_bid") or 0.0)
+        s_ask = float(spot_tk.get("best_ask") or 0.0)
+        spot_mid = (s_bid + s_ask) / 2.0 if (s_bid > 0 and s_ask >= s_bid) else 0.0
         spot_price = float(
-            spot_tk.get("price") or tk.get("index_price") or price
+            spot_mid or spot_tk.get("price") or tk.get("index_price") or price
         )
         if meta["contract_type"] == "PERP_FUTURE" and spot_price > 0 and price > 0:
             basis_bps = ((price - spot_price) / spot_price) * 10000.0
@@ -294,13 +339,20 @@ class QuantEngine:
         f_obi = _clamp(obi_pct * 1.25)
         f_tape = _clamp(tape_delta_pct * 1.15)
 
-        # Z-Score factor:
-        # Moderate Z (-1.6 to +1.6) with momentum = breakout continuation
-        # Extreme Z (|Z| > 2.0) with RSI exhaustion = mean-reversion signal!
-        if abs(z_score) >= 2.05:
-            f_zscore = _clamp(-z_score * 36.0 + (50.0 - rsi_14) * 1.2)
+        # Z-Score factor (continuous curve — avoids a sign-flip cliff around |Z|=2.05):
+        # - |Z| <= 1.5: trend/momentum confirmation
+        # - 1.5 < |Z| <= 2.2: momentum tapers smoothly to 0 as price approaches 2-sigma band
+        # - |Z| > 2.2: mean-reversion pressure ramps smoothly with RSI exhaustion
+        abs_z = abs(z_score)
+        z_sign = 1.0 if z_score >= 0 else -1.0
+        if abs_z <= 1.5:
+            f_zscore = _clamp(z_score * 22.0 + (rsi_14 - 50.0) * 0.75)
+        elif abs_z <= 2.2:
+            taper = (2.2 - abs_z) / 0.7
+            f_zscore = _clamp(z_sign * taper * 33.0 + (rsi_14 - 50.0) * 0.4 * taper)
         else:
-            f_zscore = _clamp(z_score * 24.0 + (rsi_14 - 50.0) * 0.9)
+            rev_mag = (abs_z - 2.2) * 48.0
+            f_zscore = _clamp(-z_sign * rev_mag + (50.0 - rsi_14) * 1.1)
 
         f_volatility = _clamp((realized_vol_ann - 25.0) * 1.2, 0.0, 100.0)
 
@@ -308,16 +360,20 @@ class QuantEngine:
         # overheated positive funding + high premium supports SHORT
         f_basis = _clamp(-basis_bps * 1.8 - funding_bps_hr * 25.0)
 
-        # Determine regime & strategy fit
-        if abs(z_score) >= 2.05 and (rsi_14 >= 68 or rsi_14 <= 32):
+        # Determine regime & strategy fit (only trigger ZSCORE_STAT_ARB on true exhaustion
+        # when orderflow is not aggressively opposing the mean reversion)
+        flow_impulse = f_obi * 0.55 + f_tape * 0.45
+        is_overbought_rev = z_score >= 2.35 and rsi_14 >= 72.0 and flow_impulse <= 25.0
+        is_oversold_rev = z_score <= -2.35 and rsi_14 <= 28.0 and flow_impulse >= -25.0
+        if is_overbought_rev or is_oversold_rev:
             dominant_strategy = "ZSCORE_STAT_ARB"
             regime = (
                 "OVERBOUGHT_EXHAUSTION" if z_score > 0 else "OVERSOLD_CAPITULATION"
             )
             alpha_raw = (
-                f_zscore * 0.48
-                + f_obi * 0.22
-                + f_tape * 0.18
+                f_zscore * 0.52
+                + f_obi * 0.20
+                + f_tape * 0.16
                 + f_basis * 0.12
             )
         elif abs(basis_bps) >= 18.0 and meta["contract_type"] == "PERP_FUTURE":

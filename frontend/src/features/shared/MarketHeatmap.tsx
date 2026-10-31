@@ -42,18 +42,28 @@ export const MarketHeatmap: React.FC<{
   title?: string;
 }> = ({ scanner, tickDir, selectedProduct, onSelect, size = 'md', title = 'Market map' }) => {
   const [mode, setMode] = useState<Mode>('signal');
-  const groups: { label: string; items: InstrumentSnapshot[] }[] = [
+  const [showAll, setShowAll] = useState(false);
+  const perpsAll = scanner.filter((s) => s.contract_type === 'PERP_FUTURE');
+  const spotsAll = scanner.filter((s) => s.contract_type === 'SPOT');
+  const cap = showAll ? 999 : size === 'lg' ? 32 : 18;
+  const groups: { label: string; items: InstrumentSnapshot[]; total: number }[] = [
     {
-      label: 'Perpetual futures',
-      items: scanner.filter((s) => s.contract_type === 'PERP_FUTURE'),
+      label: 'Perpetuals & futures',
+      items: perpsAll.slice(0, cap),
+      total: perpsAll.length,
     },
-    { label: 'Spot', items: scanner.filter((s) => s.contract_type === 'SPOT') },
+    {
+      label: 'USD Spot',
+      items: spotsAll.slice(0, cap),
+      total: spotsAll.length,
+    },
   ];
+  const hiddenCount = Math.max(0, perpsAll.length - Math.min(perpsAll.length, cap)) + Math.max(0, spotsAll.length - Math.min(spotsAll.length, cap));
 
   return (
     <Panel
       title={title}
-      description="Tile colour = selected metric"
+      description={`${scanner.length} live markets (${perpsAll.length} perps/futures · ${spotsAll.length} spot)`}
       actions={
         <Segmented<Mode>
           value={mode}
@@ -70,13 +80,15 @@ export const MarketHeatmap: React.FC<{
         {groups.map((g) =>
           g.items.length ? (
             <div key={g.label}>
-              <div className="label mb-1.5">{g.label}</div>
+              <div className="label mb-1.5">
+                {g.label} <span className="num text-fg-4">({g.items.length} of {g.total})</span>
+              </div>
               <div
                 className={cn(
                   'grid gap-1.5',
                   size === 'lg'
-                    ? 'grid-cols-[repeat(auto-fill,minmax(150px,1fr))]'
-                    : 'grid-cols-[repeat(auto-fill,minmax(112px,1fr))]'
+                    ? 'grid-cols-[repeat(auto-fill,minmax(140px,1fr))]'
+                    : 'grid-cols-[repeat(auto-fill,minmax(108px,1fr))]'
                 )}
               >
                 {g.items.map((m) => {
@@ -101,7 +113,9 @@ export const MarketHeatmap: React.FC<{
                       )}
                     >
                       <div className="flex items-center justify-between gap-1">
-                        <span className="truncate text-sm font-semibold text-fg">{m.root_symbol}</span>
+                        <span className="truncate text-sm font-semibold text-fg">
+                          {m.contract_type === 'PERP_FUTURE' ? m.display_name.replace(' PERP', '') : m.root_symbol}
+                        </span>
                         <span
                           className={cn(
                             'h-0 w-0 border-x-[3.5px] border-x-transparent transition-opacity',
@@ -123,6 +137,17 @@ export const MarketHeatmap: React.FC<{
               </div>
             </div>
           ) : null
+        )}
+        {(hiddenCount > 0 || showAll) && (
+          <div className="pt-1 text-center">
+            <button
+              type="button"
+              onClick={() => setShowAll((v) => !v)}
+              className="rounded-md border border-line bg-raised px-3 py-1.5 text-xs font-medium text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
+            >
+              {showAll ? 'Show top markets only' : `Show all ${scanner.length} markets (+${hiddenCount} more)`}
+            </button>
+          </div>
         )}
       </div>
     </Panel>

@@ -284,6 +284,7 @@ class CoinbaseMarketHub:
         }
         self.perp_details: dict[str, dict[str, Any]] = {}
         self._tf_cache: dict[tuple[str, str], tuple[float, list[dict[str, float]]]] = {}
+        self._real_1m_loaded: set[str] = set()
 
         # Telemetry for backend process dashboard
         self.ws_connected: bool = False
@@ -336,9 +337,16 @@ class CoinbaseMarketHub:
         t = self.tickers[pid]
         price = float(data.get("price") or 0.0)
         if price > 0:
+            best_bid = float(data.get("best_bid_price") or price * 0.9998)
+            best_ask = float(data.get("best_ask_price") or price * 1.0002)
+            if best_bid > 0 and best_ask >= best_bid:
+                mid = (best_bid + best_ask) / 2.0
+                if price < best_bid or price > best_ask or t["contract_type"] == "PERP_FUTURE":
+                    price = round(mid, 6)
+                t["spread_bps"] = round(((best_ask - best_bid) / mid) * 10000.0, 2)
             t["price"] = price
-            t["best_bid"] = float(data.get("best_bid_price") or price * 0.9998)
-            t["best_ask"] = float(data.get("best_ask_price") or price * 1.0002)
+            t["best_bid"] = best_bid
+            t["best_ask"] = best_ask
         t["change_24h_pct"] = float(data.get("price_percentage_change_24h") or 0.0)
         t["volume_24h"] = float(data.get("volume_24h") or 0.0)
         t["quote_volume_24h"] = float(
@@ -399,132 +407,198 @@ class CoinbaseMarketHub:
             )
             cur = close_p
 
-    async def bootstrap_market_data(self) -> None:
-        """Fetch initial product metadata in 2 batch calls, then pace candle & L2 book fetches."""
-        async with httpx.AsyncClient(timeout=12.0) as client:
-            # 1. Batch fetch ALL futures in ONE request
-            try:
-                r_fut = await client.get(
-                    f"{REST_BASE}/api/v3/brokerage/market/products",
-                    params={"product_type": "FUTURE", "limit": "100"},
-                )
-                if r_fut.status_code == 200:
-                    for p in r_fut.json().get("products", []):
-                        self._apply_product_dict(p)
-            except Exception as exc:
-                logger.warning("Batch FUTURE fetch error: %s", exc)
+    def _register_instrument(self, meta: dict[str, Any]) -> None:
+        pid = meta["product_id"]
+        if pid not in INSTRUMENT_MAP:
+            INSTRUMENT_UNIVERSE.append(meta)
+            INSTRUMENT_MAP[pid] = meta
+            ALL_PRODUCT_IDS.append(pid)
+        else:
+            INSTRUMENT_MAP[pid].update(meta)
 
-            # 2. Batch fetch Spot pairs in ONE request
-            spot_ids = [
-                p["product_id"] for p in INSTRUMENT_UNIVERSE if p["contract_type"] == "SPOT"
-            ]
-            try:
-                params = [("product_type", "SPOT")] + [
-                    ("product_ids", sid) for sid in spot_ids
-                ]
-                r_spot = await client.get(
-                    f"{REST_BASE}/api/v3/brokerage/market/products",
-                    params=params,
-                )
-                if r_spot.status_code == 200:
-                    for p in r_spot.json().get("products", []):
-                        self._apply_product_dict(p)
-            except Exception as exc:
-                logger.warning("Batch SPOT fetch error: %s", exc)
-
-            # 3. Fetch real 1m candles for all root symbols via Exchange REST (300 bars/call, fine tick resolution)
-            spot_roots = {
-                "BTC": "BTC-USD",
-                "ETH": "ETH-USD",
-                "SOL": "SOL-USD",
-                "XRP": "XRP-USD",
-                "ZEC": "ZEC-USD",
-                "SUI": "SUI-USD",
-                "AVAX": "AVAX-USD",
-                "NEAR": "NEAR-USD",
-                "ONDO": "ONDO-USD",
+        if pid not in self.candles_1m:
+            self.candles_1m[pid] = deque(maxlen=120)
+        if pid not in self.product_trades:
+            self.product_trades[pid] = deque(maxlen=150)
+        if pid not in self.tickers:
+            self.tickers[pid] = {
+                "product_id": pid,
+                "display_name": meta["display_name"],
+                "root_symbol": meta["root_symbol"],
+                "spot_pair": meta["spot_pair"],
+                "contract_type": meta["contract_type"],
+                "contract_size": meta["contract_size"],
+                "max_leverage": meta["max_leverage"],
+                "category": meta["category"],
+                "price": 0.0,
+                "best_bid": 0.0,
+                "best_ask": 0.0,
+                "spread_bps": 0.0,
+                "change_24h_pct": 0.0,
+                "volume_24h": 0.0,
+                "quote_volume_24h": 0.0,
+                "high_24h": 0.0,
+                "low_24h": 0.0,
+                "funding_rate": 0.0,
+                "open_interest": 0.0,
+                "index_price": 0.0,
+                "updated_at": time.time(),
             }
-            root_candles: dict[str, list[dict[str, float]]] = {}
-            for root_sym, spot_id in spot_roots.items():
-                try:
-                    r = await client.get(
-                        f"{EXCHANGE_REST_BASE}/products/{spot_id}/candles",
-                        params={"granularity": "60"},
-                    )
-                    if r.status_code == 200 and isinstance(r.json(), list):
-                        raw = r.json()[:100]
-                        sorted_c = sorted(raw, key=lambda c: int(c[0]))
-                        root_candles[root_sym] = [
-                            {
-                                "time": int(c[0]),
-                                "low": float(c[1]),
-                                "high": float(c[2]),
-                                "open": float(c[3]),
-                                "close": float(c[4]),
-                                "volume": float(c[5]),
-                            }
-                            for c in sorted_c
-                        ]
-                except Exception as exc:
-                    logger.debug("Exchange candles %s error: %s", spot_id, exc)
-                await asyncio.sleep(0.08)
+        else:
+            for k in ("display_name", "root_symbol", "spot_pair", "contract_type", "contract_size", "max_leverage", "category"):
+                if k in meta:
+                    self.tickers[pid][k] = meta[k]
 
-            # Map real candles to both Spot and CDE Perpetual Futures (scaled by exact Perp/Spot basis)
-            for pid, meta in INSTRUMENT_MAP.items():
-                root_sym = meta["root_symbol"]
-                base_series = root_candles.get(root_sym)
-                if base_series:
-                    last_spot = base_series[-1]["close"]
-                    cur_price = float(self.tickers[pid].get("price") or last_spot)
-                    ratio = (cur_price / last_spot) if (last_spot > 0 and cur_price > 0) else 1.0
-                    dq = self.candles_1m[pid]
-                    dq.clear()
-                    for c in base_series:
-                        dq.append(
-                            {
-                                "time": c["time"],
-                                "open": round(c["open"] * ratio, 6),
-                                "high": round(c["high"] * ratio, 6),
-                                "low": round(c["low"] * ratio, 6),
-                                "close": round(c["close"] * ratio, 6),
-                                "volume": round(c["volume"], 4),
-                            }
-                        )
+    async def bootstrap_market_data(self) -> None:
+        """Auto-discover all active Coinbase Perps, Dated Futures, and USD Spot markets in 2 batch calls."""
+        STABLES = {"USDT", "USDC", "DAI", "PYUSD", "GUSD", "USDS", "PAX", "BUSD", "WBTC", "CBETH"}
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            r_fut, r_spot = await asyncio.gather(
+                client.get(
+                    f"{REST_BASE}/api/v3/brokerage/market/products",
+                    params={"product_type": "FUTURE", "limit": "250"},
+                ),
+                client.get(
+                    f"{REST_BASE}/api/v3/brokerage/market/products",
+                    params={"product_type": "SPOT", "limit": "600"},
+                ),
+                return_exceptions=True,
+            )
 
-            # Fetch HYPE Perp candles directly from v3 brokerage
-            try:
-                now_s = int(time.time())
-                r_hyp = await client.get(
-                    f"{REST_BASE}/api/v3/brokerage/market/products/HYP-20DEC30-CDE/candles",
-                    params={
-                        "start": str(now_s - 90 * 60),
-                        "end": str(now_s),
-                        "granularity": "ONE_MINUTE",
-                    },
+            spot_products: list[dict[str, Any]] = []
+            if not isinstance(r_spot, Exception) and r_spot.status_code == 200:
+                spot_products = r_spot.json().get("products", [])
+            else:
+                logger.warning("Batch SPOT fetch error: %s", r_spot)
+
+            fut_products: list[dict[str, Any]] = []
+            if not isinstance(r_fut, Exception) and r_fut.status_code == 200:
+                fut_products = r_fut.json().get("products", [])
+            else:
+                logger.warning("Batch FUTURE fetch error: %s", r_fut)
+
+            # Build set of active USD spot product_ids first so futures can link to their underlying spot pair
+            active_spot_ids: set[str] = set()
+            for sp in spot_products:
+                if (
+                    sp.get("quote_currency_id") == "USD"
+                    and not sp.get("is_disabled")
+                    and not sp.get("trading_disabled")
+                    and not sp.get("view_only")
+                    and not sp.get("cancel_only")
+                    and (sp.get("base_currency_id") or "").upper() not in STABLES
+                    and float(sp.get("price") or 0.0) > 0
+                ):
+                    active_spot_ids.add(sp["product_id"])
+
+            # 1. Register all active Coinbase Perpetuals & Dated Futures
+            for p in fut_products:
+                pid = p.get("product_id")
+                if not pid or p.get("is_disabled") or p.get("trading_disabled"):
+                    continue
+                price = float(p.get("price") or p.get("mid_market_price") or 0.0)
+                if price <= 0:
+                    continue
+                fdetails = p.get("future_product_details") or {}
+                dname = (p.get("display_name") or fdetails.get("contract_display_name") or pid).strip()
+                is_perp = "PERP" in dname.upper() or bool(fdetails.get("funding_interval"))
+                qvol = float(p.get("approximate_quote_24h_volume") or 0.0)
+                oi = float(fdetails.get("open_interest") or 0.0)
+                # Include all Perps + any Dated Future with active volume or open interest
+                if not is_perp and qvol < 5000 and oi <= 0 and pid not in INSTRUMENT_MAP:
+                    continue
+
+                raw_root = (fdetails.get("contract_root_unit") or dname.split()[0] or pid.split("-")[0]).upper()
+                root_sym = raw_root[3:] if raw_root.startswith("CDE") and len(raw_root) > 3 else raw_root
+                csize = float(fdetails.get("contract_size") or 1.0)
+                imr = float((fdetails.get("intraday_margin_rate") or {}).get("long_margin_rate") or 0.0)
+                max_lev = round(min(15.0, 1.0 / imr), 1) if imr > 0 else (10.0 if is_perp else 5.0)
+
+                candidate_spot = f"{root_sym}-USD"
+                # 1000PEPE / 1000SHIB or dated futures have different contract scaling vs 1x spot
+                if is_perp and "1000" not in dname and candidate_spot in active_spot_ids:
+                    spot_pair = candidate_spot
+                else:
+                    spot_pair = pid
+
+                cat = (
+                    "Macro / Index Perp"
+                    if (is_perp and fdetails.get("non_crypto"))
+                    else ("Crypto Perp" if is_perp else "Dated Future")
                 )
-                if r_hyp.status_code == 200:
-                    raw = r_hyp.json().get("candles", [])
-                    dq = self.candles_1m["HYP-20DEC30-CDE"]
-                    dq.clear()
-                    for c in sorted(raw, key=lambda x: int(x["start"])):
-                        dq.append(
-                            {
-                                "time": int(c["start"]),
-                                "open": float(c["open"]),
-                                "high": float(c["high"]),
-                                "low": float(c["low"]),
-                                "close": float(c["close"]),
-                                "volume": float(c["volume"]),
-                            }
-                        )
-            except Exception:
-                pass
+                self._register_instrument(
+                    {
+                        "product_id": pid,
+                        "display_name": dname,
+                        "root_symbol": root_sym,
+                        "spot_pair": spot_pair,
+                        "contract_type": "PERP_FUTURE",
+                        "contract_size": csize,
+                        "max_leverage": max_lev,
+                        "category": cat,
+                    }
+                )
+                self._apply_product_dict(p)
 
+            # 2. Register all active USD Spot pairs (sorted by 24h quote volume)
+            valid_spots = [
+                sp
+                for sp in spot_products
+                if sp.get("product_id") in active_spot_ids
+                and (
+                    float(sp.get("approximate_quote_24h_volume") or 0.0) > 0
+                    or float(sp.get("volume_24h") or 0.0) > 0
+                    or sp.get("product_id") in INSTRUMENT_MAP
+                )
+            ]
+            valid_spots.sort(
+                key=lambda s: float(s.get("approximate_quote_24h_volume") or 0.0),
+                reverse=True,
+            )
+            for sp in valid_spots:
+                pid = sp["product_id"]
+                root_sym = (sp.get("base_currency_id") or pid.split("-")[0]).upper()
+                self._register_instrument(
+                    {
+                        "product_id": pid,
+                        "display_name": f"{root_sym} / USD Spot",
+                        "root_symbol": root_sym,
+                        "spot_pair": pid,
+                        "contract_type": "SPOT",
+                        "contract_size": 1.0,
+                        "max_leverage": 1.0,
+                        "category": "USD Spot",
+                    }
+                )
+                self._apply_product_dict(sp)
+
+            # 3. Immediately seed synthetic 60m candle paths from 24h range so all ~340 markets are live in <10ms
             for pid in ALL_PRODUCT_IDS:
                 self._seed_candles_if_empty(pid)
 
-            # 4. Fetch initial batch of L2 books
-            await self.refresh_l2_books(batch_size=6)
+            logger.info(
+                "Bootstrapped %d total Coinbase markets (%d Perps/Futures, %d USD Spot)",
+                len(ALL_PRODUCT_IDS),
+                sum(1 for m in INSTRUMENT_UNIVERSE if m["contract_type"] == "PERP_FUTURE"),
+                sum(1 for m in INSTRUMENT_UNIVERSE if m["contract_type"] == "SPOT"),
+            )
+
+        # 4. Warm real 1m candles & L2 books for top-volume markets in the background without blocking startup
+        asyncio.create_task(self._background_warm_candles())
+
+    async def _background_warm_candles(self) -> None:
+        """Gently warm real 1m Coinbase candles for the top 30 markets by volume."""
+        try:
+            top_pids = sorted(
+                ALL_PRODUCT_IDS,
+                key=lambda pid: float(self.tickers.get(pid, {}).get("quote_volume_24h") or 0.0),
+                reverse=True,
+            )[:30]
+            for pid in top_pids:
+                await self.fetch_timeframe_candles(pid, "1m")
+                await asyncio.sleep(0.14)
+        except Exception as exc:
+            logger.debug("Background candle warm error: %s", exc)
 
     @staticmethod
     def _aggregate_candles(
@@ -558,7 +632,7 @@ class CoinbaseMarketHub:
     ) -> list[dict[str, float]]:
         """Fetch real Coinbase candles for 1m, 5m, 15m, 1h, 1d, or 1w timeframe."""
         pid = product_id if product_id in INSTRUMENT_MAP else "BIP-20DEC30-CDE"
-        if timeframe == "1m" and len(self.candles_1m.get(pid, [])) >= 20:
+        if timeframe == "1m" and pid in self._real_1m_loaded and len(self.candles_1m.get(pid, [])) >= 20:
             return list(self.candles_1m[pid])
 
         now = time.time()
@@ -703,15 +777,27 @@ class CoinbaseMarketHub:
 
         if result:
             self._tf_cache[(pid, timeframe)] = (now, result)
+            if timeframe == "1m":
+                dq = self.candles_1m[pid]
+                dq.clear()
+                for c in result[-120:]:
+                    dq.append(dict(c))
+                self._real_1m_loaded.add(pid)
             return result
 
         return list(self.candles_1m.get(pid, []))
 
     async def refresh_l2_books(self, batch_size: int = 5) -> None:
-        """Round-robin poll L2 orderbooks at a rate-limit-friendly pace."""
+        """Poll L2 orderbooks for priority instruments (Perps/Futures + top liquid Spot)."""
+        priority_ids = [
+            pid
+            for pid in ALL_PRODUCT_IDS
+            if INSTRUMENT_MAP.get(pid, {}).get("contract_type") == "PERP_FUTURE"
+            or float(self.tickers.get(pid, {}).get("quote_volume_24h") or 0.0) >= 2_500_000
+        ] or ALL_PRODUCT_IDS
         async with httpx.AsyncClient(timeout=8.0) as client:
             for _ in range(batch_size):
-                pid = ALL_PRODUCT_IDS[self._l2_cursor % len(ALL_PRODUCT_IDS)]
+                pid = priority_ids[self._l2_cursor % len(priority_ids)]
                 self._l2_cursor += 1
                 try:
                     r = await client.get(
@@ -785,22 +871,47 @@ class CoinbaseMarketHub:
                     max_size=8 * 1024 * 1024,
                 ) as ws:
                     self.ws_connected = True
-                    for channel in ("ticker", "market_trades", "heartbeats"):
-                        await ws.send(
-                            json.dumps(
-                                {
-                                    "type": "subscribe",
-                                    "product_ids": ALL_PRODUCT_IDS,
-                                    "channel": channel,
-                                }
+                    subscribed: set[str] = set()
+
+                    async def _sync_subscriptions() -> None:
+                        missing = [p for p in ALL_PRODUCT_IDS if p not in subscribed]
+                        if not missing:
+                            return
+                        for i in range(0, len(missing), 90):
+                            chunk = missing[i : i + 90]
+                            for ch in ("ticker", "market_trades"):
+                                await ws.send(
+                                    json.dumps(
+                                        {
+                                            "type": "subscribe",
+                                            "product_ids": chunk,
+                                            "channel": ch,
+                                        }
+                                    )
+                                )
+                            await asyncio.sleep(0.05)
+                        if not subscribed:
+                            await ws.send(
+                                json.dumps(
+                                    {
+                                        "type": "subscribe",
+                                        "product_ids": ALL_PRODUCT_IDS[:20],
+                                        "channel": "heartbeats",
+                                    }
+                                )
                             )
+                        subscribed.update(missing)
+                        logger.info(
+                            "Subscribed Coinbase WebSocket to %d total instruments (+%d new)",
+                            len(subscribed),
+                            len(missing),
                         )
-                    logger.info(
-                        "Connected to Coinbase Advanced Trade WebSocket (%d instruments)",
-                        len(ALL_PRODUCT_IDS),
-                    )
+
+                    await _sync_subscriptions()
 
                     async for raw_msg in ws:
+                        if len(ALL_PRODUCT_IDS) > len(subscribed):
+                            await _sync_subscriptions()
                         now = time.time()
                         self.ws_last_msg_ts = now
                         self.ws_msg_count += 1
@@ -819,7 +930,19 @@ class CoinbaseMarketHub:
                                     if pid not in self.tickers:
                                         continue
                                     t = self.tickers[pid]
-                                    price = float(tk.get("price") or t["price"] or 0.0)
+                                    raw_price = float(tk.get("price") or t["price"] or 0.0)
+                                    best_bid = float(tk.get("best_bid") or t["best_bid"] or raw_price)
+                                    best_ask = float(tk.get("best_ask") or t["best_ask"] or raw_price)
+                                    mid = (best_bid + best_ask) / 2.0 if (best_bid > 0 and best_ask >= best_bid) else 0.0
+                                    if mid > 0 and (
+                                        raw_price <= 0
+                                        or raw_price < best_bid
+                                        or raw_price > best_ask
+                                        or t["contract_type"] == "PERP_FUTURE"
+                                    ):
+                                        price = round(mid, 6)
+                                    else:
+                                        price = raw_price
                                     if price <= 0:
                                         continue
                                     prev_vol = t["volume_24h"]
@@ -850,11 +973,8 @@ class CoinbaseMarketHub:
                                         or t["change_24h_pct"]
                                         or 0.0
                                     )
-                                    best_bid = float(tk.get("best_bid") or t["best_bid"] or price)
-                                    best_ask = float(tk.get("best_ask") or t["best_ask"] or price)
                                     t["best_bid"] = best_bid
                                     t["best_ask"] = best_ask
-                                    mid = (best_bid + best_ask) / 2.0
                                     if mid > 0 and best_ask >= best_bid:
                                         t["spread_bps"] = round(
                                             ((best_ask - best_bid) / mid) * 10000.0, 2

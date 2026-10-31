@@ -12,6 +12,8 @@ export const CANDIDATE_STATUS: Record<CandidateStatus, { label: string; tone: To
   EXECUTED: { label: 'Executed', tone: 'up' },
   ELIGIBLE: { label: 'Eligible', tone: 'accent' },
   BELOW_THRESHOLD: { label: 'Below gate', tone: 'neutral' },
+  LOW_LIQUIDITY: { label: 'Wide spread / thin', tone: 'neutral' },
+  COOLDOWN: { label: 'Cooldown', tone: 'neutral' },
   IN_POSITION: { label: 'Holding', tone: 'accent' },
   STRATEGY_OFF: { label: 'Strategy off', tone: 'neutral' },
   SPOT_NO_SHORT: { label: 'Spot · can’t short', tone: 'neutral' },

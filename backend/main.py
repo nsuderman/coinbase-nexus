@@ -438,22 +438,8 @@ async def api_update_config(
 
 @app.post("/api/portfolio/reset")
 async def api_reset_paper_portfolio(user: AuthenticatedUser = Depends(get_current_user)):
-    await algo_trader.flatten_all(reason="Portfolio Reset")
-    set_kv(
-        "portfolio",
-        {
-            "initial_capital": 50000.0,
-            "cash_balance": 50000.0,
-            "realized_pnl": 0.0,
-            "total_fees": 0.0,
-            "win_count": 0,
-            "loss_count": 0,
-            "peak_equity": 50000.0,
-            "max_drawdown_pct": 0.0,
-            "created_at": time.time(),
-        },
-    )
-    return {"ok": True, "portfolio": algo_trader.get_portfolio_summary()}
+    summary = await algo_trader.reset_account_state(initial_capital=50000.0)
+    return {"ok": True, "portfolio": summary, "trades": []}
 
 
 class CoinbaseCredentialsBody(BaseModel):

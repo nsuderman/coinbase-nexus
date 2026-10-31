@@ -113,27 +113,37 @@ export const MarketsView: React.FC<{ nexus: Nexus; onOpenMarket: (pid: string) =
 }) => {
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'alpha', dir: -1 });
   const [filter, setFilter] = useState<Filter>('ALL');
+  const [search, setSearch] = useState('');
+  const [showAllRows, setShowAllRows] = useState(false);
   const gate = nexus.algoConfig?.min_alpha_score ?? 52;
 
   const rows = useMemo(() => {
     const col = COLS.find((c) => c.key === sort.key)!;
+    const q = search.trim().toLowerCase();
     return nexus.scanner
-      .filter((s) =>
-        filter === 'PERP'
-          ? s.contract_type === 'PERP_FUTURE'
-          : filter === 'SPOT'
-          ? s.contract_type === 'SPOT'
-          : filter === 'GATE'
-          ? s.conviction_abs >= gate
-          : true
-      )
+      .filter((s) => {
+        if (filter === 'PERP' && s.contract_type !== 'PERP_FUTURE') return false;
+        if (filter === 'SPOT' && s.contract_type !== 'SPOT') return false;
+        if (filter === 'GATE' && s.conviction_abs < gate) return false;
+        if (
+          q &&
+          !s.display_name.toLowerCase().includes(q) &&
+          !s.product_id.toLowerCase().includes(q) &&
+          !s.root_symbol.toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+        return true;
+      })
       .sort((a, b) => {
         const va = sort.key === 'alpha' ? a.alpha_score : col.get(a);
         const vb = sort.key === 'alpha' ? b.alpha_score : col.get(b);
         if (typeof va === 'string') return String(va).localeCompare(String(vb)) * sort.dir;
         return ((va as number) - (vb as number)) * sort.dir;
       });
-  }, [nexus.scanner, sort, filter, gate]);
+  }, [nexus.scanner, sort, filter, gate, search]);
+
+  const visibleRows = showAllRows || search.trim() ? rows : rows.slice(0, 60);
 
   const toggleSort = (key: SortKey) =>
     setSort((s) => (s.key === key ? { key, dir: (s.dir * -1) as 1 | -1 } : { key, dir: -1 }));
@@ -150,8 +160,8 @@ export const MarketsView: React.FC<{ nexus: Nexus; onOpenMarket: (pid: string) =
             size="lg"
           />
         </div>
-        <Panel className="xl:col-span-5" title="Signal map" description="Volatility vs directional signal">
-          <SignalMap scanner={nexus.scanner} selected={nexus.selectedProduct} gate={gate} onSelect={onOpenMarket} />
+        <Panel className="xl:col-span-5" title="Signal map" description="Volatility vs directional signal (top 40)">
+          <SignalMap scanner={nexus.scanner.slice(0, 40)} selected={nexus.selectedProduct} gate={gate} onSelect={onOpenMarket} />
         </Panel>
       </div>
 
@@ -159,16 +169,25 @@ export const MarketsView: React.FC<{ nexus: Nexus; onOpenMarket: (pid: string) =
         title="Scanner"
         description={`${rows.length} of ${nexus.scanner.length} markets`}
         actions={
-          <Segmented<Filter>
-            value={filter}
-            onChange={setFilter}
-            options={[
-              { value: 'ALL', label: 'All' },
-              { value: 'PERP', label: 'Perps' },
-              { value: 'SPOT', label: 'Spot' },
-              { value: 'GATE', label: `≥ ${gate}` },
-            ]}
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search coin…"
+              className="input h-7 w-36 text-xs sm:w-44"
+            />
+            <Segmented<Filter>
+              value={filter}
+              onChange={setFilter}
+              options={[
+                { value: 'ALL', label: 'All' },
+                { value: 'PERP', label: 'Perps' },
+                { value: 'SPOT', label: 'Spot' },
+                { value: 'GATE', label: `≥ ${gate}` },
+              ]}
+            />
+          </div>
         }
         flush
       >
@@ -199,7 +218,7 @@ export const MarketsView: React.FC<{ nexus: Nexus; onOpenMarket: (pid: string) =
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {rows.map((s) => {
+              {visibleRows.map((s) => {
                 const sel = s.product_id === nexus.selectedProduct;
                 const dir = nexus.tickDir[s.product_id];
                 return (
@@ -283,6 +302,17 @@ export const MarketsView: React.FC<{ nexus: Nexus; onOpenMarket: (pid: string) =
             </tbody>
           </table>
         </div>
+        {!search.trim() && rows.length > 60 && (
+          <div className="border-t border-line p-3 text-center">
+            <button
+              type="button"
+              onClick={() => setShowAllRows((v) => !v)}
+              className="rounded-md border border-line bg-raised px-3 py-1.5 text-xs font-medium text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
+            >
+              {showAllRows ? 'Show top 60 rows' : `Show all ${rows.length} rows`}
+            </button>
+          </div>
+        )}
       </Panel>
       {rows.length === 0 && <Badge>No markets match this filter</Badge>}
     </div>

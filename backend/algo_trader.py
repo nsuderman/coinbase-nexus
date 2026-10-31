@@ -24,6 +24,7 @@ from backend.db import (
     list_trades,
     max_agent_cycle,
     record_equity_snapshot,
+    reset_paper_account,
     set_kv,
     upsert_position,
 )
@@ -46,6 +47,8 @@ class AlgoTraderEngine:
         self.risk_checks_count: int = 0
         self.last_risk_check_ts: float = time.time()
         self.last_trade_ts: float = 0.0
+        self.last_closed_by_pid: dict[str, float] = {}
+        self.last_closed_by_root: dict[str, float] = {}
         self.last_cycle_report: dict[str, Any] | None = None
         self._broadcaster: Callable[[dict[str, Any]], Any] | None = None
         self._lock = asyncio.Lock()
@@ -314,8 +317,13 @@ class AlgoTraderEngine:
             if side not in ("LONG", "SHORT"):
                 raise ValueError("side must be LONG or SHORT")
 
-            # If user or algo requests SHORT on a SPOT pair, automatically route to its CDE Perpetual Future if one exists!
-            if side == "SHORT" and meta["contract_type"] == "SPOT":
+            # Route SPOT requests to their CDE Perpetual Future when shorting or when prefer_derivatives is enabled
+            # (cuts taker fees by 33%: 4 bps Perp vs 6 bps Spot)
+            prefer_derivs = bool(self.config.get("prefer_derivatives", True))
+            if meta["contract_type"] == "SPOT" and (
+                side == "SHORT"
+                or (prefer_derivs and strategy_id != "MANUAL_DESK")
+            ):
                 perp_match = next(
                     (
                         p["product_id"]
@@ -330,14 +338,14 @@ class AlgoTraderEngine:
                     meta = INSTRUMENT_MAP[product_id]
                     tk = market_hub.tickers[product_id]
                     snap = quant_engine.snapshots.get(product_id, {})
-                else:
+                elif side == "SHORT":
                     raise ValueError(
                         f"Spot instrument {product_id} cannot be shorted directly; use a CDE Perpetual Future."
                     )
 
             price = float(
-                (tk.get("best_ask") if side == "LONG" else tk.get("best_bid"))
-                or tk.get("price")
+                tk.get("price")
+                or (tk.get("best_ask") if side == "LONG" else tk.get("best_bid"))
                 or 0.0
             )
             if price <= 0:
@@ -493,9 +501,9 @@ class AlgoTraderEngine:
             tk = market_hub.tickers.get(pid, {})
             side = pos["side"]
             exit_price = float(
-                (tk.get("best_bid") if side == "LONG" else tk.get("best_ask"))
-                or tk.get("price")
+                tk.get("price")
                 or pos["mark_price"]
+                or (tk.get("best_bid") if side == "LONG" else tk.get("best_ask"))
                 or pos["entry_price"]
             )
             entry_price = float(pos["entry_price"])
@@ -572,6 +580,10 @@ class AlgoTraderEngine:
             }
             insert_trade(trade_rec)
             self.last_trade_ts = now
+            self.last_closed_by_pid[pid] = now
+            root_sym = INSTRUMENT_MAP.get(pid, {}).get("root_symbol")
+            if root_sym:
+                self.last_closed_by_root[root_sym] = now
 
             ev = self._log_event(
                 "EXECUTION",
@@ -597,6 +609,33 @@ class AlgoTraderEngine:
             if res:
                 closed.append(res)
         return closed
+
+    async def reset_account_state(self, initial_capital: float = 50000.0) -> dict[str, Any]:
+        """Full paper account reset: clear positions, trades, equity history, cycles, and cooldowns."""
+        async with self._lock:
+            reset_paper_account(initial_capital=initial_capital)
+            self.algo_cycle_count = 0
+            self.last_trade_ts = 0.0
+            self.last_closed_by_pid.clear()
+            self.last_closed_by_root.clear()
+            self.last_cycle_report = None
+            if spark_service.last_decision:
+                spark_service.last_decision["executed"] = 1
+            self.activity_log.clear()
+            ev = self._log_event(
+                "SYSTEM",
+                "INFO",
+                f"Paper account reset to ${initial_capital:,.2f} — positions, trades, fees, and equity history cleared.",
+            )
+            summary = self.get_portfolio_summary()
+            await self._broadcast(
+                {
+                    "type": "algo_event",
+                    "event": ev,
+                    "portfolio": summary,
+                }
+            )
+            return summary
 
     async def run_autonomous_cycle(self) -> None:
         """Evaluate quantitative scanner & DGX Spark decisions to open/manage positions automatically.
@@ -685,24 +724,37 @@ class AlgoTraderEngine:
         allow_spot = bool(self.config.get("allow_spot", True))
 
         positions = list_positions()
+        now_ts = time.time()
+        min_hold_sec = float(self.config.get("min_hold_sec") or 300.0)
+        cooldown_sec = float(self.config.get("symbol_cooldown_sec") or 180.0)
 
         # 1. Check open positions for quantitative signal reversal exit
+        #    Require minimum hold duration (default 5m) and strong opposing conviction
+        #    so AI and mean-reversion trades aren't whipsawed out for taker fees seconds after entry.
         if auto_on:
             for pos in positions:
+                hold_age_s = now_ts - float(pos.get("opened_at") or 0.0)
+                if hold_age_s < min_hold_sec:
+                    continue
                 snap = quant_engine.snapshots.get(pos["product_id"])
                 if not snap:
                     continue
                 alpha = float(snap["alpha_score"])
-                if pos["side"] == "LONG" and alpha <= -44.0:
+                rev_thresh = (
+                    66.0
+                    if pos.get("strategy_id") in ("SPARK_NEURAL_ALPHA", "ZSCORE_STAT_ARB")
+                    else 58.0
+                )
+                if pos["side"] == "LONG" and alpha <= -rev_thresh:
                     await self.close_position(
                         pos["id"],
-                        reason=f"Quant Alpha Reversal ({alpha:+.1f} Strong Short flip)",
+                        reason=f"Quant Alpha Reversal ({alpha:+.1f} Strong Short flip after {int(hold_age_s)}s)",
                     )
                     report["exits"] += 1
-                elif pos["side"] == "SHORT" and alpha >= 44.0:
+                elif pos["side"] == "SHORT" and alpha >= rev_thresh:
                     await self.close_position(
                         pos["id"],
-                        reason=f"Quant Alpha Reversal ({alpha:+.1f} Strong Long flip)",
+                        reason=f"Quant Alpha Reversal ({alpha:+.1f} Strong Long flip after {int(hold_age_s)}s)",
                     )
                     report["exits"] += 1
             positions = list_positions()
@@ -711,6 +763,13 @@ class AlgoTraderEngine:
         open_roots = {INSTRUMENT_MAP.get(p["product_id"], {}).get("root_symbol") for p in positions}
         at_capacity = len(positions) >= max_pos
         report["at_capacity"] = at_capacity
+
+        def _in_cooldown(pid: str, root_sym: str | None) -> bool:
+            if now_ts - self.last_closed_by_pid.get(pid, 0.0) < cooldown_sec:
+                return True
+            if root_sym and now_ts - self.last_closed_by_root.get(root_sym, 0.0) < cooldown_sec:
+                return True
+            return False
 
         # 2. Annotate every instrument with the gate that would stop it (decision funnel)
         candidates = list(quant_engine.snapshots.values())
@@ -730,12 +789,24 @@ class AlgoTraderEngine:
         for cand in candidates:
             side = cand["recommended_side"]
             strat_id = cand["dominant_strategy"]
+            is_deriv = cand["contract_type"] == "PERP_FUTURE"
+            qvol = float(cand.get("quote_volume_24h") or 0.0)
+            spread = float(cand.get("spread_bps") or 0.0)
+            illiquid = (
+                (qvol < 25_000 and float(cand.get("open_interest") or 0.0) <= 0) or spread > 35.0
+                if is_deriv
+                else (qvol < 250_000 or spread > 22.0)
+            )
             if cand["price"] <= 0:
                 status = "NO_PRICE"
             elif cand["conviction_abs"] < min_alpha:
                 status = "BELOW_THRESHOLD"
+            elif illiquid:
+                status = "LOW_LIQUIDITY"
             elif cand["product_id"] in open_by_pid or cand["root_symbol"] in open_roots:
                 status = "IN_POSITION"
+            elif _in_cooldown(cand["product_id"], cand["root_symbol"]):
+                status = "COOLDOWN"
             elif not strats.get(strat_id, {}).get("enabled", True):
                 status = "STRATEGY_OFF"
             elif side == "SHORT" and cand["contract_type"] == "SPOT":
@@ -811,23 +882,40 @@ class AlgoTraderEngine:
                 spark_info["status"] = "HOLD"
             elif act == "CLOSE":
                 if pid in open_by_pid and conv >= 65.0:
-                    last_dec["executed"] = 1
-                    await self.close_position(
-                        open_by_pid[pid]["id"],
-                        reason=f"[DGX Spark CLOSE {conv:.0f}%] {last_dec.get('thesis', '')[:120]}",
-                    )
-                    spark_info["status"] = "EXECUTED"
-                    report["exits"] += 1
-                    report["outcome"] = f"Closed {pid} on DGX Spark CLOSE signal ({conv:.0f}%)."
-                    _finalize_candidates()
-                    return
-                spark_info["status"] = "NO_POSITION" if pid not in open_by_pid else "BELOW_THRESHOLD"
+                    pos_to_close = open_by_pid[pid]
+                    hold_age_s = now_ts - float(pos_to_close.get("opened_at") or 0.0)
+                    upnl = float(pos_to_close.get("unrealized_pnl") or 0.0)
+                    if upnl >= 2.50 or (hold_age_s >= min_hold_sec and conv >= 75.0):
+                        last_dec["executed"] = 1
+                        await self.close_position(
+                            pos_to_close["id"],
+                            reason=f"[DGX Spark CLOSE {conv:.0f}%] {last_dec.get('thesis', '')[:120]}",
+                        )
+                        spark_info["status"] = "EXECUTED"
+                        report["exits"] += 1
+                        report["outcome"] = f"Closed {pid} on DGX Spark CLOSE signal ({conv:.0f}%)."
+                        _finalize_candidates()
+                        return
+                    spark_info["status"] = "MIN_HOLD"
+                else:
+                    spark_info["status"] = "NO_POSITION" if pid not in open_by_pid else "BELOW_THRESHOLD"
             elif act in ("LONG", "SHORT"):
                 root = INSTRUMENT_MAP.get(pid, {}).get("root_symbol")
+                snap_cur = quant_engine.snapshots.get(pid, {})
+                cur_alpha = float(snap_cur.get("alpha_score") or 0.0)
+                cur_z = float(snap_cur.get("z_score") or 0.0)
+                alpha_conflict = (
+                    (act == "LONG" and cur_alpha <= -35.0 and cur_z > -2.2)
+                    or (act == "SHORT" and cur_alpha >= 35.0 and cur_z < 2.2)
+                )
                 if conv < max(58.0, min_alpha):
                     spark_info["status"] = "BELOW_THRESHOLD"
                 elif pid in open_by_pid or root in open_roots:
                     spark_info["status"] = "IN_POSITION"
+                elif _in_cooldown(pid, root):
+                    spark_info["status"] = "COOLDOWN"
+                elif alpha_conflict:
+                    spark_info["status"] = "ALPHA_CONFLICT"
                 else:
                     try:
                         last_dec["executed"] = 1

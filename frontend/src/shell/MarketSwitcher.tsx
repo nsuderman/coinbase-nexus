@@ -161,7 +161,7 @@ export const MarketSwitcher: React.FC<Props> = ({
             <span className="w-14 text-right">24h</span>
           </div>
           <div className="max-h-[340px] overflow-y-auto px-1 pb-1">
-            {list.map((m, i) => {
+            {list.slice(0, query.trim() ? 150 : 80).map((m, i) => {
               const sel = m.product_id === selectedProduct;
               const chUp = m.change_24h_pct >= 0;
               return (
@@ -181,7 +181,7 @@ export const MarketSwitcher: React.FC<Props> = ({
                     <span className="min-w-0">
                       <span className="flex items-center gap-1.5">
                         <span className="truncate text-sm font-medium text-fg">
-                          {m.root_symbol}
+                          {m.contract_type === 'PERP_FUTURE' ? m.display_name : m.root_symbol}
                         </span>
                         <span className="text-2xs text-fg-3">
                           {marketKind(m.contract_type)}
@@ -202,6 +202,11 @@ export const MarketSwitcher: React.FC<Props> = ({
                 </button>
               );
             })}
+            {!query.trim() && list.length > 80 && (
+              <div className="px-3 py-2 text-center text-2xs text-fg-3">
+                Showing top 80 by volume · type above to search all {list.length} markets
+              </div>
+            )}
             {!list.length && (
               <div className="px-3 py-6 text-center text-xs text-fg-3">No markets match.</div>
             )}

@@ -695,4 +695,38 @@ def get_performance_analytics() -> dict[str, Any]:
         }
 
 
+def reset_paper_account(initial_capital: float = 50000.0) -> dict[str, Any]:
+    """Wipe open positions, trade ledger, equity history, and agent cycles for a clean paper start."""
+    now = time.time()
+    fresh_portfolio = {
+        "initial_capital": round(float(initial_capital), 2),
+        "cash_balance": round(float(initial_capital), 2),
+        "realized_pnl": 0.0,
+        "total_fees": 0.0,
+        "win_count": 0,
+        "loss_count": 0,
+        "peak_equity": round(float(initial_capital), 2),
+        "max_drawdown_pct": 0.0,
+        "created_at": now,
+    }
+    with _lock:
+        _conn.execute("DELETE FROM positions")
+        _conn.execute("DELETE FROM trades")
+        _conn.execute("DELETE FROM equity_history")
+        _conn.execute("DELETE FROM agent_cycles")
+        _conn.execute("UPDATE spark_decisions SET executed = 1")
+        _conn.execute(
+            """
+            INSERT INTO kv_store (key, value_json, updated_at)
+            VALUES ('portfolio', ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value_json = excluded.value_json,
+                updated_at = excluded.updated_at
+            """,
+            (json.dumps(fresh_portfolio), now),
+        )
+        _conn.commit()
+    return fresh_portfolio
+
+
 init_db()

@@ -24,9 +24,11 @@ from backend.coinbase_client import INSTRUMENT_MAP, market_hub
 from backend.config import settings
 from backend.db import (
     DEFAULT_CONFIG,
+    agent_cycle_stats,
     get_equity_history,
     get_kv,
     init_db,
+    list_agent_cycles,
     list_positions,
     list_spark_decisions,
     list_trades,
@@ -162,6 +164,8 @@ def build_full_state_payload(selected_product: str = "BIP-20DEC30-CDE") -> dict[
         "chart_data": quant_engine.get_chart_series(selected_product),
         "recent_market_trades": list(market_hub.recent_trades)[:35],
         "agent_cycle": algo_trader.last_cycle_report,
+        "agent_cycles": list_agent_cycles(120),
+        "agent_stats": agent_cycle_stats(),
         "server_ts": time.time(),
     }
 
@@ -253,6 +257,7 @@ async def _algo_and_spark_loop() -> None:
             ):
                 last_spark_eval = now
                 await spark_service.evaluate_market_decision("AUTONOMOUS_CYCLE")
+                algo_trader.spark_evaluated_this_cycle = True
 
             await algo_trader.run_autonomous_cycle()
         except Exception as exc:
@@ -312,6 +317,18 @@ async def get_dashboard(
     user: AuthenticatedUser = Depends(get_current_user),
 ):
     return build_full_state_payload(product_id)
+
+
+@app.get("/api/agent/cycles")
+async def get_agent_cycles(
+    limit: int = 200,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Run log of the autonomous agent (newest first) plus cadence stats."""
+    return {
+        "cycles": list_agent_cycles(max(1, min(limit, 2000))),
+        "stats": agent_cycle_stats(),
+    }
 
 
 @app.get("/api/chart/{product_id}")

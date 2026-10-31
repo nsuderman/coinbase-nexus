@@ -169,6 +169,20 @@ def init_db() -> None:
                 realized_pnl REAL NOT NULL,
                 btc_price REAL NOT NULL
             );
+
+            -- One row per autonomous agent run (decision funnel + outcome)
+            CREATE TABLE IF NOT EXISTS agent_cycles (
+                cycle INTEGER PRIMARY KEY,
+                ts REAL NOT NULL,
+                kind TEXT NOT NULL,          -- trade | exit | idle | capacity | paused | error
+                outcome TEXT NOT NULL,
+                duration_ms REAL NOT NULL DEFAULT 0,
+                interval_s REAL NOT NULL DEFAULT 0,
+                executed INTEGER NOT NULL DEFAULT 0,
+                exits INTEGER NOT NULL DEFAULT 0,
+                report_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_cycles_ts ON agent_cycles(ts);
             """
         )
         _conn.commit()
@@ -388,6 +402,96 @@ def get_equity_history(limit: int = 240) -> list[dict[str, Any]]:
             "SELECT * FROM equity_history ORDER BY ts DESC LIMIT ?", (limit,)
         ).fetchall()
         return [dict(r) for r in reversed(rows)]
+
+
+def insert_agent_cycle(report: dict[str, Any]) -> None:
+    """Persist one autonomous run; keeps the most recent 20k runs (~36h at 6.5s)."""
+    with _lock:
+        _conn.execute(
+            """
+            INSERT OR REPLACE INTO agent_cycles (
+                cycle, ts, kind, outcome, duration_ms, interval_s, executed, exits, report_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(report["cycle"]),
+                float(report["ts"]),
+                str(report.get("kind", "idle")),
+                str(report.get("outcome", "")),
+                float(report.get("duration_ms", 0.0)),
+                float(report.get("interval_s", 0.0)),
+                int(report.get("executed", 0)),
+                int(report.get("exits", 0)),
+                json.dumps(report),
+            ),
+        )
+        if int(report["cycle"]) % 500 == 0:
+            _conn.execute(
+                "DELETE FROM agent_cycles WHERE cycle <= ?", (int(report["cycle"]) - 20000,)
+            )
+        _conn.commit()
+
+
+def list_agent_cycles(limit: int = 120) -> list[dict[str, Any]]:
+    """Most recent agent runs, newest first."""
+    with _lock:
+        rows = _conn.execute(
+            "SELECT report_json FROM agent_cycles ORDER BY cycle DESC LIMIT ?", (limit,)
+        ).fetchall()
+        out = []
+        for r in rows:
+            try:
+                out.append(json.loads(r["report_json"]))
+            except Exception:
+                continue
+        return out
+
+
+def max_agent_cycle() -> int:
+    with _lock:
+        row = _conn.execute("SELECT MAX(cycle) AS m FROM agent_cycles").fetchone()
+        return int(row["m"] or 0)
+
+
+def agent_cycle_stats() -> dict[str, Any]:
+    """Cadence & activity totals over the last hour / day."""
+    now = time.time()
+    with _lock:
+        hour = _conn.execute(
+            """
+            SELECT COUNT(*) AS runs, AVG(interval_s) AS avg_interval,
+                   AVG(duration_ms) AS avg_duration, SUM(executed) AS entries,
+                   SUM(exits) AS exits
+            FROM agent_cycles WHERE ts > ? AND interval_s > 0
+            """,
+            (now - 3600,),
+        ).fetchone()
+        day = _conn.execute(
+            "SELECT COUNT(*) AS runs FROM agent_cycles WHERE ts > ?", (now - 86400,)
+        ).fetchone()
+        trades_1h = _conn.execute(
+            "SELECT COUNT(*) AS n FROM trades WHERE action LIKE 'OPEN%' AND created_at > ?",
+            (now - 3600,),
+        ).fetchone()
+        trades_24h = _conn.execute(
+            "SELECT COUNT(*) AS n FROM trades WHERE action LIKE 'OPEN%' AND created_at > ?",
+            (now - 86400,),
+        ).fetchone()
+        closes_24h = _conn.execute(
+            "SELECT COUNT(*) AS n FROM trades WHERE action LIKE 'CLOSE%' AND created_at > ?",
+            (now - 86400,),
+        ).fetchone()
+        last_trade = _conn.execute("SELECT MAX(created_at) AS t FROM trades").fetchone()
+        return {
+            "runs_1h": int(hour["runs"] or 0),
+            "runs_24h": int(day["runs"] or 0),
+            "avg_interval_s": round(float(hour["avg_interval"] or 0.0), 2),
+            "avg_duration_ms": round(float(hour["avg_duration"] or 0.0), 1),
+            "entries_1h": int(trades_1h["n"] or 0),
+            "entries_24h": int(trades_24h["n"] or 0),
+            "closes_24h": int(closes_24h["n"] or 0),
+            "last_trade_ts": float(last_trade["t"] or 0.0),
+        }
 
 
 def get_performance_analytics() -> dict[str, Any]:

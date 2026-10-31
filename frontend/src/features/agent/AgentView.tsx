@@ -6,6 +6,7 @@ import { DecisionFunnel } from './DecisionFunnel';
 import { KpiStrip } from './KpiStrip';
 import { Pipeline } from './Pipeline';
 import { ReasoningPanel } from './ReasoningPanel';
+import { RunHistory } from './RunHistory';
 
 /** Infographics-first overview of what the autonomous agent is doing right now. */
 export const AgentView: React.FC<{ nexus: Nexus; onOpenMarket: (pid: string) => void }> = ({
@@ -15,6 +16,9 @@ export const AgentView: React.FC<{ nexus: Nexus; onOpenMarket: (pid: string) => 
   <div className="space-y-4">
     <KpiStrip nexus={nexus} />
     <Pipeline nexus={nexus} />
+    <div id="agent-runs" className="scroll-mt-20">
+      <RunHistory nexus={nexus} />
+    </div>
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
       <div className="xl:col-span-7">
         <ReasoningPanel nexus={nexus} />

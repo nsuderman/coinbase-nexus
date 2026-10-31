@@ -13,13 +13,16 @@ from backend.coinbase_client import INSTRUMENT_MAP, market_hub
 from backend.config import settings
 from backend.db import (
     DEFAULT_CONFIG,
+    agent_cycle_stats,
     delete_position,
     get_equity_history,
     get_kv,
     get_performance_analytics,
+    insert_agent_cycle,
     insert_trade,
     list_positions,
     list_trades,
+    max_agent_cycle,
     record_equity_snapshot,
     set_kv,
     upsert_position,
@@ -37,7 +40,9 @@ class AlgoTraderEngine:
         self.config: dict[str, Any] = get_kv("algo_config") or dict(DEFAULT_CONFIG)
         self.activity_log: deque[dict[str, Any]] = deque(maxlen=100)
         self.last_algo_cycle_ts: float = time.time()
-        self.algo_cycle_count: int = 0
+        # Continue run numbering across restarts so the run log stays monotonic
+        self.algo_cycle_count: int = max_agent_cycle()
+        self.spark_evaluated_this_cycle: bool = False
         self.risk_checks_count: int = 0
         self.last_risk_check_ts: float = time.time()
         self.last_trade_ts: float = 0.0
@@ -564,7 +569,9 @@ class AlgoTraderEngine:
         exactly what the agent considered and why it did or did not trade.
         """
         self.algo_cycle_count += 1
+        prev_cycle_ts = self.last_cycle_report["ts"] if self.last_cycle_report else 0.0
         self.last_algo_cycle_ts = time.time()
+        t0 = time.perf_counter()
 
         # Record equity curve snapshot
         summary = self.get_portfolio_summary()
@@ -597,16 +604,39 @@ class AlgoTraderEngine:
             "outcome": "",
             "spark": None,
             "candidates": [],
+            "spark_evaluated": self.spark_evaluated_this_cycle,
+            "spark_interval_s": float(self.config.get("spark_eval_interval_sec") or 35.0),
+            "interval_s": round(time.time() - prev_cycle_ts, 2) if prev_cycle_ts else 0.0,
         }
+        self.spark_evaluated_this_cycle = False
         try:
             await self._run_cycle_logic(report)
         except Exception as exc:  # never let reporting break the trading loop
             logger.debug("Autonomous cycle error: %s", exc)
             report["outcome"] = f"Cycle error: {exc}"
+            report["kind"] = "error"
         finally:
             report["open_positions"] = len(list_positions())
+            report["duration_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+            if "kind" not in report:
+                if report["executed"]:
+                    report["kind"] = "trade"
+                elif report["exits"]:
+                    report["kind"] = "exit"
+                elif not report["auto_pilot"]:
+                    report["kind"] = "paused"
+                elif report.get("at_capacity"):
+                    report["kind"] = "capacity"
+                else:
+                    report["kind"] = "idle"
             self.last_cycle_report = report
-            await self._broadcast({"type": "agent_cycle", "report": report})
+            try:
+                insert_agent_cycle(report)
+                stats = agent_cycle_stats()
+            except Exception as exc:
+                logger.debug("Agent cycle persist failed: %s", exc)
+                stats = None
+            await self._broadcast({"type": "agent_cycle", "report": report, "stats": stats})
 
     async def _run_cycle_logic(self, report: dict[str, Any]) -> None:
         """Core autonomous decision logic; annotates ``report`` with every gate it applies."""
@@ -643,6 +673,7 @@ class AlgoTraderEngine:
         open_by_pid = {p["product_id"]: p for p in positions}
         open_roots = {INSTRUMENT_MAP.get(p["product_id"], {}).get("root_symbol") for p in positions}
         at_capacity = len(positions) >= max_pos
+        report["at_capacity"] = at_capacity
 
         # 2. Annotate every instrument with the gate that would stop it (decision funnel)
         candidates = list(quant_engine.snapshots.values())

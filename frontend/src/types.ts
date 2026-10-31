@@ -348,6 +348,23 @@ export interface AgentCycleReport {
     status: string;
   } | null;
   candidates: AgentCycleCandidate[];
+  kind?: 'trade' | 'exit' | 'idle' | 'capacity' | 'paused' | 'error';
+  duration_ms?: number;
+  interval_s?: number;
+  spark_evaluated?: boolean;
+  spark_interval_s?: number;
+  at_capacity?: boolean;
+}
+
+export interface AgentStats {
+  runs_1h: number;
+  runs_24h: number;
+  avg_interval_s: number;
+  avg_duration_ms: number;
+  entries_1h: number;
+  entries_24h: number;
+  closes_24h: number;
+  last_trade_ts: number;
 }
 
 export interface ActivityEvent {

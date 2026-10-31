@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import type { AuthUser } from '../types';
 import type { Nexus } from '../hooks/useNexus';
+import { useNow } from '../hooks/useNow';
+import { agentHealth } from '../lib/agentHealth';
 import { cn } from '../lib/cn';
 import { formatUsd } from '../lib/format';
 import {
@@ -50,6 +52,7 @@ interface Props {
   onLogout: () => void;
   onOpenAsk: () => void;
   onOpenKeys: () => void;
+  onShowRuns: () => void;
 }
 
 export const TopBar: React.FC<Props> = ({
@@ -60,7 +63,10 @@ export const TopBar: React.FC<Props> = ({
   onLogout,
   onOpenAsk,
   onOpenKeys,
+  onShowRuns,
 }) => {
+  const now = useNow(1000);
+  const health = agentHealth(nexus.cycle, nexus.agentStats, now);
   const current = VIEWS.find((v) => v.id === view) ?? VIEWS[0];
   const p = nexus.portfolio;
   const cfg = nexus.algoConfig;
@@ -132,15 +138,20 @@ export const TopBar: React.FC<Props> = ({
         />
 
         <div className="ml-auto flex items-center gap-1.5">
-          {/* Live connection */}
-          <div
-            className="hidden h-8 items-center gap-2 rounded-md px-2 text-xs text-fg-2 lg:flex"
-            title="Coinbase WebSocket feed"
+          {/* Agent heartbeat → run log */}
+          <button
+            type="button"
+            onClick={onShowRuns}
+            className="flex h-8 items-center gap-2 rounded-md px-2 text-xs text-fg-2 transition-colors hover:bg-hover"
+            title={`Agent runs every ~${health.intervalS.toFixed(1)}s · Coinbase feed ${nexus.connected ? 'live' : 'reconnecting'} (${nexus.msgRate} msg/s) — click for run log`}
           >
-            <Dot tone={nexus.connected ? 'up' : 'warn'} pulse={nexus.connected} />
-            <span>{nexus.connected ? 'Live' : 'Reconnecting'}</span>
-            <span className="num text-fg-3">{nexus.msgRate} msg/s</span>
-          </div>
+            <Dot tone={health.tone} pulse={health.state === 'running'} />
+            <span className="hidden sm:inline">Agent</span>
+            <span className={cn(health.state === 'stalled' ? 'text-down' : 'text-fg')}>{health.label}</span>
+            {nexus.cycle && (
+              <span className="num hidden text-fg-3 lg:inline">· {Math.round(health.ageS)}s ago</span>
+            )}
+          </button>
 
           {/* Equity / PnL summary → Portfolio */}
           {p && (

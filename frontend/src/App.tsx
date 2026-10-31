@@ -122,6 +122,13 @@ export const App: React.FC = () => {
         onLogout={logout}
         onOpenAsk={() => setAskOpen(true)}
         onOpenKeys={() => setKeysOpen(true)}
+        onShowRuns={() => {
+          setView('agent');
+          setTimeout(
+            () => document.getElementById('agent-runs')?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+            60
+          );
+        }}
       />
 
       <main className="mx-auto max-w-[1680px] px-4 py-4">

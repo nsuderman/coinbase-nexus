@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   ActivityEvent,
   AgentCycleReport,
+  AgentStats,
   BackendProcessStatus,
   ChartSeriesData,
   InstrumentSnapshot,
@@ -64,6 +65,8 @@ export function useNexus(enabled: boolean) {
   const [chartData, setChartData] = useState<ChartSeriesData | null>(null);
   const [tape, setTape] = useState<MarketTradeTape[]>([]);
   const [cycle, setCycle] = useState<AgentCycleReport | null>(null);
+  const [cycles, setCycles] = useState<AgentCycleReport[]>([]);
+  const [agentStats, setAgentStats] = useState<AgentStats | null>(null);
   const [evalStream, setEvalStream] = useState<StreamState>({ active: false, text: '' });
   const [lastEvalText, setLastEvalText] = useState('');
   const [chatStream, setChatStream] = useState<StreamState>({ active: false, text: '' });
@@ -238,6 +241,8 @@ export function useNexus(enabled: boolean) {
             setProcesses(msg.backend_processes || []);
             setTape(msg.recent_market_trades || []);
             if (msg.agent_cycle) setCycle(msg.agent_cycle);
+            if (Array.isArray(msg.agent_cycles)) setCycles(msg.agent_cycles);
+            if (msg.agent_stats) setAgentStats(msg.agent_stats);
             const tel = msg.spark_telemetry as SparkTelemetry | undefined;
             if (tel?.is_inferring && tel.current_stream_text) {
               if (tel.active_stream_type === 'chat')
@@ -316,9 +321,14 @@ export function useNexus(enabled: boolean) {
 
           case 'agent_cycle':
             if (msg.report) {
-              setCycle(msg.report);
+              const r: AgentCycleReport = msg.report;
+              setCycle(r);
+              setCycles((prev) =>
+                prev[0]?.cycle === r.cycle ? prev : [r, ...prev].slice(0, 300)
+              );
               pulse('gate');
             }
+            if (msg.stats) setAgentStats(msg.stats);
             break;
 
           case 'config_updated':
@@ -509,6 +519,8 @@ export function useNexus(enabled: boolean) {
     chartData,
     tape,
     cycle,
+    cycles,
+    agentStats,
     evalStream,
     lastEvalText,
     chatStream,

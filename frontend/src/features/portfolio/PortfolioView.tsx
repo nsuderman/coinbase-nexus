@@ -278,27 +278,33 @@ export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
   const net = p.total_return_usd;
   const gross = p.gross_pnl ?? net + p.total_fees;
   const utilization = Math.min(100, p.margin_utilization_pct);
+  const exposureRatePct = p.total_equity > 0 ? (p.gross_notional / p.total_equity) * 100 : 0;
 
   return (
     <div className="space-y-4">
       <section className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line bg-line md:grid-cols-3 xl:grid-cols-6 [&>*]:bg-panel [&>*]:p-4">
-        <Stat label="Equity" value={formatUsd(p.total_equity)} sub={`Start ${formatUsd(p.initial_capital, { decimals: 0 })}`} />
         <Stat
-          label="Gross PnL (before fees)"
-          value={formatUsd(gross, { sign: true })}
-          tone={gross > 0 ? 'up' : gross < 0 ? 'down' : 'neutral'}
-          sub={`Closed ${formatUsd(p.gross_realized_pnl ?? 0, { sign: true })} · Open ${formatUsd(p.gross_unrealized_pnl ?? 0, { sign: true })}`}
+          label="Equity"
+          value={formatUsd(p.total_equity)}
+          sub={`Start ${formatUsd(p.initial_capital, { decimals: 0 })} · Free ${formatUsd(p.available_cash, { decimals: 0 })}`}
         />
         <Stat
-          label="Fees paid"
-          value={`−${formatUsd(p.total_fees)}`}
-          sub={`Entry −${formatUsd(a?.entry_fees_usd ?? 0)} · Exit −${formatUsd(a?.exit_fees_usd ?? 0)}`}
+          label="Capital deployed · exposure"
+          value={`${formatUsd(p.margin_used, { decimals: 0 })} (${p.margin_utilization_pct.toFixed(1)}%)`}
+          tone="accent"
+          sub={`Notional ${formatUsd(p.gross_notional, { decimals: 0 })} (${exposureRatePct.toFixed(1)}% exp) · ${p.open_positions_count} pos`}
         />
         <Stat
-          label="Net PnL (total return)"
-          value={formatUsd(net, { sign: true })}
+          label="Net PnL (after fees)"
+          value={`${formatUsd(net, { sign: true })} (${formatPct(p.total_return_pct)})`}
           tone={net > 0 ? 'up' : net < 0 ? 'down' : 'neutral'}
-          sub={`${formatPct(p.total_return_pct)} · Realized ${formatUsd(p.realized_pnl, { sign: true })}`}
+          sub={`Realized ${formatUsd(p.realized_pnl, { sign: true })} · Open ${formatUsd(p.unrealized_pnl, { sign: true })}`}
+        />
+        <Stat
+          label="Gross PnL · fees paid"
+          value={`${formatUsd(gross, { sign: true })} / −${formatUsd(p.total_fees)}`}
+          tone={gross > 0 ? 'up' : gross < 0 ? 'down' : 'neutral'}
+          sub={`Gross ${formatUsd(p.gross_realized_pnl ?? 0, { sign: true })} closed · Fees −${formatUsd(a?.entry_fees_usd ?? 0)} in / −${formatUsd(a?.exit_fees_usd ?? 0)} out`}
         />
         <div className="flex items-center gap-3">
           <Ring value={p.win_rate_pct} tone="up" size={44}>

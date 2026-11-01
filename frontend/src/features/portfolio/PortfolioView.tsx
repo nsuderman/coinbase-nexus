@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Database, RotateCcw } from 'lucide-react';
 import type { Nexus } from '../../hooks/useNexus';
 import { cn } from '../../lib/cn';
@@ -8,6 +8,16 @@ import { AreaChart, Ring, SplitBar } from '../../ui/charts';
 import { PositionsTable } from '../trade/PositionsTable';
 
 type LedgerFilter = 'ALL' | 'CLOSED' | 'OPEN';
+type EquityWindow = '15m' | '1h' | '4h' | '24h' | '7d' | 'all';
+
+const WINDOW_SEC: Record<EquityWindow, number | null> = {
+  '15m': 900,
+  '1h': 3600,
+  '4h': 14400,
+  '24h': 86400,
+  '7d': 604800,
+  all: null,
+};
 
 const PnlBars: React.FC<{
   rows: { label: string; value: number; gross?: number; fees?: number; sub?: string }[];
@@ -220,12 +230,44 @@ const FeeBridge: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
 export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
   const p = nexus.portfolio;
   const [filter, setFilter] = useState<LedgerFilter>('ALL');
+  const [eqWindow, setEqWindow] = useState<EquityWindow>('all');
+  const [windowPoints, setWindowPoints] = useState<{ ts: number; total_equity: number }[] | null>(null);
   const a = p?.analytics;
 
-  const equityPoints = useMemo(
-    () => nexus.equityHistory.map((e) => ({ t: Number(e.ts), v: Number(e.total_equity) })),
-    [nexus.equityHistory]
-  );
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/portfolio/equity?window=${eqWindow}&limit=400`, { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data && Array.isArray(data.points)) {
+          setWindowPoints(data.points);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [eqWindow]);
+
+  const equityPoints = useMemo(() => {
+    const base = windowPoints && windowPoints.length ? windowPoints : nexus.equityHistory;
+    const lastBaseTs = base.length ? Number(base[base.length - 1].ts) : 0;
+    const liveTail = nexus.equityHistory.filter((e) => Number(e.ts) > lastBaseTs);
+    const merged = [...base, ...liveTail];
+    const wSec = WINDOW_SEC[eqWindow];
+    const nowSec = merged.length ? Number(merged[merged.length - 1].ts) : Date.now() / 1000;
+    const filtered = wSec ? merged.filter((e) => Number(e.ts) >= nowSec - wSec) : merged;
+    return filtered.map((e) => ({ t: Number(e.ts), v: Number(e.total_equity) }));
+  }, [windowPoints, nexus.equityHistory, eqWindow]);
+
+  const windowStats = useMemo(() => {
+    if (!equityPoints.length) return { diffUsd: 0, diffPct: 0, spanSec: 0 };
+    const first = equityPoints[0];
+    const last = equityPoints[equityPoints.length - 1];
+    const diffUsd = last.v - first.v;
+    const diffPct = first.v > 0 ? (diffUsd / first.v) * 100 : 0;
+    return { diffUsd, diffPct, spanSec: Math.max(0, last.t - first.t) };
+  }, [equityPoints]);
 
   const ledger = nexus.trades.filter((t) =>
     filter === 'CLOSED' ? t.action.startsWith('CLOSE') : filter === 'OPEN' ? t.action.startsWith('OPEN') : true
@@ -271,23 +313,48 @@ export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
         />
       </section>
 
-      <FeeBridge nexus={nexus} />
+      <PositionsTable nexus={nexus} />
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <Panel
           className="xl:col-span-8"
           title="Equity curve"
-          description="Sampled every autonomous cycle"
+          description={`Window Δ ${formatUsd(windowStats.diffUsd, { sign: true })} (${formatPct(windowStats.diffPct)}) · ${equityPoints.length} samples`}
           actions={
-            <Badge tone={p.total_return_pct >= 0 ? 'up' : 'down'}>{formatPct(p.total_return_pct)}</Badge>
+            <div className="flex flex-wrap items-center gap-2">
+              <Segmented<EquityWindow>
+                value={eqWindow}
+                onChange={setEqWindow}
+                options={[
+                  { value: '15m', label: '15M' },
+                  { value: '1h', label: '1H' },
+                  { value: '4h', label: '4H' },
+                  { value: '24h', label: '24H' },
+                  { value: '7d', label: '7D' },
+                  { value: 'all', label: 'ALL' },
+                ]}
+              />
+              <Badge tone={windowStats.diffUsd >= 0 ? 'up' : 'down'}>
+                {formatUsd(windowStats.diffUsd, { sign: true })} ({formatPct(windowStats.diffPct)})
+              </Badge>
+            </div>
           }
         >
           <AreaChart
             points={equityPoints}
-            baseline={p.initial_capital}
+            baseline={eqWindow === 'all' ? p.initial_capital : equityPoints[0]?.v ?? p.initial_capital}
             height={260}
             formatY={(v) => formatUsd(v, { compact: true, decimals: 1 }).replace('$', '')}
-            formatX={(t) => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}
+            formatX={(t) => {
+              const d = new Date(t * 1000);
+              if (windowStats.spanSec <= 1200) {
+                return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+              }
+              if (windowStats.spanSec > 86400) {
+                return d.toLocaleDateString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+              }
+              return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+            }}
           />
         </Panel>
 
@@ -327,37 +394,37 @@ export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
           </div>
         </Panel>
 
-        <Panel className="xl:col-span-6" title="PnL by strategy" description="Net after fees (gross in sub-label)">
+        <Panel className="xl:col-span-6" title="PnL by strategy" description="Total Net PnL (Realized + Open uPnL)">
           <PnlBars
             rows={(a?.by_strategy ?? [])
               .filter((s) => s.closed > 0 || s.entries > 0)
               .sort((x, y) => y.net_pnl - x.net_pnl)
-              .map((s) => ({
+              .map((s: any) => ({
                 label: s.strategy_id.replace(/_/g, ' ').toLowerCase(),
                 value: s.net_pnl,
                 gross: s.gross_pnl,
                 fees: s.fees_usd,
-                sub: `${s.wins}W · ${s.losses}L · fees −${formatUsd(s.fees_usd)}`,
+                sub: `Realized ${formatUsd(s.realized_pnl ?? s.net_pnl, { sign: true })} · Open ${formatUsd(s.unrealized_pnl ?? 0, { sign: true })} · fees −${formatUsd(s.fees_usd)}`,
               }))}
           />
         </Panel>
 
-        <Panel className="xl:col-span-6" title="PnL by market" description="Net after fees (gross in sub-label)">
+        <Panel className="xl:col-span-6" title="PnL by market" description="Total Net PnL (Realized + Open uPnL)">
           <PnlBars
             rows={(a?.by_product ?? [])
               .filter((s) => s.closed > 0 || s.trades > 0)
-              .map((s) => ({
+              .map((s: any) => ({
                 label: s.display_name,
                 value: s.net_pnl,
                 gross: s.gross_pnl,
                 fees: s.fees_usd,
-                sub: `${s.wins}/${s.closed} wins · fees −${formatUsd(s.fees_usd)}`,
+                sub: `Realized ${formatUsd(s.realized_pnl ?? s.net_pnl, { sign: true })} · Open ${formatUsd(s.unrealized_pnl ?? 0, { sign: true })} · fees −${formatUsd(s.fees_usd)}`,
               }))}
           />
         </Panel>
       </div>
 
-      <PositionsTable nexus={nexus} />
+      <FeeBridge nexus={nexus} />
 
       <Panel
         title="Trade ledger"

@@ -307,7 +307,24 @@ export function useNexus(enabled: boolean) {
             const sc: InstrumentSnapshot[] = msg.scanner || [];
             setScanner(sc);
             setRegime(msg.regime_summary || null);
-            if (msg.portfolio) setPortfolio(msg.portfolio);
+            if (msg.portfolio) {
+              setPortfolio(msg.portfolio);
+              const nowTs = Number(msg.server_ts || Date.now() / 1000);
+              setEquityHistory((prev) => {
+                const lastTs = prev.length ? Number(prev[prev.length - 1].ts) : 0;
+                if (nowTs - lastTs < 4) return prev;
+                const pt = {
+                  ts: nowTs,
+                  total_equity: Number(msg.portfolio.total_equity),
+                  cash_balance: Number(msg.portfolio.available_cash),
+                  margin_used: Number(msg.portfolio.margin_used),
+                  unrealized_pnl: Number(msg.portfolio.unrealized_pnl),
+                  realized_pnl: Number(msg.portfolio.realized_pnl),
+                  btc_price: prev.length ? Number(prev[prev.length - 1].btc_price) : 0,
+                };
+                return [...prev.slice(-600), pt];
+              });
+            }
             if (msg.backend_processes) setProcesses(msg.backend_processes);
             if (msg.spark_telemetry) {
               setSpark(msg.spark_telemetry);
@@ -336,7 +353,24 @@ export function useNexus(enabled: boolean) {
           }
 
           case 'algo_event':
-            if (msg.portfolio) setPortfolio(msg.portfolio);
+            if (msg.portfolio) {
+              setPortfolio(msg.portfolio);
+              const nowTs = Number(msg.server_ts || Date.now() / 1000);
+              setEquityHistory((prev) => {
+                const lastTs = prev.length ? Number(prev[prev.length - 1].ts) : 0;
+                if (nowTs - lastTs < 4) return prev;
+                const pt = {
+                  ts: nowTs,
+                  total_equity: Number(msg.portfolio.total_equity),
+                  cash_balance: Number(msg.portfolio.available_cash),
+                  margin_used: Number(msg.portfolio.margin_used),
+                  unrealized_pnl: Number(msg.portfolio.unrealized_pnl),
+                  realized_pnl: Number(msg.portfolio.realized_pnl),
+                  btc_price: prev.length ? Number(prev[prev.length - 1].btc_price) : 0,
+                };
+                return [...prev.slice(-600), pt];
+              });
+            }
             if (msg.trade) {
               setTrades((prev) => [msg.trade, ...prev].slice(0, 120));
               pulse('execute');

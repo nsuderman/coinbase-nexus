@@ -154,7 +154,7 @@ def build_full_state_payload(selected_product: str = "BIP-20DEC30-CDE") -> dict[
         "regime_summary": quant_engine.market_regime_summary,
         "portfolio": algo_trader.get_portfolio_summary(),
         "trades": list_trades(60),
-        "equity_history": get_equity_history(200),
+        "equity_history": get_equity_history(500),
         "algo_config": algo_trader.config,
         "activity_log": list(algo_trader.activity_log)[:50],
         "spark_telemetry": spark_service.telemetry,
@@ -322,6 +322,27 @@ async def get_dashboard(
     user: AuthenticatedUser = Depends(get_current_user),
 ):
     return build_full_state_payload(product_id)
+
+
+@app.get("/api/portfolio/equity")
+async def get_portfolio_equity(
+    window: str = "all",
+    limit: int = 360,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    window_map: dict[str, float | None] = {
+        "15m": 900.0,
+        "1h": 3600.0,
+        "4h": 14400.0,
+        "24h": 86400.0,
+        "7d": 604800.0,
+        "all": None,
+    }
+    w_sec = window_map.get(window.lower())
+    return {
+        "window": window.lower(),
+        "points": get_equity_history(limit=max(20, min(limit, 1200)), window_sec=w_sec),
+    }
 
 
 @app.get("/api/agent/cycles")

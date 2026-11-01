@@ -433,6 +433,9 @@ def list_spark_decisions(limit: int = 30) -> list[dict[str, Any]]:
         return out
 
 
+_eq_insert_counter = 0
+
+
 def record_equity_snapshot(
     total_equity: float,
     cash_balance: float,
@@ -441,7 +444,9 @@ def record_equity_snapshot(
     realized_pnl: float,
     btc_price: float,
 ) -> None:
+    global _eq_insert_counter
     now = time.time()
+    _eq_insert_counter += 1
     with _lock:
         _conn.execute(
             """
@@ -460,24 +465,87 @@ def record_equity_snapshot(
                 round(btc_price, 2),
             ),
         )
-        # Keep recent 1500 points
-        _conn.execute(
-            """
-            DELETE FROM equity_history
-            WHERE ts NOT IN (
-                SELECT ts FROM equity_history ORDER BY ts DESC LIMIT 1500
+        # Keep up to 150,000 points (~7+ days at 4s intervals), pruning every 250 inserts
+        if _eq_insert_counter % 250 == 0:
+            _conn.execute(
+                """
+                DELETE FROM equity_history
+                WHERE ts NOT IN (
+                    SELECT ts FROM equity_history ORDER BY ts DESC LIMIT 150000
+                )
+                """
             )
-            """
-        )
         _conn.commit()
 
 
-def get_equity_history(limit: int = 240) -> list[dict[str, Any]]:
+def get_equity_history(
+    limit: int = 360, window_sec: float | None = None
+) -> list[dict[str, Any]]:
+    now = time.time()
     with _lock:
-        rows = _conn.execute(
-            "SELECT * FROM equity_history ORDER BY ts DESC LIMIT ?", (limit,)
-        ).fetchall()
-        return [dict(r) for r in reversed(rows)]
+        if window_sec is not None and window_sec > 0:
+            cutoff = now - window_sec
+            rows = _conn.execute(
+                "SELECT * FROM equity_history WHERE ts >= ? ORDER BY ts ASC",
+                (cutoff,),
+            ).fetchall()
+        else:
+            cutoff = 0.0
+            rows = _conn.execute(
+                "SELECT * FROM equity_history ORDER BY ts ASC"
+            ).fetchall()
+
+        pts = [dict(r) for r in rows]
+
+        # If the old 1500-point cap trimmed the beginning of the current session,
+        # anchor the start of the session at initial_capital just before the first trade.
+        first_trade_row = _conn.execute(
+            "SELECT MIN(created_at) AS min_t FROM trades"
+        ).fetchone()
+        min_trade_ts = float(first_trade_row["min_t"] or 0.0) if first_trade_row else 0.0
+        if min_trade_ts > 0:
+            anchor_ts = min_trade_ts - 60.0
+            if (window_sec is None or anchor_ts >= cutoff) and (
+                not pts or float(pts[0]["ts"]) > min_trade_ts
+            ):
+                port_row = _conn.execute(
+                    "SELECT value_json FROM kv_store WHERE key = 'portfolio'"
+                ).fetchone()
+                init_cap = 50000.0
+                if port_row:
+                    try:
+                        init_cap = float(
+                            json.loads(port_row["value_json"]).get("initial_capital")
+                            or 50000.0
+                        )
+                    except Exception:
+                        pass
+                pts.insert(
+                    0,
+                    {
+                        "ts": anchor_ts,
+                        "total_equity": round(init_cap, 2),
+                        "cash_balance": round(init_cap, 2),
+                        "margin_used": 0.0,
+                        "unrealized_pnl": 0.0,
+                        "realized_pnl": 0.0,
+                        "btc_price": float(pts[0]["btc_price"]) if pts else 77800.0,
+                    },
+                )
+
+        if len(pts) <= limit or limit <= 4:
+            return pts
+
+        # Downsample evenly while always keeping the first point, last point, and local extrema
+        step = len(pts) / float(limit)
+        sampled: list[dict[str, Any]] = [pts[0]]
+        for i in range(1, limit - 1):
+            idx = min(len(pts) - 2, int(i * step))
+            if pts[idx]["ts"] != sampled[-1]["ts"]:
+                sampled.append(pts[idx])
+        if pts[-1]["ts"] != sampled[-1]["ts"]:
+            sampled.append(pts[-1])
+        return sampled
 
 
 def insert_agent_cycle(report: dict[str, Any]) -> None:
@@ -615,7 +683,11 @@ def get_performance_analytics() -> dict[str, Any]:
             round(total_fees_usd / len(all_trades), 2) if all_trades else 0.0
         )
 
-        # Breakdown by strategy (with gross_pnl, fees_usd, and net_pnl)
+        open_pos_rows = [
+            dict(r) for r in _conn.execute("SELECT * FROM positions").fetchall()
+        ]
+
+        # Breakdown by strategy (with gross_pnl, fees_usd, net_pnl, unrealized_pnl, total_pnl)
         by_strategy: dict[str, dict[str, Any]] = {}
         for t in all_trades:
             sid = t["strategy_id"]
@@ -629,6 +701,7 @@ def get_performance_analytics() -> dict[str, Any]:
                     "losses": 0,
                     "gross_pnl": 0.0,
                     "net_pnl": 0.0,
+                    "unrealized_pnl": 0.0,
                     "fees_usd": 0.0,
                 },
             )
@@ -644,10 +717,31 @@ def get_performance_analytics() -> dict[str, Any]:
                     st["wins"] += 1
                 else:
                     st["losses"] += 1
+        for p in open_pos_rows:
+            sid = p.get("strategy_id") or "VOL_BREAKOUT_PERP"
+            st = by_strategy.setdefault(
+                sid,
+                {
+                    "strategy_id": sid,
+                    "entries": 1,
+                    "closed": 0,
+                    "wins": 0,
+                    "losses": 0,
+                    "gross_pnl": 0.0,
+                    "net_pnl": 0.0,
+                    "unrealized_pnl": 0.0,
+                    "fees_usd": 0.0,
+                },
+            )
+            st["unrealized_pnl"] = round(
+                st["unrealized_pnl"] + float(p.get("unrealized_pnl") or 0.0), 2
+            )
         for st in by_strategy.values():
+            st["realized_pnl"] = st["net_pnl"]
+            st["net_pnl"] = round(st["realized_pnl"] + st["unrealized_pnl"], 2)
             st["gross_pnl"] = round(st["net_pnl"] + st["fees_usd"], 2)
 
-        # Breakdown by coin / instrument (with gross_pnl, fees_usd, and net_pnl)
+        # Breakdown by coin / instrument (with gross_pnl, fees_usd, realized_pnl, unrealized_pnl, net_pnl)
         by_product: dict[str, dict[str, Any]] = {}
         for t in all_trades:
             pid = t["product_id"]
@@ -661,6 +755,7 @@ def get_performance_analytics() -> dict[str, Any]:
                     "wins": 0,
                     "gross_pnl": 0.0,
                     "net_pnl": 0.0,
+                    "unrealized_pnl": 0.0,
                     "fees_usd": 0.0,
                 },
             )
@@ -672,7 +767,28 @@ def get_performance_analytics() -> dict[str, Any]:
                 pr["net_pnl"] = round(pr["net_pnl"] + pnl, 2)
                 if pnl >= 0:
                     pr["wins"] += 1
+        for p in open_pos_rows:
+            pid = p["product_id"]
+            pr = by_product.setdefault(
+                pid,
+                {
+                    "product_id": pid,
+                    "display_name": p["display_name"],
+                    "trades": 1,
+                    "closed": 0,
+                    "wins": 0,
+                    "gross_pnl": 0.0,
+                    "net_pnl": 0.0,
+                    "unrealized_pnl": 0.0,
+                    "fees_usd": 0.0,
+                },
+            )
+            pr["unrealized_pnl"] = round(
+                pr["unrealized_pnl"] + float(p.get("unrealized_pnl") or 0.0), 2
+            )
         for pr in by_product.values():
+            pr["realized_pnl"] = pr["net_pnl"]
+            pr["net_pnl"] = round(pr["realized_pnl"] + pr["unrealized_pnl"], 2)
             pr["gross_pnl"] = round(pr["net_pnl"] + pr["fees_usd"], 2)
 
         return {

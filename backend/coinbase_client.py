@@ -277,6 +277,12 @@ class CoinbaseMarketHub:
         self.candles_1m: dict[str, deque[dict[str, float]]] = {
             pid: deque(maxlen=120) for pid in ALL_PRODUCT_IDS
         }
+        self.candles_15m: dict[str, deque[dict[str, float]]] = {
+            pid: deque(maxlen=120) for pid in ALL_PRODUCT_IDS
+        }
+        self.candles_1h: dict[str, deque[dict[str, float]]] = {
+            pid: deque(maxlen=120) for pid in ALL_PRODUCT_IDS
+        }
         self.l2_books: dict[str, dict[str, Any]] = {}
         self.recent_trades: deque[dict[str, Any]] = deque(maxlen=120)
         self.product_trades: dict[str, deque[dict[str, Any]]] = {
@@ -285,6 +291,8 @@ class CoinbaseMarketHub:
         self.perp_details: dict[str, dict[str, Any]] = {}
         self._tf_cache: dict[tuple[str, str], tuple[float, list[dict[str, float]]]] = {}
         self._real_1m_loaded: set[str] = set()
+        self._real_15m_loaded: set[str] = set()
+        self._real_1h_loaded: set[str] = set()
 
         # Telemetry for backend process dashboard
         self.ws_connected: bool = False
@@ -423,6 +431,10 @@ class CoinbaseMarketHub:
 
         if pid not in self.candles_1m:
             self.candles_1m[pid] = deque(maxlen=120)
+        if pid not in self.candles_15m:
+            self.candles_15m[pid] = deque(maxlen=120)
+        if pid not in self.candles_1h:
+            self.candles_1h[pid] = deque(maxlen=120)
         if pid not in self.product_trades:
             self.product_trades[pid] = deque(maxlen=150)
         if pid not in self.tickers:
@@ -592,23 +604,32 @@ class CoinbaseMarketHub:
         asyncio.create_task(self._background_warm_candles())
 
     async def _background_warm_candles(self) -> None:
-        """Gently warm real 1m Coinbase candles for all Perpetuals + top 30 liquid markets."""
-        try:
-            perp_pids = [
-                pid
-                for pid in ALL_PRODUCT_IDS
-                if INSTRUMENT_MAP.get(pid, {}).get("category") in ("Crypto Perp", "Macro / Index Perp")
-            ]
-            top_vol_pids = sorted(
-                [pid for pid in ALL_PRODUCT_IDS if pid not in perp_pids],
-                key=lambda pid: float(self.tickers.get(pid, {}).get("quote_volume_24h") or 0.0),
-                reverse=True,
-            )[:30]
-            for pid in perp_pids + top_vol_pids:
-                await self.fetch_timeframe_candles(pid, "1m")
-                await asyncio.sleep(0.10)
-        except Exception as exc:
-            logger.debug("Background candle warm error: %s", exc)
+        """Warm and periodically refresh real 1h + 15m Coinbase candles for all Perpetuals + top 30 liquid markets."""
+        while True:
+            try:
+                perp_pids = [
+                    pid
+                    for pid in ALL_PRODUCT_IDS
+                    if INSTRUMENT_MAP.get(pid, {}).get("category") in ("Crypto Perp", "Macro / Index Perp")
+                ]
+                top_vol_pids = sorted(
+                    [pid for pid in ALL_PRODUCT_IDS if pid not in perp_pids],
+                    key=lambda pid: float(self.tickers.get(pid, {}).get("quote_volume_24h") or 0.0),
+                    reverse=True,
+                )[:30]
+                for pid in perp_pids + top_vol_pids:
+                    await self.fetch_timeframe_candles(pid, "1h")
+                    await self.fetch_timeframe_candles(pid, "15m")
+                    await asyncio.sleep(0.08)
+                logger.info(
+                    "Warmed 1h + 15m structural candles for %d markets (%d 1h, %d 15m)",
+                    len(perp_pids) + len(top_vol_pids),
+                    len(self._real_1h_loaded),
+                    len(self._real_15m_loaded),
+                )
+            except Exception as exc:
+                logger.debug("Background candle warm error: %s", exc)
+            await asyncio.sleep(600.0)
 
     @staticmethod
     def _aggregate_candles(
@@ -793,6 +814,20 @@ class CoinbaseMarketHub:
                 for c in result[-120:]:
                     dq.append(dict(c))
                 self._real_1m_loaded.add(pid)
+            elif timeframe == "15m":
+                dq = self.candles_15m[pid]
+                dq.clear()
+                for c in result[-120:]:
+                    dq.append(dict(c))
+                self._real_15m_loaded.add(pid)
+                self._real_1m_loaded.add(pid)
+            elif timeframe == "1h":
+                dq = self.candles_1h[pid]
+                dq.clear()
+                for c in result[-120:]:
+                    dq.append(dict(c))
+                self._real_1h_loaded.add(pid)
+                self._real_1m_loaded.add(pid)
             return result
 
         return list(self.candles_1m.get(pid, []))
@@ -857,27 +892,33 @@ class CoinbaseMarketHub:
     def _update_candle_from_tick(self, pid: str, price: float, vol_delta: float = 0.0) -> None:
         if price <= 0:
             return
-        bucket = (int(time.time()) // 60) * 60
-        dq = self.candles_1m[pid]
-        if not dq:
-            self._seed_candles_if_empty(pid)
-        if not dq or dq[-1]["time"] < bucket:
-            dq.append(
-                {
-                    "time": bucket,
-                    "open": price,
-                    "high": price,
-                    "low": price,
-                    "close": price,
-                    "volume": max(0.0, vol_delta),
-                }
-            )
-        else:
-            cur = dq[-1]
-            cur["high"] = max(cur["high"], price)
-            cur["low"] = min(cur["low"], price)
-            cur["close"] = price
-            cur["volume"] += max(0.0, vol_delta)
+        now_i = int(time.time())
+        for step_s, store in (
+            (60, self.candles_1m),
+            (900, self.candles_15m),
+            (3600, self.candles_1h),
+        ):
+            bucket = (now_i // step_s) * step_s
+            dq = store[pid]
+            if not dq and step_s == 60:
+                self._seed_candles_if_empty(pid)
+            if not dq or dq[-1]["time"] < bucket:
+                dq.append(
+                    {
+                        "time": bucket,
+                        "open": price,
+                        "high": price,
+                        "low": price,
+                        "close": price,
+                        "volume": max(0.0, vol_delta),
+                    }
+                )
+            else:
+                cur = dq[-1]
+                cur["high"] = max(cur["high"], price)
+                cur["low"] = min(cur["low"], price)
+                cur["close"] = price
+                cur["volume"] += max(0.0, vol_delta)
 
     async def run_ws_loop(self) -> None:
         """Continuous WebSocket ingestion from wss://advanced-trade-ws.coinbase.com."""

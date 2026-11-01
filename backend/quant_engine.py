@@ -154,17 +154,17 @@ class QuantEngine:
             if r.get("category") == "Crypto Perp" and r["price"] > 0
         ] or perps or results
 
-        # Macro HMM observation vector anchored to BTC/ETH intraday trend + Crypto Perp HMM breadth
+        # Macro HMM observation vector anchored to BTC/ETH 1h+15m structural trend + Crypto Perp HMM breadth
         btc_snap = self.snapshots.get("BIP-20DEC30-CDE") or self.snapshots.get("BTC-USD")
         eth_snap = self.snapshots.get("ETP-20DEC30-CDE") or self.snapshots.get("ETH-USD")
         anchor_snaps = [s for s in (btc_snap, eth_snap) if s] or liquid_perps[:4]
         anchor_drift = (
             sum(
                 _clamp(
-                    (s["ema_trend_bps"] / 8.0)
-                    + (s["velocity_15m_pct"] * 1.6)
-                    + (s["velocity_5m_pct"] * 1.8)
-                    + (s["vwap_dev_pct"] * 1.1),
+                    (s["ema_trend_bps"] / 22.0)
+                    + (s["velocity_15m_pct"] * 0.65)
+                    + (s["velocity_5m_pct"] * 0.85)
+                    + (s["vwap_dev_pct"] * 0.55),
                     -3.0,
                     3.0,
                 )
@@ -282,7 +282,9 @@ class QuantEngine:
         tk = market_hub.tickers[pid]
         meta = INSTRUMENT_MAP[pid]
         spot_pair = meta["spot_pair"]
-        candles = list(market_hub.candles_1m.get(pid, []))
+        candles_1m = list(market_hub.candles_1m.get(pid, []))
+        candles_15m = list(market_hub.candles_15m.get(pid, []))
+        candles_1h = list(market_hub.candles_1h.get(pid, []))
         book = market_hub.l2_books.get(pid, {})
         trades = list(market_hub.product_trades.get(pid, []))
 
@@ -295,28 +297,36 @@ class QuantEngine:
             price = round((best_bid + best_ask) / 2.0, 6)
         else:
             price = raw_px
-        if price <= 0 and candles:
-            price = candles[-1]["close"]
+        if price <= 0 and candles_1m:
+            price = candles_1m[-1]["close"]
 
-        # For CDE Perpetual Futures backed by a high-frequency Spot pair, anchor the 1m candle history
-        # to the Spot candle series scaled to the Perp's live mid-price so indicators (Vel5m, Z, RSI, MACD)
-        # never flatline between sparse CDE trade prints.
-        if meta["contract_type"] == "PERP_FUTURE" and spot_pair != pid:
-            spot_candles = list(market_hub.candles_1m.get(spot_pair, []))
-            if len(spot_candles) >= 15 and spot_candles[-1]["close"] > 0 and price > 0:
-                scale = price / spot_candles[-1]["close"]
-                candles = [
-                    {
-                        "time": c["time"],
-                        "open": round(c["open"] * scale, 6),
-                        "high": round(c["high"] * scale, 6),
-                        "low": round(c["low"] * scale, 6),
-                        "close": round(c["close"] * scale, 6),
-                        "volume": c["volume"],
-                    }
-                    for c in spot_candles
-                ]
+        def _scale_spot_series(
+            own_series: list[dict[str, float]],
+            spot_store: dict[str, Any],
+        ) -> list[dict[str, float]]:
+            if meta["contract_type"] == "PERP_FUTURE" and spot_pair != pid:
+                sp_c = list(spot_store.get(spot_pair, []))
+                if len(sp_c) >= 12 and sp_c[-1]["close"] > 0 and price > 0:
+                    sc = price / sp_c[-1]["close"]
+                    return [
+                        {
+                            "time": c["time"],
+                            "open": round(c["open"] * sc, 6),
+                            "high": round(c["high"] * sc, 6),
+                            "low": round(c["low"] * sc, 6),
+                            "close": round(c["close"] * sc, 6),
+                            "volume": c["volume"],
+                        }
+                        for c in sp_c
+                    ]
+            return own_series
 
+        candles_15m = _scale_spot_series(candles_15m, market_hub.candles_15m)
+        candles_1h = _scale_spot_series(candles_1h, market_hub.candles_1h)
+        candles_1m = _scale_spot_series(candles_1m, market_hub.candles_1m)
+
+        # Primary execution timeframe is 15m (falls back to 1m only while 15m is warming)
+        candles = candles_15m if len(candles_15m) >= 12 else candles_1m
         closes = [c["close"] for c in candles if c["close"] > 0]
         if price > 0:
             if not closes:
@@ -324,22 +334,39 @@ class QuantEngine:
             else:
                 closes[-1] = price
 
+        # Structural regime timeframe is 1h (24h–48h lookback)
+        struct_candles = candles_1h if len(candles_1h) >= 12 else candles
+        closes_1h = [c["close"] for c in struct_candles if c["close"] > 0]
+        if price > 0:
+            if not closes_1h:
+                closes_1h.append(price)
+            else:
+                closes_1h[-1] = price
+
         highs = [c["high"] for c in candles if c["high"] > 0]
         lows = [c["low"] for c in candles if c["low"] > 0]
         vols = [c["volume"] for c in candles]
 
-        # 1. Velocity 5m / 15m
+        # 1. Swing Velocities: vel_5m = 15m bar impulse (%), vel_15m = 1h (4x15m) impulse (%)
         vel_5m = 0.0
         vel_15m = 0.0
-        if len(closes) >= 6 and closes[-6] > 0:
-            vel_5m = ((price - closes[-6]) / closes[-6]) * 100.0
-        elif len(closes) >= 2 and closes[0] > 0:
-            vel_5m = ((price - closes[0]) / closes[0]) * 100.0
-
-        if len(closes) >= 16 and closes[-16] > 0:
-            vel_15m = ((price - closes[-16]) / closes[-16]) * 100.0
+        if len(closes) >= 2 and closes[-2] > 0:
+            vel_5m = ((price - closes[-2]) / closes[-2]) * 100.0
+        if len(closes) >= 5 and closes[-5] > 0:
+            vel_15m = ((price - closes[-5]) / closes[-5]) * 100.0
         else:
-            vel_15m = vel_5m * 1.35
+            vel_15m = vel_5m * 1.5
+
+        vel_4h = (
+            ((price - closes_1h[-5]) / closes_1h[-5]) * 100.0
+            if len(closes_1h) >= 5 and closes_1h[-5] > 0
+            else vel_15m * 1.6
+        )
+        vel_12h = (
+            ((price - closes_1h[-13]) / closes_1h[-13]) * 100.0
+            if len(closes_1h) >= 13 and closes_1h[-13] > 0
+            else vel_4h * 1.4
+        )
 
         # 2. Bollinger Bands (20, 2.0) & Z-Score
         bb_window = closes[-20:] if len(closes) >= 20 else closes
@@ -370,6 +397,7 @@ class QuantEngine:
         vwap_dev_pct = ((price - vwap) / vwap) * 100.0 if vwap > 0 else 0.0
 
         # 4. Realized Volatility (Annualized %) & ATR %
+        bars_per_year = 35040.0 if len(candles_15m) >= 12 else 525600.0
         log_rets = []
         for i in range(1, len(closes)):
             if closes[i - 1] > 0 and closes[i] > 0:
@@ -377,8 +405,8 @@ class QuantEngine:
         if len(log_rets) >= 4:
             mean_r = sum(log_rets) / len(log_rets)
             var_r = sum((r - mean_r) ** 2 for r in log_rets) / len(log_rets)
-            std_1m = math.sqrt(var_r)
-            realized_vol_ann = std_1m * math.sqrt(525600.0) * 100.0
+            std_bar = math.sqrt(var_r)
+            realized_vol_ann = std_bar * math.sqrt(bars_per_year) * 100.0
         else:
             # Estimate from 24h high-low Parkinson estimator
             h24 = float(tk.get("high_24h") or price)
@@ -471,13 +499,23 @@ class QuantEngine:
         funding_bps_hr = funding_rate * 10000.0
         funding_apr_pct = funding_rate * 24.0 * 365.0 * 100.0
 
-        # 8. 3-State Gaussian HMM Regime Filter (BULL / CHOP / BEAR) + Efficiency Ratio
-        er_20 = _compute_efficiency_ratio(closes, 20)
+        # 8. 3-State Gaussian HMM Regime Filter on 1h Structural Candles (24h window) + 15m Confirmation
+        er_1h = _compute_efficiency_ratio(closes_1h, 24)
+        er_15m = _compute_efficiency_ratio(closes, 20)
+        er_20 = er_1h * 0.70 + er_15m * 0.30 if len(candles_1h) >= 12 else er_15m
+
+        ema9_1h_list = _ema_series(closes_1h, 9)
+        ema21_1h_list = _ema_series(closes_1h, 21)
+        ema9_1h = ema9_1h_list[-1] if ema9_1h_list else price
+        ema21_1h = ema21_1h_list[-1] if ema21_1h_list else price
+        ema_trend_1h_bps = ((ema9_1h - ema21_1h) / ema21_1h) * 10000.0 if ema21_1h > 0 else 0.0
+
         drift_norm = _clamp(
-            (ema_trend_bps / 12.0)
-            + (vel_15m * 1.25)
-            + (vel_5m * 1.45)
-            + (vwap_dev_pct * 0.85),
+            (ema_trend_1h_bps / 26.0)
+            + (vel_4h * 0.55)
+            + (vel_12h * 0.25)
+            + (ema_trend_bps / 24.0)
+            + (vel_15m * 0.45),
             -3.0,
             3.0,
         )
@@ -486,10 +524,10 @@ class QuantEngine:
         p_bull, p_chop, p_bear = _hmm_forward_step(prior_hmm, drift_norm, er_20, flow_norm)
         self._hmm_posteriors[pid] = (p_bull, p_chop, p_bear)
 
-        if p_bull >= 0.50 and p_bull > p_bear and er_20 >= 0.25 and drift_norm > 0.12:
+        if p_bull >= 0.50 and p_bull > p_bear and er_20 >= 0.25 and drift_norm > 0.15:
             hmm_state = "BULL"
             hmm_confidence = round(p_bull * 100.0, 1)
-        elif p_bear >= 0.50 and p_bear > p_bull and er_20 >= 0.25 and drift_norm < -0.12:
+        elif p_bear >= 0.50 and p_bear > p_bull and er_20 >= 0.25 and drift_norm < -0.15:
             hmm_state = "BEAR"
             hmm_confidence = round(p_bear * 100.0, 1)
         else:
@@ -498,9 +536,14 @@ class QuantEngine:
                 max(p_chop, 0.52 + max(0.0, 0.25 - er_20) * 1.6) * 100.0, 1
             )
 
-        # 9. Multi-Factor Directional Alpha Scoring (-100 to +100)
+        # 9. Multi-Factor Swing Alpha Scoring (-100 to +100) on 15m + 1h structure
         f_momentum = _clamp(
-            vel_5m * 38.0 + vel_15m * 16.0 + ema_trend_bps * 1.4 + macd_hist_bps * 3.5
+            vel_5m * 16.0
+            + vel_15m * 12.0
+            + vel_4h * 7.5
+            + ema_trend_bps * 0.65
+            + ema_trend_1h_bps * 0.45
+            + macd_hist_bps * 1.8
         )
         f_obi = _clamp(obi_pct * 1.25)
         f_tape = _clamp(tape_delta_pct * 1.15)
@@ -566,10 +609,16 @@ class QuantEngine:
             else:
                 regime = "BALANCED_RANGE"
 
-        # Dampen raw alpha when HMM detects sideways CHOP so noise doesn't masquerade as high conviction
-        chop_dampener = 0.68 if hmm_state == "CHOP" else (1.0 + min(0.18, (er_20 - 0.25) * 0.35))
-        vol_mult = 1.0 + min(0.22, (realized_vol_ann / 200.0))
-        alpha_score = round(_clamp(alpha_raw * vol_mult * chop_dampener), 1)
+        # Dampen raw alpha when HMM detects sideways CHOP or when 15m RSI/Z-score is already exhausted
+        # (prevents shorting oversold bottoms like RSI < 28 or buying overbought tops like RSI > 72)
+        exhaustion_mult = 1.0
+        if alpha_raw < 0 and (rsi_14 < 28.0 or z_score < -1.85):
+            exhaustion_mult = 0.48
+        elif alpha_raw > 0 and (rsi_14 > 72.0 or z_score > 1.85):
+            exhaustion_mult = 0.48
+        chop_dampener = 0.65 if hmm_state == "CHOP" else (1.0 + min(0.18, (er_20 - 0.25) * 0.35))
+        vol_mult = 1.0 + min(0.20, (realized_vol_ann / 220.0))
+        alpha_score = round(_clamp(alpha_raw * vol_mult * chop_dampener * exhaustion_mult), 1)
         conviction_abs = round(abs(alpha_score), 1)
 
         if alpha_score >= 58.0:

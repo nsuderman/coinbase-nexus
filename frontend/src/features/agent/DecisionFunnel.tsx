@@ -65,7 +65,7 @@ export const DecisionFunnel: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
           <div className="rounded-md border border-line bg-bg/60 p-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-2xs">
               <div className="flex items-center gap-1.5">
-                <span className="font-medium text-fg-2">3-State HMM Regime:</span>
+                <span className="font-medium text-fg-2">1h HMM Regime (15m Entry):</span>
                 <Badge tone={hmmState === 'BULL' ? 'up' : hmmState === 'BEAR' ? 'down' : 'warn'}>
                   {hmmState === 'BULL'
                     ? 'BULL · Longs only'

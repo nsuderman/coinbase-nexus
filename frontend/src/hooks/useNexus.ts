@@ -84,7 +84,7 @@ export function useNexus(enabled: boolean) {
   const [toasts, setToasts] = useState<Toast[]>([]);
 
   const [selectedProduct, setSelectedProduct] = useState('BIP-20DEC30-CDE');
-  const [timeframe, setTimeframeState] = useState<Timeframe>('5m');
+  const [timeframe, setTimeframeState] = useState<Timeframe>('15m');
 
   // ------------------------------------------------------------------- refs
   const wsRef = useRef<WebSocket | null>(null);

@@ -207,6 +207,8 @@ class DGXSparkService:
             )
             and not (s.get("recommended_side") == "LONG" and (s.get("hmm_state") != "BULL" or macro_hmm == "BEAR"))
             and not (s.get("recommended_side") == "SHORT" and (s.get("hmm_state") != "BEAR" or macro_hmm == "BULL"))
+            and not (s.get("recommended_side") == "LONG" and (float(s.get("rsi_14") or 50.0) > 70.0 or float(s.get("z_score") or 0.0) > 1.80))
+            and not (s.get("recommended_side") == "SHORT" and (float(s.get("rsi_14") or 50.0) < 30.0 or float(s.get("z_score") or 0.0) < -1.80))
             and (
                 (
                     s.get("contract_type") in ("PERP_FUTURE", "DATED_FUTURE")
@@ -301,9 +303,9 @@ class DGXSparkService:
             "Futures (CDE contracts that can go LONG or SHORT with leverage) and Spot pairs.\n"
             "Prefer Perpetual Futures (product_id ending in -CDE) when recommending SHORT or leveraged LONG trades, "
             "as they have lower round-trip taker fees (8 bps vs 12 bps on Spot) and 0 on-chain gas fees.\n"
-            "HMM REGIME DIRECTIONAL RULE: Never trade sideways chop. ONLY recommend LONG if the instrument's HMM=BULL "
-            "(and Global 3-State HMM is not BEAR), and ONLY recommend SHORT if the instrument's HMM=BEAR (and Global 3-State HMM is not BULL). "
-            "If all candidates are in HMM=CHOP or Efficiency Ratio (ER) < 0.25, output action: HOLD.\n"
+            "HMM REGIME DIRECTIONAL RULE (1h Structural HMM + 15m Swing Entry): Never trade sideways chop. ONLY recommend LONG if the instrument's HMM=BULL "
+            "(and Global 3-State HMM is not BEAR) with 15m RSI <= 70, and ONLY recommend SHORT if the instrument's HMM=BEAR (and Global 3-State HMM is not BULL) "
+            "with 15m RSI >= 30 (never short oversold bottoms or buy overbought tops). If all candidates are in HMM=CHOP or ER < 0.28, output action: HOLD.\n"
             "FEE HURDLE RULE: Only recommend LONG or SHORT if expected target move (take_profit_pct) is at least "
             "5x the instrument's RT_Fee+Spread_Hurdle; otherwise output HOLD.\n"
             "Respond ONLY with a single valid JSON object (no markdown fences) matching this exact schema:\n"
@@ -312,9 +314,9 @@ class DGXSparkService:
             '  "product_id": "Exact product_id from the list (e.g. BIP-20DEC30-CDE, ETP-20DEC30-CDE, SLP-20DEC30-CDE)",\n'
             '  "action": "LONG" | "SHORT" | "HOLD" | "CLOSE",\n'
             '  "conviction": 0 to 100,\n'
-            '  "recommended_leverage": 1.0 to 8.0,\n'
-            '  "stop_loss_pct": 0.8 to 2.5,\n'
-            '  "take_profit_pct": 1.6 to 5.5,\n'
+            '  "recommended_leverage": 1.0 to 6.0,\n'
+            '  "stop_loss_pct": 1.8 to 2.8,\n'
+            '  "take_profit_pct": 3.8 to 6.5,\n'
             '  "thesis": "2 concise quantitative sentences citing exact Alpha, Z-score, OBI, Tape Delta, Volatility, and RT Fee+Spread Hurdle",\n'
             '  "risk_notes": "1 concise sentence on invalidation level, fee drag, or funding risk"\n'
             "}"

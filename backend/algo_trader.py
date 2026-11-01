@@ -252,13 +252,13 @@ class AlgoTraderEngine:
             pos["high_watermark_price"] = hwm
             pos["updated_at"] = time.time()
 
-            # Trailing stop ratchet once position is +1.8% in price favor
-            trail_pct = float(self.config.get("trailing_stop_pct") or 0.90) / 100.0
-            if side == "LONG" and price >= entry * 1.012:
+            # Trailing stop ratchet once position is +2.0% in price favor
+            trail_pct = float(self.config.get("trailing_stop_pct") or 1.45) / 100.0
+            if side == "LONG" and price >= entry * 1.020:
                 candidate_sl = round(hwm * (1.0 - trail_pct), 6)
                 if candidate_sl > pos["stop_loss"]:
                     pos["stop_loss"] = candidate_sl
-            elif side == "SHORT" and price <= entry * 0.988:
+            elif side == "SHORT" and price <= entry * 0.980:
                 candidate_sl = round(hwm * (1.0 + trail_pct), 6)
                 if candidate_sl < pos["stop_loss"]:
                     pos["stop_loss"] = candidate_sl
@@ -395,8 +395,8 @@ class AlgoTraderEngine:
                 )
                 venue = "COINBASE_LIVE"
 
-            sl_pct = float(stop_loss_pct or self.config.get("stop_loss_pct") or 1.35) / 100.0
-            tp_pct = float(take_profit_pct or self.config.get("take_profit_pct") or 2.85) / 100.0
+            sl_pct = float(stop_loss_pct or self.config.get("stop_loss_pct") or 2.20) / 100.0
+            tp_pct = float(take_profit_pct or self.config.get("take_profit_pct") or 5.00) / 100.0
 
             if side == "LONG":
                 sl_price = round(price * (1.0 - sl_pct), 6)
@@ -726,8 +726,8 @@ class AlgoTraderEngine:
 
         positions = list_positions()
         now_ts = time.time()
-        min_hold_sec = float(self.config.get("min_hold_sec") or 300.0)
-        cooldown_sec = float(self.config.get("symbol_cooldown_sec") or 180.0)
+        min_hold_sec = float(self.config.get("min_hold_sec") or 1800.0)
+        cooldown_sec = float(self.config.get("symbol_cooldown_sec") or 900.0)
 
         # 1. Check open positions for quantitative signal reversal, HMM regime flip, or sideways zombie chop
         #    Require minimum hold duration (default 5m) and strong opposing conviction
@@ -775,7 +775,7 @@ class AlgoTraderEngine:
                         reason=f"HMM Regime Flip to BULL ({pos_hmm_conf:.0f}% conf, ER={pos_er:.2f} after {int(hold_age_s)}s)",
                     )
                     report["exits"] += 1
-                elif hold_age_s >= 1500.0 and pos_hmm == "CHOP" and pos_er < 0.22 and upnl_pct < 0.95:
+                elif hold_age_s >= 3600.0 and pos_hmm == "CHOP" and pos_er < 0.22 and upnl_pct < 0.95:
                     await self.close_position(
                         pos["id"],
                         reason=f"HMM Sideways Chop Time-Stop (CHOP {pos_hmm_conf:.0f}%, ER={pos_er:.2f} after {int(hold_age_s // 60)}m)",
@@ -833,6 +833,12 @@ class AlgoTraderEngine:
             cand_hmm = cand.get("hmm_state", "CHOP")
             cand_hmm_conf = float(cand.get("hmm_confidence") or 50.0)
             cand_er = float(cand.get("efficiency_ratio") or 0.20)
+            cand_rsi = float(cand.get("rsi_14") or 50.0)
+            cand_z = float(cand.get("z_score") or 0.0)
+            exhausted = (
+                (side == "LONG" and (cand_rsi > 70.0 or cand_z > 1.80))
+                or (side == "SHORT" and (cand_rsi < 30.0 or cand_z < -1.80))
+            )
             in_chop = (
                 cand_hmm == "CHOP"
                 or cand_er < 0.28
@@ -842,6 +848,7 @@ class AlgoTraderEngine:
             regime_mismatch = (
                 (side == "LONG" and (cand_hmm != "BULL" or macro_hmm == "BEAR"))
                 or (side == "SHORT" and (cand_hmm != "BEAR" or macro_hmm == "BULL"))
+                or exhausted
             )
             if cand["price"] <= 0:
                 status = "NO_PRICE"
@@ -967,6 +974,11 @@ class AlgoTraderEngine:
                 cur_hmm = snap_cur.get("hmm_state", "CHOP")
                 cur_er = float(snap_cur.get("efficiency_ratio") or 0.20)
                 cur_hmm_conf = float(snap_cur.get("hmm_confidence") or 50.0)
+                cur_rsi = float(snap_cur.get("rsi_14") or 50.0)
+                spark_exhausted = (
+                    (act == "LONG" and (cur_rsi > 70.0 or cur_z > 1.80))
+                    or (act == "SHORT" and (cur_rsi < 30.0 or cur_z < -1.80))
+                )
                 spark_in_chop = (
                     cur_hmm == "CHOP"
                     or cur_er < 0.28
@@ -976,6 +988,7 @@ class AlgoTraderEngine:
                 spark_regime_mismatch = (
                     (act == "LONG" and (cur_hmm != "BULL" or macro_hmm == "BEAR"))
                     or (act == "SHORT" and (cur_hmm != "BEAR" or macro_hmm == "BULL"))
+                    or spark_exhausted
                 )
                 alpha_conflict = (
                     (act == "LONG" and cur_alpha <= -35.0 and cur_z > -2.2)
@@ -1002,8 +1015,8 @@ class AlgoTraderEngine:
                             product_id=pid,
                             side=act,
                             leverage=float(last_dec.get("recommended_leverage") or 4.0),
-                            stop_loss_pct=float(last_dec.get("stop_loss_pct") or 1.35),
-                            take_profit_pct=float(last_dec.get("take_profit_pct") or 2.85),
+                            stop_loss_pct=max(1.80, float(last_dec.get("stop_loss_pct") or 2.20)),
+                            take_profit_pct=max(3.80, float(last_dec.get("take_profit_pct") or 5.00)),
                             strategy_id="SPARK_NEURAL_ALPHA",
                             rationale=f"[DGX Spark {conv:.0f}%] {last_dec['thesis']}",
                             spark_conviction=conv,

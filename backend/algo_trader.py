@@ -933,11 +933,13 @@ class AlgoTraderEngine:
             pos["notional_usd"] = round(price * new_qty, 2)
             pos["unrealized_pnl"] = round(gross_upnl - total_entry_fee, 2)
             pos["unrealized_pnl_pct"] = round((pos["unrealized_pnl"] / new_margin) * 100.0, 2)
-            # Move combined Stop-Loss into locked profit above/below blended entry so scale-ins add zero downside risk
+            # Move combined Stop-Loss into locked profit above/below blended entry while keeping >=0.50% breathing cushion from spot price
             if side == "LONG":
-                pos["stop_loss"] = round(max(float(pos["stop_loss"]), new_entry * (1.0 + sl_lock_pct)), 6)
+                target_sl = min(new_entry * (1.0 + sl_lock_pct), price * 0.9950)
+                pos["stop_loss"] = round(max(float(pos["stop_loss"]), target_sl), 6)
             else:
-                pos["stop_loss"] = round(min(float(pos["stop_loss"]), new_entry * (1.0 - sl_lock_pct)), 6)
+                target_sl = max(new_entry * (1.0 - sl_lock_pct), price * 1.0050)
+                pos["stop_loss"] = round(min(float(pos["stop_loss"]), target_sl), 6)
             pos["updated_at"] = time.time()
             upsert_position(pos)
 
@@ -1174,10 +1176,10 @@ class AlgoTraderEngine:
                         report["exits"] += 1
                         continue
 
-                # B) Tapering 3-Stage Winner Pyramid:
-                #    - Stage 1 (@ +0.55% move): +60% size (and top up legacy <$4k winners to $4,800) + lock SL at +0.15% (Breakeven)
-                #    - Stage 2 (@ +1.15% move above new entry): +45% size + lock SL at +0.48% (Guaranteed Profit)
-                #    - Stage 3 (@ +1.80% move above new entry): +35% size + lock SL at +0.92% (Deep Profit Lock)
+                # B) Tapering 3-Stage Winner Pyramid (with >=0.50% stop breathing cushion):
+                #    - Stage 1 (@ +0.85% move): +60% size (and top up legacy <$4k winners to $4,800) + lock SL at +0.05% (Breakeven)
+                #    - Stage 2 (@ +1.45% move above new entry): +45% size + lock SL at +0.45% (Guaranteed Profit)
+                #    - Stage 3 (@ +2.05% move above new entry): +35% size + lock SL at +0.90% (Deep Profit Lock)
 
                 trend_aligned = (
                     (pos["side"] == "LONG" and pos_hmm != "BEAR" and alpha >= 0.0)
@@ -1188,19 +1190,19 @@ class AlgoTraderEngine:
                     pyr_frac = 0.0
                     pyr_lock = 0.0
                     pyr_min_notional = 0.0
-                    if locked_profit_pct < 0.05 and raw_move_pct >= 0.55:
+                    if locked_profit_pct < 0.01 and raw_move_pct >= 0.85:
                         pyr_stage = 1
                         pyr_frac = 0.60
-                        pyr_lock = 0.0015
+                        pyr_lock = 0.0005
                         pyr_min_notional = 4800.0
-                    elif 0.05 <= locked_profit_pct < 0.40 and raw_move_pct >= 1.15:
+                    elif 0.01 <= locked_profit_pct < 0.40 and raw_move_pct >= 1.45:
                         pyr_stage = 2
                         pyr_frac = 0.45
-                        pyr_lock = 0.0048
-                    elif 0.40 <= locked_profit_pct < 0.85 and raw_move_pct >= 1.80:
+                        pyr_lock = 0.0045
+                    elif 0.40 <= locked_profit_pct < 0.85 and raw_move_pct >= 2.05:
                         pyr_stage = 3
                         pyr_frac = 0.35
-                        pyr_lock = 0.0092
+                        pyr_lock = 0.0090
 
                     if pyr_stage > 0:
                         self._scaled_in_ids.add(pos["id"])

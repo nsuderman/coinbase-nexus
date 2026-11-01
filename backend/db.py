@@ -32,7 +32,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "prefer_derivatives": True,
     "allow_spot": True,
     "max_open_positions": 8,
-    "default_notional_usd": 2500.0,
+    "default_notional_usd": 5500.0,
     "default_leverage": 4.0,
     "max_leverage": 10.0,
     "stop_loss_pct": 2.20,

@@ -401,17 +401,17 @@ class AlgoTraderEngine:
             eff_lev = max(1.0, min(max_lev, req_lev)) if meta["contract_type"] == "PERP_FUTURE" else 1.0
 
             base_notional = float(
-                notional_usd or self.config.get("default_notional_usd") or 2500.0
+                notional_usd or self.config.get("default_notional_usd") or 5500.0
             )
             if notional_usd is None and strategy_id != "MANUAL_EXECUTION":
                 conv_score = max(float(spark_conviction or 0.0), float(snap.get("conviction_abs") or 0.0))
                 hmm_conf_val = float(snap.get("hmm_confidence") or 50.0)
-                if conv_score >= 78.0 and hmm_conf_val >= 80.0:
-                    target_notional = round(base_notional * 1.44, 2)  # $3,600 high-conviction tier
+                if conv_score >= 76.0 and hmm_conf_val >= 80.0:
+                    target_notional = round(base_notional * 1.50, 2)  # ~$8,250 max-conviction tier
                 elif conv_score >= 65.0:
-                    target_notional = round(base_notional * 1.04, 2)  # $2,600 strong tier
+                    target_notional = round(base_notional * 1.09, 2)  # ~$6,000 strong tier
                 else:
-                    target_notional = round(base_notional * 0.72, 2)  # $1,800 standard tier
+                    target_notional = round(base_notional * 0.76, 2)  # ~$4,200 standard tier
             else:
                 target_notional = base_notional
             contract_size = float(tk.get("contract_size") or meta["contract_size"] or 1.0)
@@ -829,8 +829,10 @@ class AlgoTraderEngine:
         pos_id: str,
         fraction: float = 0.5,
         reason: str = "Pyramiding Scale-In Add-On",
+        sl_lock_pct: float = 0.0015,
+        min_target_notional: float = 0.0,
     ) -> dict[str, Any] | None:
-        """Add +50% size to a winning position and ratchet combined Stop-Loss to breakeven."""
+        """Add size to a winning position and ratchet combined Stop-Loss into locked profit."""
         async with self._lock:
             positions = list_positions()
             pos = next((p for p in positions if p["id"] == pos_id), None)
@@ -851,12 +853,18 @@ class AlgoTraderEngine:
             old_margin = float(pos["margin_used_usd"])
             eff_lev = float(pos["leverage"] or 1.0)
             csize = float(pos["contract_size"] or 1.0)
+            cur_notional = old_qty * price
+            desired_add_notional = max(
+                cur_notional * fraction,
+                max(0.0, min_target_notional - cur_notional),
+            )
 
             if pos["contract_type"] == "PERP_FUTURE":
-                add_contracts = max(1.0, float(round(old_contracts * fraction)))
+                unit_notional = price * csize
+                add_contracts = max(1.0, float(round(desired_add_notional / unit_notional)))
                 add_qty = add_contracts * csize
             else:
-                add_qty = round(old_qty * fraction, 6)
+                add_qty = round(desired_add_notional / price, 6)
                 add_contracts = add_qty
 
             add_notional = add_qty * price
@@ -895,11 +903,11 @@ class AlgoTraderEngine:
             pos["notional_usd"] = round(price * new_qty, 2)
             pos["unrealized_pnl"] = round(gross_upnl - total_entry_fee, 2)
             pos["unrealized_pnl_pct"] = round((pos["unrealized_pnl"] / new_margin) * 100.0, 2)
-            # Move combined Stop-Loss to breakeven (+0.15% buffer for fees) so the scale-in adds zero downside risk
+            # Move combined Stop-Loss into locked profit above/below blended entry so scale-ins add zero downside risk
             if side == "LONG":
-                pos["stop_loss"] = round(max(float(pos["stop_loss"]), new_entry * 1.0015), 6)
+                pos["stop_loss"] = round(max(float(pos["stop_loss"]), new_entry * (1.0 + sl_lock_pct)), 6)
             else:
-                pos["stop_loss"] = round(min(float(pos["stop_loss"]), new_entry * 0.9985), 6)
+                pos["stop_loss"] = round(min(float(pos["stop_loss"]), new_entry * (1.0 - sl_lock_pct)), 6)
             pos["updated_at"] = time.time()
             upsert_position(pos)
 
@@ -1120,30 +1128,54 @@ class AlgoTraderEngine:
                         report["exits"] += 1
                         continue
 
-                # B) +50% Pyramiding Scale-In: if position is >= +1.25% in profit with aligned 1h HMM & positive flow
+                # B) Tapering 3-Stage Winner Pyramid:
+                #    - Stage 1 (@ +0.55% move): +60% size (and top up legacy <$4k winners to $4,800) + lock SL at +0.15% (Breakeven)
+                #    - Stage 2 (@ +1.15% move above new entry): +45% size + lock SL at +0.48% (Guaranteed Profit)
+                #    - Stage 3 (@ +1.80% move above new entry): +35% size + lock SL at +0.92% (Deep Profit Lock)
                 sl_px = float(pos.get("stop_loss") or 0.0)
-                already_scaled_in = (
-                    pos["id"] in self._scaled_in_ids
-                    or (pos["side"] == "LONG" and sl_px >= entry_px)
-                    or (pos["side"] == "SHORT" and 0 < sl_px <= entry_px)
+                locked_profit_pct = (
+                    ((sl_px - entry_px) / entry_px) * 100.0
+                    if pos["side"] == "LONG"
+                    else ((entry_px - sl_px) / entry_px) * 100.0
+                ) if (entry_px > 0 and sl_px > 0) else -10.0
+
+                trend_aligned = (
+                    (pos["side"] == "LONG" and pos_hmm == "BULL" and pos_hmm_conf >= 60.0 and alpha >= 18.0)
+                    or (pos["side"] == "SHORT" and pos_hmm == "BEAR" and pos_hmm_conf >= 60.0 and alpha <= -18.0)
                 )
-                if (
-                    not already_scaled_in
-                    and raw_move_pct >= 1.25
-                    and abs(pos_z) <= 2.35
-                    and (
-                        (pos["side"] == "LONG" and pos_hmm == "BULL" and pos_hmm_conf >= 60.0 and alpha >= 20.0)
-                        or (pos["side"] == "SHORT" and pos_hmm == "BEAR" and pos_hmm_conf >= 60.0 and alpha <= -20.0)
-                    )
-                ):
-                    self._scaled_in_ids.add(pos["id"])
-                    scaled = await self.scale_in_position(
-                        pos["id"],
-                        fraction=0.5,
-                        reason=f"Pyramiding Add-On (+{raw_move_pct:.2f}% winner, Alpha {alpha:+.1f}, {pos_hmm} {pos_hmm_conf:.0f}%) — SL locked to breakeven",
-                    )
-                    if scaled:
-                        report["executed"] += 1
+                if trend_aligned and abs(pos_z) <= 2.35:
+                    pyr_stage = 0
+                    pyr_frac = 0.0
+                    pyr_lock = 0.0
+                    pyr_min_notional = 0.0
+                    if locked_profit_pct < 0.05 and raw_move_pct >= 0.55:
+                        pyr_stage = 1
+                        pyr_frac = 0.60
+                        pyr_lock = 0.0015
+                        pyr_min_notional = 4800.0
+                    elif 0.05 <= locked_profit_pct < 0.40 and raw_move_pct >= 1.15:
+                        pyr_stage = 2
+                        pyr_frac = 0.45
+                        pyr_lock = 0.0048
+                    elif 0.40 <= locked_profit_pct < 0.85 and raw_move_pct >= 1.80:
+                        pyr_stage = 3
+                        pyr_frac = 0.35
+                        pyr_lock = 0.0092
+
+                    if pyr_stage > 0:
+                        self._scaled_in_ids.add(pos["id"])
+                        scaled = await self.scale_in_position(
+                            pos["id"],
+                            fraction=pyr_frac,
+                            sl_lock_pct=pyr_lock,
+                            min_target_notional=pyr_min_notional,
+                            reason=(
+                                f"Stage-{pyr_stage} Pyramid Add-On (+{int(pyr_frac * 100)}% on +{raw_move_pct:.2f}% winner, "
+                                f"Alpha {alpha:+.1f}, {pos_hmm} {pos_hmm_conf:.0f}%) — SL locked at +{pyr_lock * 100:.2f}%"
+                            ),
+                        )
+                        if scaled:
+                            report["executed"] += 1
 
                 hold_age_s = now_ts - float(pos.get("opened_at") or 0.0)
                 if hold_age_s < min_hold_sec:

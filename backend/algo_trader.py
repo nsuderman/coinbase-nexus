@@ -1120,15 +1120,20 @@ class AlgoTraderEngine:
                         report["exits"] += 1
                         continue
 
-                # B) +50% Pyramiding Scale-In: if position is >= +1.25% in profit with strong aligned 1h HMM & conviction >= 68
+                # B) +50% Pyramiding Scale-In: if position is >= +1.25% in profit with aligned 1h HMM & positive flow
+                sl_px = float(pos.get("stop_loss") or 0.0)
+                already_scaled_in = (
+                    pos["id"] in self._scaled_in_ids
+                    or (pos["side"] == "LONG" and sl_px >= entry_px)
+                    or (pos["side"] == "SHORT" and 0 < sl_px <= entry_px)
+                )
                 if (
-                    pos["id"] not in self._scaled_in_ids
+                    not already_scaled_in
                     and raw_move_pct >= 1.25
-                    and abs(alpha) >= 68.0
-                    and abs(pos_z) <= 1.25
+                    and abs(pos_z) <= 2.35
                     and (
-                        (pos["side"] == "LONG" and pos_hmm == "BULL" and alpha >= 68.0)
-                        or (pos["side"] == "SHORT" and pos_hmm == "BEAR" and alpha <= -68.0)
+                        (pos["side"] == "LONG" and pos_hmm == "BULL" and pos_hmm_conf >= 60.0 and alpha >= 20.0)
+                        or (pos["side"] == "SHORT" and pos_hmm == "BEAR" and pos_hmm_conf >= 60.0 and alpha <= -20.0)
                     )
                 ):
                     self._scaled_in_ids.add(pos["id"])

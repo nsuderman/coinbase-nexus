@@ -151,19 +151,20 @@ class QuantEngine:
         liquid_perps = [
             r
             for r in perps
-            if r.get("category") in ("Crypto Perp", "Macro / Index Perp") and r["price"] > 0
+            if r.get("category") == "Crypto Perp" and r["price"] > 0
         ] or perps or results
 
-        # Macro HMM observation vector anchored to BTC/ETH + liquid Perp breadth & Efficiency Ratio
+        # Macro HMM observation vector anchored to BTC/ETH intraday trend + Crypto Perp HMM breadth
         btc_snap = self.snapshots.get("BIP-20DEC30-CDE") or self.snapshots.get("BTC-USD")
         eth_snap = self.snapshots.get("ETP-20DEC30-CDE") or self.snapshots.get("ETH-USD")
         anchor_snaps = [s for s in (btc_snap, eth_snap) if s] or liquid_perps[:4]
         anchor_drift = (
             sum(
                 _clamp(
-                    (s["ema_trend_bps"] / 14.0)
-                    + (s["velocity_15m_pct"] * 1.1)
-                    + (s["change_24h_pct"] / 3.5),
+                    (s["ema_trend_bps"] / 8.0)
+                    + (s["velocity_15m_pct"] * 1.6)
+                    + (s["velocity_5m_pct"] * 1.8)
+                    + (s["vwap_dev_pct"] * 1.1),
                     -3.0,
                     3.0,
                 )
@@ -175,12 +176,21 @@ class QuantEngine:
         )
         p_bull_cnt = sum(1 for r in liquid_perps if r["hmm_state"] == "BULL")
         p_bear_cnt = sum(1 for r in liquid_perps if r["hmm_state"] == "BEAR")
-        breadth_skew = (p_bull_cnt - p_bear_cnt) / max(1, len(liquid_perps))
-        macro_drift = _clamp(anchor_drift * 0.55 + breadth_skew * 2.4 * 0.45, -3.0, 3.0)
+        directional_cnt = max(1, p_bull_cnt + p_bear_cnt)
+        breadth_skew = (p_bull_cnt - p_bear_cnt) / max(6, directional_cnt)
+        macro_drift = _clamp(anchor_drift * 0.40 + breadth_skew * 2.2 * 0.60, -3.0, 3.0)
+        trending_perps = [r for r in liquid_perps if r["hmm_state"] in ("BULL", "BEAR")]
         macro_er = (
-            sum(r["efficiency_ratio"] for r in liquid_perps) / len(liquid_perps)
-            if liquid_perps
-            else 0.22
+            (
+                sum(r["efficiency_ratio"] for r in trending_perps) / len(trending_perps) * 0.65
+                + sum(r["efficiency_ratio"] for r in liquid_perps) / len(liquid_perps) * 0.35
+            )
+            if trending_perps
+            else (
+                sum(r["efficiency_ratio"] for r in liquid_perps) / len(liquid_perps)
+                if liquid_perps
+                else 0.22
+            )
         )
         macro_flow = _clamp(
             sum((r["obi_pct"] * 0.55 + r["tape_delta_pct"] * 0.45) / 55.0 for r in liquid_perps)

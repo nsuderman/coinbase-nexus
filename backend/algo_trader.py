@@ -834,14 +834,14 @@ class AlgoTraderEngine:
             cand_hmm_conf = float(cand.get("hmm_confidence") or 50.0)
             cand_er = float(cand.get("efficiency_ratio") or 0.20)
             in_chop = (
-                macro_hmm == "CHOP"
-                or cand_hmm == "CHOP"
+                cand_hmm == "CHOP"
                 or cand_er < 0.28
-                or cand_hmm_conf < 55.0
+                or cand_hmm_conf < 60.0
+                or (macro_hmm == "CHOP" and (cand_hmm_conf < 80.0 or cand_er < 0.35))
             )
             regime_mismatch = (
-                (side == "LONG" and (macro_hmm != "BULL" or cand_hmm != "BULL"))
-                or (side == "SHORT" and (macro_hmm != "BEAR" or cand_hmm != "BEAR"))
+                (side == "LONG" and (cand_hmm != "BULL" or macro_hmm == "BEAR"))
+                or (side == "SHORT" and (cand_hmm != "BEAR" or macro_hmm == "BULL"))
             )
             if cand["price"] <= 0:
                 status = "NO_PRICE"
@@ -968,14 +968,14 @@ class AlgoTraderEngine:
                 cur_er = float(snap_cur.get("efficiency_ratio") or 0.20)
                 cur_hmm_conf = float(snap_cur.get("hmm_confidence") or 50.0)
                 spark_in_chop = (
-                    macro_hmm == "CHOP"
-                    or cur_hmm == "CHOP"
+                    cur_hmm == "CHOP"
                     or cur_er < 0.28
-                    or cur_hmm_conf < 55.0
+                    or cur_hmm_conf < 60.0
+                    or (macro_hmm == "CHOP" and (cur_hmm_conf < 80.0 or cur_er < 0.35))
                 )
                 spark_regime_mismatch = (
-                    (act == "LONG" and (macro_hmm != "BULL" or cur_hmm != "BULL"))
-                    or (act == "SHORT" and (macro_hmm != "BEAR" or cur_hmm != "BEAR"))
+                    (act == "LONG" and (cur_hmm != "BULL" or macro_hmm == "BEAR"))
+                    or (act == "SHORT" and (cur_hmm != "BEAR" or macro_hmm == "BULL"))
                 )
                 alpha_conflict = (
                     (act == "LONG" and cur_alpha <= -35.0 and cur_z > -2.2)

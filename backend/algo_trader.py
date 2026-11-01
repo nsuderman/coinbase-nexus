@@ -834,13 +834,14 @@ class AlgoTraderEngine:
             cand_hmm_conf = float(cand.get("hmm_confidence") or 50.0)
             cand_er = float(cand.get("efficiency_ratio") or 0.20)
             in_chop = (
-                cand_hmm == "CHOP"
-                or cand_er < 0.25
-                or (macro_hmm == "CHOP" and (cand_hmm_conf < 70.0 or cand_er < 0.34))
+                macro_hmm == "CHOP"
+                or cand_hmm == "CHOP"
+                or cand_er < 0.28
+                or cand_hmm_conf < 55.0
             )
             regime_mismatch = (
-                (side == "LONG" and (cand_hmm != "BULL" or macro_hmm == "BEAR"))
-                or (side == "SHORT" and (cand_hmm != "BEAR" or macro_hmm == "BULL"))
+                (side == "LONG" and (macro_hmm != "BULL" or cand_hmm != "BULL"))
+                or (side == "SHORT" and (macro_hmm != "BEAR" or cand_hmm != "BEAR"))
             )
             if cand["price"] <= 0:
                 status = "NO_PRICE"
@@ -967,13 +968,14 @@ class AlgoTraderEngine:
                 cur_er = float(snap_cur.get("efficiency_ratio") or 0.20)
                 cur_hmm_conf = float(snap_cur.get("hmm_confidence") or 50.0)
                 spark_in_chop = (
-                    cur_hmm == "CHOP"
-                    or cur_er < 0.25
-                    or (macro_hmm == "CHOP" and (cur_hmm_conf < 70.0 or cur_er < 0.34))
+                    macro_hmm == "CHOP"
+                    or cur_hmm == "CHOP"
+                    or cur_er < 0.28
+                    or cur_hmm_conf < 55.0
                 )
                 spark_regime_mismatch = (
-                    (act == "LONG" and (cur_hmm != "BULL" or macro_hmm == "BEAR"))
-                    or (act == "SHORT" and (cur_hmm != "BEAR" or macro_hmm == "BULL"))
+                    (act == "LONG" and (macro_hmm != "BULL" or cur_hmm != "BULL"))
+                    or (act == "SHORT" and (macro_hmm != "BEAR" or cur_hmm != "BEAR"))
                 )
                 alpha_conflict = (
                     (act == "LONG" and cur_alpha <= -35.0 and cur_z > -2.2)
@@ -1041,12 +1043,18 @@ class AlgoTraderEngine:
                 logger.debug("Auto trade candidate %s skipped: %s", pid, exc)
 
         if not report["outcome"]:
-            if report["passed_conviction"] == 0:
+            if macro_hmm == "CHOP":
+                report["outcome"] = (
+                    "3-State HMM in SIDEWAYS CHOP — standing aside until BULL (Longs) or BEAR (Shorts) regime."
+                )
+            elif report["passed_conviction"] == 0:
                 report["outcome"] = (
                     f"No setups above {min_alpha:.0f} conviction — standing aside."
                 )
             elif report["eligible"] == 0:
-                report["outcome"] = "Setups above threshold are already held or filtered."
+                report["outcome"] = (
+                    f"HMM {macro_hmm} regime active — setups above threshold are held or counter-regime."
+                )
             else:
                 report["outcome"] = "Eligible setups were rejected by risk checks."
         _finalize_candidates()

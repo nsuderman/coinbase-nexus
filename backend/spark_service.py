@@ -198,14 +198,14 @@ class DGXSparkService:
             for s in all_snaps
             if s.get("has_live_bbo")
             and s.get("has_real_candles")
-            and s.get("hmm_state") in ("BULL", "BEAR")
-            and float(s.get("efficiency_ratio") or 0.0) >= 0.25
-            and not (
-                macro_hmm == "CHOP"
-                and (float(s.get("hmm_confidence") or 0.0) < 70.0 or float(s.get("efficiency_ratio") or 0.0) < 0.34)
+            and macro_hmm in ("BULL", "BEAR")
+            and s.get("hmm_state") == macro_hmm
+            and float(s.get("efficiency_ratio") or 0.0) >= 0.28
+            and float(s.get("hmm_confidence") or 0.0) >= 55.0
+            and (
+                (macro_hmm == "BULL" and s.get("recommended_side") == "LONG")
+                or (macro_hmm == "BEAR" and s.get("recommended_side") == "SHORT")
             )
-            and not (s.get("recommended_side") == "LONG" and (s.get("hmm_state") != "BULL" or macro_hmm == "BEAR"))
-            and not (s.get("recommended_side") == "SHORT" and (s.get("hmm_state") != "BEAR" or macro_hmm == "BULL"))
             and (
                 (
                     s.get("contract_type") in ("PERP_FUTURE", "DATED_FUTURE")

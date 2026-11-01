@@ -564,7 +564,7 @@ class AlgoTraderEngine:
             qty = float(pos["base_quantity"])
             margin = float(pos["margin_used_usd"])
             notional_exit = exit_price * qty
-            is_tp_limit = "Take-Profit" in reason
+            is_tp_limit = "Take-Profit" in reason or "Rotation" in reason
             entry_fee_rate = self._maker_fee_rate(pos["contract_type"])
             exit_fee_rate = (
                 self._maker_fee_rate(pos["contract_type"])
@@ -1324,13 +1324,15 @@ class AlgoTraderEngine:
             return
 
         def _find_rotatable_laggard(incoming_conviction: float) -> dict[str, Any] | None:
-            """When at max capacity, find the weakest stagnant open position to rotate out for a >=64 conviction setup."""
-            if incoming_conviction < 64.0:
+            """When at max capacity, find the weakest stagnant open position to rotate out for a >=68 conviction setup."""
+            if incoming_conviction < 68.0:
                 return None
+            if now_ts - getattr(self, "last_rotation_ts", 0.0) < 2700.0:
+                return None  # Max 1 rotation every 45 minutes across the portfolio to prevent fee stacking
             weakest: tuple[float, dict[str, Any], float, float] | None = None
             for pos in open_by_pid.values():
                 hold_age_s = now_ts - float(pos.get("opened_at") or 0.0)
-                if hold_age_s < 1200.0:  # Minimum 20 minutes hold before rotation
+                if hold_age_s < 1800.0:  # Minimum 30 minutes hold before rotation
                     continue
                 entry_px = float(pos["entry_price"])
                 mark_px = float(pos["mark_price"] or entry_px)
@@ -1348,11 +1350,17 @@ class AlgoTraderEngine:
                 )
                 if already_locked_be or raw_move_pct >= 0.40:
                     continue
+                entry_conv = max(
+                    abs(float(pos.get("alpha_score") or 0.0)),
+                    float(pos.get("spark_conviction") or 0.0),
+                )
+                if incoming_conviction < entry_conv + 10.0:
+                    continue  # Must beat the open trade's original entry conviction by at least +10 points
                 psnap = quant_engine.snapshots.get(pos["product_id"], {})
                 p_alpha = float(psnap.get("alpha_score") or 0.0)
                 p_hmm = psnap.get("hmm_state", "CHOP")
                 dir_alpha = p_alpha if pos["side"] == "LONG" else -p_alpha
-                if (dir_alpha <= 30.0 or p_hmm == "CHOP") and (incoming_conviction - dir_alpha >= 25.0):
+                if (dir_alpha <= 20.0 or p_hmm == "CHOP") and (incoming_conviction - dir_alpha >= 35.0):
                     if weakest is None or dir_alpha < weakest[0]:
                         weakest = (dir_alpha, pos, p_alpha, raw_move_pct)
             if not weakest:
@@ -1446,6 +1454,7 @@ class AlgoTraderEngine:
                         if len(open_by_pid) >= max_pos:
                             lag = _find_rotatable_laggard(abs(cur_alpha))
                             if lag:
+                                self.last_rotation_ts = now_ts
                                 await self.close_position(
                                     lag["id"],
                                     reason=(
@@ -1498,6 +1507,7 @@ class AlgoTraderEngine:
                 lag = _find_rotatable_laggard(float(cand["conviction_abs"]))
                 if not lag:
                     break
+                self.last_rotation_ts = now_ts
                 await self.close_position(
                     lag["id"],
                     reason=(

@@ -1140,8 +1140,8 @@ class AlgoTraderEngine:
                 ) if (entry_px > 0 and sl_px > 0) else -10.0
 
                 trend_aligned = (
-                    (pos["side"] == "LONG" and pos_hmm == "BULL" and pos_hmm_conf >= 60.0 and alpha >= 18.0)
-                    or (pos["side"] == "SHORT" and pos_hmm == "BEAR" and pos_hmm_conf >= 60.0 and alpha <= -18.0)
+                    (pos["side"] == "LONG" and pos_hmm != "BEAR" and alpha >= 0.0)
+                    or (pos["side"] == "SHORT" and pos_hmm != "BULL" and alpha <= 0.0)
                 )
                 if trend_aligned and abs(pos_z) <= 2.35:
                     pyr_stage = 0

@@ -49,6 +49,9 @@ class AlgoTraderEngine:
         self.last_trade_ts: float = 0.0
         self.last_closed_by_pid: dict[str, float] = {}
         self.last_closed_by_root: dict[str, float] = {}
+        self._tp1_banked_ids: set[str] = set()
+        self._trimmed_loser_ids: set[str] = set()
+        self._scaled_in_ids: set[str] = set()
         self.last_cycle_report: dict[str, Any] | None = None
         self._broadcaster: Callable[[dict[str, Any]], Any] | None = None
         self._lock = asyncio.Lock()
@@ -252,13 +255,41 @@ class AlgoTraderEngine:
             pos["high_watermark_price"] = hwm
             pos["updated_at"] = time.time()
 
-            # Trailing stop ratchet once position is +2.0% in price favor
-            trail_pct = float(self.config.get("trailing_stop_pct") or 1.45) / 100.0
-            if side == "LONG" and price >= entry * 1.020:
+            # 1. At +3.00% move in favor (TP1): bank 50% profit, lock SL at +0.65% profit, and uncap 50% Runner (+18% ceiling)
+            if pos["id"] not in self._tp1_banked_ids:
+                if side == "LONG" and price >= entry * 1.030:
+                    self._tp1_banked_ids.add(pos["id"])
+                    runner_sl = round(max(float(pos["stop_loss"]), entry * 1.0065), 6)
+                    runner_tp = round(max(float(pos["take_profit"]), entry * 1.180), 6)
+                    await self.scale_out_position(
+                        pos["id"],
+                        fraction=0.5,
+                        reason=f"TP1 Hit (+3.0% @ ${price:.4g}) — Banked 50% & Uncapped 50% Trailing Runner",
+                        new_sl=runner_sl,
+                        new_tp=runner_tp,
+                    )
+                    continue
+                elif side == "SHORT" and price <= entry * 0.970:
+                    self._tp1_banked_ids.add(pos["id"])
+                    runner_sl = round(min(float(pos["stop_loss"]), entry * 0.9935), 6)
+                    runner_tp = round(min(float(pos["take_profit"]), entry * 0.820), 6)
+                    await self.scale_out_position(
+                        pos["id"],
+                        fraction=0.5,
+                        reason=f"TP1 Hit (+3.0% @ ${price:.4g}) — Banked 50% & Uncapped 50% Trailing Runner",
+                        new_sl=runner_sl,
+                        new_tp=runner_tp,
+                    )
+                    continue
+
+            # 2. Trailing stop ratchet once position is +1.8% in price favor (or tighter 1.35% trail for uncapped Runner)
+            is_runner = pos["id"] in self._tp1_banked_ids
+            trail_pct = (1.35 if is_runner else float(self.config.get("trailing_stop_pct") or 1.45)) / 100.0
+            if side == "LONG" and (is_runner or price >= entry * 1.018):
                 candidate_sl = round(hwm * (1.0 - trail_pct), 6)
                 if candidate_sl > pos["stop_loss"]:
                     pos["stop_loss"] = candidate_sl
-            elif side == "SHORT" and price <= entry * 0.980:
+            elif side == "SHORT" and (is_runner or price <= entry * 0.982):
                 candidate_sl = round(hwm * (1.0 + trail_pct), 6)
                 if candidate_sl < pos["stop_loss"]:
                     pos["stop_loss"] = candidate_sl
@@ -359,9 +390,20 @@ class AlgoTraderEngine:
             )
             eff_lev = max(1.0, min(max_lev, req_lev)) if meta["contract_type"] == "PERP_FUTURE" else 1.0
 
-            target_notional = float(
+            base_notional = float(
                 notional_usd or self.config.get("default_notional_usd") or 2500.0
             )
+            if notional_usd is None and strategy_id != "MANUAL_EXECUTION":
+                conv_score = max(float(spark_conviction or 0.0), float(snap.get("conviction_abs") or 0.0))
+                hmm_conf_val = float(snap.get("hmm_confidence") or 50.0)
+                if conv_score >= 78.0 and hmm_conf_val >= 80.0:
+                    target_notional = round(base_notional * 1.44, 2)  # $3,600 high-conviction tier
+                elif conv_score >= 65.0:
+                    target_notional = round(base_notional * 1.04, 2)  # $2,600 strong tier
+                else:
+                    target_notional = round(base_notional * 0.72, 2)  # $1,800 standard tier
+            else:
+                target_notional = base_notional
             contract_size = float(tk.get("contract_size") or meta["contract_size"] or 1.0)
 
             if meta["contract_type"] == "PERP_FUTURE":
@@ -585,6 +627,10 @@ class AlgoTraderEngine:
             if root_sym:
                 self.last_closed_by_root[root_sym] = now
 
+            self._tp1_banked_ids.discard(pos_id)
+            self._trimmed_loser_ids.discard(pos_id)
+            self._scaled_in_ids.discard(pos_id)
+
             ev = self._log_event(
                 "EXECUTION",
                 "SUCCESS" if net_pnl >= 0 else "WARN",
@@ -600,6 +646,280 @@ class AlgoTraderEngine:
                 }
             )
             return trade_rec
+
+    async def scale_out_position(
+        self,
+        pos_id: str,
+        fraction: float = 0.5,
+        reason: str = "Partial Scale-Out",
+        new_sl: float | None = None,
+        new_tp: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Close a fraction (e.g. 50%) of an open position to bank profit or trim loser risk."""
+        async with self._lock:
+            positions = list_positions()
+            pos = next((p for p in positions if p["id"] == pos_id), None)
+            if not pos:
+                return None
+
+            pid = pos["product_id"]
+            tk = market_hub.tickers.get(pid, {})
+            side = pos["side"]
+            exit_price = float(
+                tk.get("price")
+                or pos["mark_price"]
+                or (tk.get("best_bid") if side == "LONG" else tk.get("best_ask"))
+                or pos["entry_price"]
+            )
+            entry_price = float(pos["entry_price"])
+            qty = float(pos["base_quantity"])
+            contracts = float(pos["contracts"])
+            margin = float(pos["margin_used_usd"])
+            csize = float(pos["contract_size"] or 1.0)
+
+            # If a Perp position only has 1 integer contract, we cannot split 0.5 contracts on CDE:
+            # if TP1 hit (new_sl provided), convert the 1 contract into a risk-free runner; otherwise skip split.
+            if pos["contract_type"] == "PERP_FUTURE" and contracts < 2.0:
+                if new_sl is not None:
+                    pos["stop_loss"] = new_sl
+                if new_tp is not None:
+                    pos["take_profit"] = new_tp
+                upsert_position(pos)
+                return None
+
+            if pos["contract_type"] == "PERP_FUTURE":
+                close_contracts = max(1.0, min(contracts - 1.0, float(round(contracts * fraction))))
+                close_qty = close_contracts * csize
+            else:
+                close_qty = round(qty * fraction, 6)
+                close_contracts = close_qty
+            if close_qty <= 0 or close_qty >= qty * 0.98:
+                return None
+
+            actual_frac = close_qty / qty
+            close_margin = round(margin * actual_frac, 2)
+            notional_exit = exit_price * close_qty
+            fee_rate = 0.0004 if pos["contract_type"] == "PERP_FUTURE" else 0.0006
+            entry_fee_slice = round(entry_price * close_qty * fee_rate, 2)
+            fee_usd = round(notional_exit * fee_rate, 2)
+
+            if side == "LONG":
+                gross_pnl = (exit_price - entry_price) * close_qty
+            else:
+                gross_pnl = (entry_price - exit_price) * close_qty
+
+            net_pnl = round(gross_pnl - entry_fee_slice - fee_usd, 2)
+            pnl_pct = (net_pnl / close_margin) * 100.0 if close_margin > 0 else 0.0
+
+            venue = "PAPER_SIM"
+            if self.config.get("trading_mode") == "LIVE" and settings.coinbase_configured:
+                close_side = "SELL" if side == "LONG" else "BUY"
+                await market_hub.place_live_coinbase_order(
+                    product_id=pid,
+                    side=close_side,
+                    base_size=close_contracts if pos["contract_type"] == "PERP_FUTURE" else close_qty,
+                )
+                venue = "COINBASE_LIVE"
+
+            # Update remaining position in place
+            rem_qty = round(qty - close_qty, 6)
+            rem_contracts = round(contracts - close_contracts, 4)
+            rem_margin = round(max(1.0, margin - close_margin), 2)
+            rem_entry_fee = round(entry_price * rem_qty * fee_rate, 2)
+            rem_gross_upnl = ((exit_price - entry_price) if side == "LONG" else (entry_price - exit_price)) * rem_qty
+            pos["contracts"] = rem_contracts
+            pos["base_quantity"] = rem_qty
+            pos["margin_used_usd"] = rem_margin
+            pos["mark_price"] = exit_price
+            pos["notional_usd"] = round(exit_price * rem_qty, 2)
+            pos["unrealized_pnl"] = round(rem_gross_upnl - rem_entry_fee, 2)
+            pos["unrealized_pnl_pct"] = round((pos["unrealized_pnl"] / rem_margin) * 100.0, 2)
+            if new_sl is not None:
+                pos["stop_loss"] = new_sl
+            if new_tp is not None:
+                pos["take_profit"] = new_tp
+            pos["updated_at"] = time.time()
+            upsert_position(pos)
+
+            port = get_kv("portfolio")
+            port["cash_balance"] = round(
+                float(port["cash_balance"]) + close_margin + gross_pnl - fee_usd, 2
+            )
+            port["realized_pnl"] = round(float(port.get("realized_pnl") or 0.0) + net_pnl, 2)
+            port["total_fees"] = round(float(port.get("total_fees") or 0.0) + fee_usd, 2)
+            if net_pnl >= 0:
+                port["win_count"] = int(port.get("win_count") or 0) + 1
+            else:
+                port["loss_count"] = int(port.get("loss_count") or 0) + 1
+            set_kv("portfolio", port)
+
+            now = time.time()
+            trade_rec = {
+                "id": f"trd-{int(now * 1000)}-{secrets.token_hex(3)}",
+                "product_id": pid,
+                "display_name": pos["display_name"],
+                "contract_type": pos["contract_type"],
+                "action": f"CLOSE_{side}",
+                "side": "SELL" if side == "LONG" else "BUY",
+                "position_side": side,
+                "price": exit_price,
+                "base_quantity": round(close_qty, 6),
+                "contracts": round(close_contracts, 4),
+                "notional_usd": round(notional_exit, 2),
+                "leverage": pos["leverage"],
+                "fee_usd": round(fee_usd, 2),
+                "realized_pnl": round(net_pnl, 2),
+                "realized_pnl_pct": round(pnl_pct, 2),
+                "strategy_id": pos["strategy_id"],
+                "alpha_score": pos["alpha_score"],
+                "spark_conviction": pos["spark_conviction"],
+                "rationale": reason,
+                "venue": venue,
+                "created_at": now,
+            }
+            insert_trade(trade_rec)
+            self.last_trade_ts = now
+
+            ev = self._log_event(
+                "EXECUTION",
+                "SUCCESS" if net_pnl >= 0 else "WARN",
+                f"Scaled out {int(actual_frac * 100)}% of {side} {pos['display_name']} @ ${exit_price:.4g} | Realized: ${net_pnl:+.2f} — {reason}",
+                {"trade": trade_rec, "position": pos},
+            )
+            await self._broadcast(
+                {
+                    "type": "algo_event",
+                    "event": ev,
+                    "portfolio": self.get_portfolio_summary(),
+                    "trade": trade_rec,
+                }
+            )
+            return trade_rec
+
+    async def scale_in_position(
+        self,
+        pos_id: str,
+        fraction: float = 0.5,
+        reason: str = "Pyramiding Scale-In Add-On",
+    ) -> dict[str, Any] | None:
+        """Add +50% size to a winning position and ratchet combined Stop-Loss to breakeven."""
+        async with self._lock:
+            positions = list_positions()
+            pos = next((p for p in positions if p["id"] == pos_id), None)
+            if not pos:
+                return None
+
+            pid = pos["product_id"]
+            meta = INSTRUMENT_MAP[pid]
+            tk = market_hub.tickers.get(pid, {})
+            side = pos["side"]
+            price = float(tk.get("price") or pos["mark_price"] or 0.0)
+            if price <= 0:
+                return None
+
+            old_entry = float(pos["entry_price"])
+            old_qty = float(pos["base_quantity"])
+            old_contracts = float(pos["contracts"])
+            old_margin = float(pos["margin_used_usd"])
+            eff_lev = float(pos["leverage"] or 1.0)
+            csize = float(pos["contract_size"] or 1.0)
+
+            if pos["contract_type"] == "PERP_FUTURE":
+                add_contracts = max(1.0, float(round(old_contracts * fraction)))
+                add_qty = add_contracts * csize
+            else:
+                add_qty = round(old_qty * fraction, 6)
+                add_contracts = add_qty
+
+            add_notional = add_qty * price
+            add_margin = add_notional / eff_lev
+            fee_rate = 0.0004 if pos["contract_type"] == "PERP_FUTURE" else 0.0006
+            add_fee = round(add_notional * fee_rate, 2)
+
+            port = get_kv("portfolio")
+            if float(port["cash_balance"]) < (add_margin + add_fee):
+                return None
+
+            venue = "PAPER_SIM"
+            if self.config.get("trading_mode") == "LIVE" and settings.coinbase_configured:
+                order_side = "BUY" if side == "LONG" else "SELL"
+                await market_hub.place_live_coinbase_order(
+                    product_id=pid,
+                    side=order_side,
+                    base_size=add_contracts if pos["contract_type"] == "PERP_FUTURE" else add_qty,
+                )
+                venue = "COINBASE_LIVE"
+
+            new_qty = round(old_qty + add_qty, 6)
+            new_contracts = round(old_contracts + add_contracts, 4)
+            new_entry = round(((old_entry * old_qty) + (price * add_qty)) / new_qty, 6)
+            new_margin = round(old_margin + add_margin, 2)
+            total_entry_fee = round(new_entry * new_qty * fee_rate, 2)
+            gross_upnl = ((price - new_entry) if side == "LONG" else (new_entry - price)) * new_qty
+
+            pos["entry_price"] = new_entry
+            pos["contracts"] = new_contracts
+            pos["base_quantity"] = new_qty
+            pos["margin_used_usd"] = new_margin
+            pos["mark_price"] = price
+            pos["notional_usd"] = round(price * new_qty, 2)
+            pos["unrealized_pnl"] = round(gross_upnl - total_entry_fee, 2)
+            pos["unrealized_pnl_pct"] = round((pos["unrealized_pnl"] / new_margin) * 100.0, 2)
+            # Move combined Stop-Loss to breakeven (+0.15% buffer for fees) so the scale-in adds zero downside risk
+            if side == "LONG":
+                pos["stop_loss"] = round(max(float(pos["stop_loss"]), new_entry * 1.0015), 6)
+            else:
+                pos["stop_loss"] = round(min(float(pos["stop_loss"]), new_entry * 0.9985), 6)
+            pos["updated_at"] = time.time()
+            upsert_position(pos)
+
+            port["cash_balance"] = round(float(port["cash_balance"]) - add_margin - add_fee, 2)
+            port["total_fees"] = round(float(port.get("total_fees") or 0.0) + add_fee, 2)
+            set_kv("portfolio", port)
+
+            now = time.time()
+            snap = quant_engine.snapshots.get(pid, {})
+            trade_rec = {
+                "id": f"trd-{int(now * 1000)}-{secrets.token_hex(3)}",
+                "product_id": pid,
+                "display_name": meta["display_name"],
+                "contract_type": meta["contract_type"],
+                "action": f"OPEN_{side}",
+                "side": "BUY" if side == "LONG" else "SELL",
+                "position_side": side,
+                "price": price,
+                "base_quantity": round(add_qty, 6),
+                "contracts": round(add_contracts, 4),
+                "notional_usd": round(add_notional, 2),
+                "leverage": round(eff_lev, 2),
+                "fee_usd": add_fee,
+                "realized_pnl": 0.0,
+                "realized_pnl_pct": 0.0,
+                "strategy_id": pos["strategy_id"],
+                "alpha_score": float(snap.get("alpha_score") or pos["alpha_score"]),
+                "spark_conviction": float(snap.get("conviction_abs") or pos["spark_conviction"]),
+                "rationale": reason,
+                "venue": venue,
+                "created_at": now,
+            }
+            insert_trade(trade_rec)
+            self.last_trade_ts = now
+
+            ev = self._log_event(
+                "EXECUTION",
+                "SUCCESS",
+                f"Scaled IN +50% on {side} {meta['display_name']} @ ${price:.4g} (+${add_notional:.0f}) & locked SL to breakeven — {reason}",
+                {"trade": trade_rec, "position": pos},
+            )
+            await self._broadcast(
+                {
+                    "type": "algo_event",
+                    "event": ev,
+                    "portfolio": self.get_portfolio_summary(),
+                    "trade": trade_rec,
+                }
+            )
+            return pos
 
     async def flatten_all(self, reason: str = "Emergency Flatten All triggered") -> list[dict[str, Any]]:
         positions = list_positions()
@@ -619,6 +939,9 @@ class AlgoTraderEngine:
             self.last_reset_ts = time.time()
             self.last_closed_by_pid.clear()
             self.last_closed_by_root.clear()
+            self._tp1_banked_ids.clear()
+            self._trimmed_loser_ids.clear()
+            self._scaled_in_ids.clear()
             self.last_cycle_report = None
             if spark_service.last_decision:
                 spark_service.last_decision["executed"] = 1
@@ -735,9 +1058,6 @@ class AlgoTraderEngine:
         macro_hmm = quant_engine.market_regime_summary.get("hmm_regime", "CHOP")
         if auto_on:
             for pos in positions:
-                hold_age_s = now_ts - float(pos.get("opened_at") or 0.0)
-                if hold_age_s < min_hold_sec:
-                    continue
                 snap = quant_engine.snapshots.get(pos["product_id"])
                 if not snap:
                     continue
@@ -745,7 +1065,54 @@ class AlgoTraderEngine:
                 pos_hmm = snap.get("hmm_state", "CHOP")
                 pos_hmm_conf = float(snap.get("hmm_confidence") or 50.0)
                 pos_er = float(snap.get("efficiency_ratio") or 0.25)
-                upnl_pct = abs(float(pos.get("unrealized_pnl_pct") or 0.0))
+                pos_z = float(snap.get("z_score") or 0.0)
+                entry_px = float(pos["entry_price"])
+                mark_px = float(pos["mark_price"] or snap["price"] or entry_px)
+                raw_move_pct = (
+                    ((mark_px - entry_px) / entry_px) * 100.0
+                    if pos["side"] == "LONG"
+                    else ((entry_px - mark_px) / entry_px) * 100.0
+                ) if entry_px > 0 else 0.0
+
+                # A) 50% Early Loser Risk Trim: if position draws down <= -1.15% in price and 15m flow flips against it
+                if (
+                    pos["id"] not in self._trimmed_loser_ids
+                    and raw_move_pct <= -1.15
+                    and ((pos["side"] == "LONG" and alpha < 0.0) or (pos["side"] == "SHORT" and alpha > 0.0))
+                ):
+                    self._trimmed_loser_ids.add(pos["id"])
+                    trimmed = await self.scale_out_position(
+                        pos["id"],
+                        fraction=0.5,
+                        reason=f"Early Loser Risk Trim ({raw_move_pct:+.2f}% drawdown with opposing 15m Alpha {alpha:+.1f} — cutting 50%)",
+                    )
+                    if trimmed:
+                        report["exits"] += 1
+                        continue
+
+                # B) +50% Pyramiding Scale-In: if position is >= +1.25% in profit with strong aligned 1h HMM & conviction >= 68
+                if (
+                    pos["id"] not in self._scaled_in_ids
+                    and raw_move_pct >= 1.25
+                    and abs(alpha) >= 68.0
+                    and abs(pos_z) <= 1.25
+                    and (
+                        (pos["side"] == "LONG" and pos_hmm == "BULL" and alpha >= 68.0)
+                        or (pos["side"] == "SHORT" and pos_hmm == "BEAR" and alpha <= -68.0)
+                    )
+                ):
+                    self._scaled_in_ids.add(pos["id"])
+                    scaled = await self.scale_in_position(
+                        pos["id"],
+                        fraction=0.5,
+                        reason=f"Pyramiding Add-On (+{raw_move_pct:.2f}% winner, Alpha {alpha:+.1f}, {pos_hmm} {pos_hmm_conf:.0f}%) — SL locked to breakeven",
+                    )
+                    if scaled:
+                        report["executed"] += 1
+
+                hold_age_s = now_ts - float(pos.get("opened_at") or 0.0)
+                if hold_age_s < min_hold_sec:
+                    continue
                 rev_thresh = (
                     66.0
                     if pos.get("strategy_id") in ("SPARK_NEURAL_ALPHA", "ZSCORE_STAT_ARB")

@@ -124,6 +124,23 @@ class AlgoTraderEngine:
         """Market IOC Taker fee rate (emergency stops only): 4.0 bps (0.04%) on CDE Perpetuals, 6.0 bps (0.06%) on Spot."""
         return 0.0004 if contract_type == "PERP_FUTURE" else 0.0006
 
+    @staticmethod
+    def _cde_margin_schedule() -> tuple[bool, float, float]:
+        """Return (is_intraday, default_perp_leverage, max_portfolio_margin_util) for Coinbase Derivatives Exchange (CDE).
+
+        - Intraday Window (Mon–Fri 07:00–14:45 CT): 4.0x Perp leverage (25% initial margin), 65% max portfolio margin cap
+          (35% free cash buffer ensures that when CDE steps margin up from 25% to 33.3% at 15:00 CT, 65% * 1.33 = 86.5% < 100%).
+        - Overnight / Pre-Settlement / Weekend Window (14:45–07:00 CT & Sat/Sun): 3.0x Perp leverage (33.3% overnight margin),
+          60% max portfolio margin cap (40% free cash buffer).
+        """
+        lt = time.localtime()
+        mins = lt.tm_hour * 60 + lt.tm_min
+        is_weekday = lt.tm_wday < 5
+        is_intraday = is_weekday and (7 * 60 <= mins < (14 * 60 + 45))
+        if is_intraday:
+            return True, 4.0, 0.65
+        return False, 3.0, 0.60
+
     def get_portfolio_summary(self) -> dict[str, Any]:
         port = get_kv("portfolio") or {
             "initial_capital": 50000.0,
@@ -196,6 +213,7 @@ class AlgoTraderEngine:
         total_closed = wins + losses
         win_rate_pct = (wins / total_closed) * 100.0 if total_closed > 0 else 0.0
 
+        is_intraday, cde_lev, cde_max_util = self._cde_margin_schedule()
         return {
             "initial_capital": initial_cap,
             "total_equity": total_equity,
@@ -204,6 +222,9 @@ class AlgoTraderEngine:
             "margin_utilization_pct": round(
                 (margin_used / total_equity) * 100.0 if total_equity > 0 else 0.0, 1
             ),
+            "cde_margin_regime": "INTRADAY_4X" if is_intraday else "OVERNIGHT_3X",
+            "cde_effective_leverage": cde_lev,
+            "cde_max_margin_util_pct": round(cde_max_util * 100.0, 1),
             "gross_notional": gross_notional,
             "net_exposure_usd": round(long_notional - short_notional, 2),
             "long_notional": long_notional,
@@ -422,11 +443,12 @@ class AlgoTraderEngine:
             if price <= 0:
                 raise RuntimeError(f"Market price for {product_id} is not available yet.")
 
+            is_intraday, sched_perp_lev, max_margin_util = self._cde_margin_schedule()
             max_lev = float(meta["max_leverage"])
             req_lev = float(
                 leverage
                 if leverage is not None
-                else (self.config.get("default_leverage", 4.0) if meta["contract_type"] == "PERP_FUTURE" else 1.0)
+                else (min(float(self.config.get("default_leverage", 4.0)), sched_perp_lev) if meta["contract_type"] == "PERP_FUTURE" else 1.0)
             )
             eff_lev = max(1.0, min(max_lev, req_lev)) if meta["contract_type"] == "PERP_FUTURE" else 1.0
 
@@ -436,15 +458,22 @@ class AlgoTraderEngine:
             if notional_usd is None and strategy_id != "MANUAL_EXECUTION":
                 conv_score = max(float(spark_conviction or 0.0), float(snap.get("conviction_abs") or 0.0))
                 hmm_conf_val = float(snap.get("hmm_confidence") or 50.0)
-                if conv_score >= 76.0 and hmm_conf_val >= 80.0:
-                    target_notional = round(base_notional * 1.50, 2)  # ~$8,250 max-conviction tier (CDE Perps)
-                elif conv_score >= 65.0:
-                    target_notional = round(base_notional * 1.09, 2)  # ~$6,000 strong tier (CDE Perps)
+                if meta["contract_type"] == "PERP_FUTURE":
+                    # Size CDE Perpetuals by Cash Margin ($2,400 / $3,300 / $4,400 cash deployed per position)
+                    # multiplied by active CDE schedule leverage (4.0x intraday / 3.0x overnight)
+                    if conv_score >= 76.0 and hmm_conf_val >= 80.0:
+                        target_cash_margin = 4400.0  # 8.8% cash margin ($17.6k notional @ 4x / $13.2k @ 3x)
+                    elif conv_score >= 65.0:
+                        target_cash_margin = 3300.0  # 6.6% cash margin ($13.2k notional @ 4x / $9.9k @ 3x)
+                    else:
+                        target_cash_margin = 2400.0  # 4.8% cash margin ($9.6k notional @ 4x / $7.2k @ 3x)
+                    target_notional = round(target_cash_margin * eff_lev, 2)
                 else:
-                    target_notional = round(base_notional * 0.76, 2)  # ~$4,200 standard tier
-                # Cap Spot-only altcoins at $3,500 so high-fee (2.5-6 bps) long-only Spot never outweighs 1.0 bps CDE Perps
-                if meta["contract_type"] == "SPOT":
-                    target_notional = min(target_notional, 3500.0)
+                    # Cap Spot-only altcoins at $3,500 so higher-fee (2.5-6 bps) Spot never outweighs 1.0 bps CDE Perps
+                    if conv_score >= 65.0:
+                        target_notional = 3500.0
+                    else:
+                        target_notional = 2800.0
             else:
                 target_notional = base_notional
             contract_size = float(tk.get("contract_size") or meta["contract_size"] or 1.0)
@@ -464,6 +493,14 @@ class AlgoTraderEngine:
             fee_usd = actual_notional * fee_rate
 
             port = get_kv("portfolio")
+            cur_margin_used = sum(float(p["margin_used_usd"]) for p in positions)
+            total_eq = float(port.get("initial_capital") or 50000.0) + float(port.get("realized_pnl") or 0.0)
+            max_allowed_margin = total_eq * max_margin_util
+            if (cur_margin_used + margin_required) > max_allowed_margin:
+                regime_lbl = "Intraday 65%" if is_intraday else "Overnight 60%"
+                raise RuntimeError(
+                    f"CDE {regime_lbl} margin buffer guard: ${cur_margin_used + margin_required:.0f} would exceed ${max_allowed_margin:.0f} cap."
+                )
             if float(port["cash_balance"]) < (margin_required + fee_usd):
                 raise RuntimeError(
                     f"Insufficient available cash (${port['cash_balance']:.2f}) for margin ${margin_required:.2f}."
@@ -906,6 +943,11 @@ class AlgoTraderEngine:
             add_fee = round(add_notional * fee_rate, 2)
 
             port = get_kv("portfolio")
+            _, _, max_margin_util = self._cde_margin_schedule()
+            cur_margin_used = sum(float(p["margin_used_usd"]) for p in positions)
+            total_eq = float(port.get("initial_capital") or 50000.0) + float(port.get("realized_pnl") or 0.0)
+            if (cur_margin_used + add_margin) > (total_eq * max_margin_util):
+                return None
             if float(port["cash_balance"]) < (add_margin + add_fee):
                 return None
 
@@ -1189,6 +1231,8 @@ class AlgoTraderEngine:
                     or (pos["side"] == "SHORT" and pos_hmm != "BULL" and alpha <= 0.0)
                 )
                 if trend_aligned and abs(pos_z) <= 2.35:
+                    is_intraday_pyr, _, _ = self._cde_margin_schedule()
+                    is_perp_pos = pos.get("contract_type") == "PERP_FUTURE"
                     pyr_stage = 0
                     pyr_frac = 0.0
                     pyr_lock = 0.0
@@ -1197,11 +1241,12 @@ class AlgoTraderEngine:
                         pyr_stage = 1
                         pyr_frac = 0.60
                         pyr_lock = 0.0005
-                        pyr_min_notional = 4800.0
+                        pyr_min_notional = (10000.0 if is_intraday_pyr else 7500.0) if is_perp_pos else 4500.0
                     elif 0.01 <= locked_profit_pct < 0.40 and raw_move_pct >= 1.45:
                         pyr_stage = 2
                         pyr_frac = 0.45
                         pyr_lock = 0.0045
+                        pyr_min_notional = (13500.0 if is_intraday_pyr else 10000.0) if is_perp_pos else 0.0
                     elif 0.40 <= locked_profit_pct < 0.85 and raw_move_pct >= 2.05:
                         pyr_stage = 3
                         pyr_frac = 0.35

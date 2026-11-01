@@ -114,6 +114,16 @@ class AlgoTraderEngine:
         )
         return cur
 
+    @staticmethod
+    def _maker_fee_rate(contract_type: str) -> float:
+        """Post-Only Maker fee rate: 1.0 bps (0.01%) on CDE Perpetuals, 2.5 bps (0.025%) on Spot."""
+        return 0.0001 if contract_type == "PERP_FUTURE" else 0.00025
+
+    @staticmethod
+    def _taker_fee_rate(contract_type: str) -> float:
+        """Market IOC Taker fee rate (emergency stops only): 4.0 bps (0.04%) on CDE Perpetuals, 6.0 bps (0.06%) on Spot."""
+        return 0.0004 if contract_type == "PERP_FUTURE" else 0.0006
+
     def get_portfolio_summary(self) -> dict[str, Any]:
         port = get_kv("portfolio") or {
             "initial_capital": 50000.0,
@@ -141,7 +151,7 @@ class AlgoTraderEngine:
             entry_px = float(p["entry_price"])
             mark_px = float(p["mark_price"] or entry_px)
             qty = float(p["base_quantity"])
-            fee_rate = 0.0004 if p["contract_type"] == "PERP_FUTURE" else 0.0006
+            fee_rate = self._maker_fee_rate(p["contract_type"])
             e_fee = round(entry_px * qty * fee_rate, 2)
             g_upnl = (mark_px - entry_px) * qty if p["side"] == "LONG" else (entry_px - mark_px) * qty
             n_upnl = round(g_upnl - e_fee, 2)
@@ -236,7 +246,7 @@ class AlgoTraderEngine:
             side = pos["side"]
             qty = float(pos["base_quantity"])
             margin = float(pos["margin_used_usd"])
-            fee_rate = 0.0004 if pos["contract_type"] == "PERP_FUTURE" else 0.0006
+            fee_rate = self._maker_fee_rate(pos["contract_type"])
             entry_fee = round(entry * qty * fee_rate, 2)
 
             if side == "LONG":
@@ -417,7 +427,7 @@ class AlgoTraderEngine:
                 actual_notional = base_qty * price
 
             margin_required = actual_notional / eff_lev
-            fee_rate = 0.0004 if meta["contract_type"] == "PERP_FUTURE" else 0.0006
+            fee_rate = self._maker_fee_rate(meta["contract_type"])
             fee_usd = actual_notional * fee_rate
 
             port = get_kv("portfolio")
@@ -434,6 +444,8 @@ class AlgoTraderEngine:
                     product_id=product_id,
                     side=order_side,
                     base_size=contracts if meta["contract_type"] == "PERP_FUTURE" else base_qty,
+                    post_only=True,
+                    limit_price=price,
                 )
                 venue = "COINBASE_LIVE"
 
@@ -552,9 +564,15 @@ class AlgoTraderEngine:
             qty = float(pos["base_quantity"])
             margin = float(pos["margin_used_usd"])
             notional_exit = exit_price * qty
-            fee_rate = 0.0004 if pos["contract_type"] == "PERP_FUTURE" else 0.0006
-            entry_fee = round(entry_price * qty * fee_rate, 2)
-            fee_usd = round(notional_exit * fee_rate, 2)
+            is_tp_limit = "Take-Profit" in reason
+            entry_fee_rate = self._maker_fee_rate(pos["contract_type"])
+            exit_fee_rate = (
+                self._maker_fee_rate(pos["contract_type"])
+                if is_tp_limit
+                else self._taker_fee_rate(pos["contract_type"])
+            )
+            entry_fee = round(entry_price * qty * entry_fee_rate, 2)
+            fee_usd = round(notional_exit * exit_fee_rate, 2)
 
             if side == "LONG":
                 gross_pnl = (exit_price - entry_price) * qty
@@ -576,6 +594,8 @@ class AlgoTraderEngine:
                         if pos["contract_type"] == "PERP_FUTURE"
                         else qty
                     ),
+                    post_only=is_tp_limit,
+                    limit_price=exit_price if is_tp_limit else None,
                 )
                 venue = "COINBASE_LIVE"
 
@@ -699,9 +719,15 @@ class AlgoTraderEngine:
             actual_frac = close_qty / qty
             close_margin = round(margin * actual_frac, 2)
             notional_exit = exit_price * close_qty
-            fee_rate = 0.0004 if pos["contract_type"] == "PERP_FUTURE" else 0.0006
-            entry_fee_slice = round(entry_price * close_qty * fee_rate, 2)
-            fee_usd = round(notional_exit * fee_rate, 2)
+            is_tp1_maker = new_sl is not None
+            entry_fee_rate = self._maker_fee_rate(pos["contract_type"])
+            exit_fee_rate = (
+                self._maker_fee_rate(pos["contract_type"])
+                if is_tp1_maker
+                else self._taker_fee_rate(pos["contract_type"])
+            )
+            entry_fee_slice = round(entry_price * close_qty * entry_fee_rate, 2)
+            fee_usd = round(notional_exit * exit_fee_rate, 2)
 
             if side == "LONG":
                 gross_pnl = (exit_price - entry_price) * close_qty
@@ -718,6 +744,8 @@ class AlgoTraderEngine:
                     product_id=pid,
                     side=close_side,
                     base_size=close_contracts if pos["contract_type"] == "PERP_FUTURE" else close_qty,
+                    post_only=is_tp1_maker,
+                    limit_price=exit_price if is_tp1_maker else None,
                 )
                 venue = "COINBASE_LIVE"
 
@@ -725,7 +753,7 @@ class AlgoTraderEngine:
             rem_qty = round(qty - close_qty, 6)
             rem_contracts = round(contracts - close_contracts, 4)
             rem_margin = round(max(1.0, margin - close_margin), 2)
-            rem_entry_fee = round(entry_price * rem_qty * fee_rate, 2)
+            rem_entry_fee = round(entry_price * rem_qty * entry_fee_rate, 2)
             rem_gross_upnl = ((exit_price - entry_price) if side == "LONG" else (entry_price - exit_price)) * rem_qty
             pos["contracts"] = rem_contracts
             pos["base_quantity"] = rem_qty
@@ -833,7 +861,7 @@ class AlgoTraderEngine:
 
             add_notional = add_qty * price
             add_margin = add_notional / eff_lev
-            fee_rate = 0.0004 if pos["contract_type"] == "PERP_FUTURE" else 0.0006
+            fee_rate = self._maker_fee_rate(pos["contract_type"])
             add_fee = round(add_notional * fee_rate, 2)
 
             port = get_kv("portfolio")
@@ -847,6 +875,8 @@ class AlgoTraderEngine:
                     product_id=pid,
                     side=order_side,
                     base_size=add_contracts if pos["contract_type"] == "PERP_FUTURE" else add_qty,
+                    post_only=True,
+                    limit_price=price,
                 )
                 venue = "COINBASE_LIVE"
 
@@ -1185,10 +1215,10 @@ class AlgoTraderEngine:
                 or (
                     (
                         (qvol < 100_000 and cand.get("category") not in ("Crypto Perp", "Macro / Index Perp"))
-                        or spread > 15.0
+                        or spread > 11.0
                     )
                     if is_deriv
-                    else (qvol < 2_500_000 or spread > 12.0)
+                    else (qvol < 2_500_000 or spread > 10.0)
                 )
             )
             cand_hmm = cand.get("hmm_state", "CHOP")

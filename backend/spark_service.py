@@ -217,13 +217,13 @@ class DGXSparkService:
                         float(s.get("quote_volume_24h") or 0.0) >= 100_000.0
                         or s.get("category") in ("Crypto Perp", "Macro / Index Perp")
                     )
-                    and float(s.get("spread_bps") or 25.0) <= 15.0
+                    and float(s.get("spread_bps") or 25.0) <= 11.0
                 )
                 or (
                     s.get("contract_type") == "SPOT"
                     and s.get("recommended_side") == "LONG"
                     and float(s.get("quote_volume_24h") or 0.0) >= 2_500_000.0
-                    and float(s.get("spread_bps") or 25.0) <= 12.0
+                    and float(s.get("spread_bps") or 25.0) <= 10.0
                 )
             )
         ]
@@ -235,7 +235,7 @@ class DGXSparkService:
             f"GLOBAL REGIME: {quant_engine.market_regime_summary.get('global_regime')} | "
             f"3-State HMM={macro_hmm} (P_BULL={hmm_probs.get('bull', 0):.2f}, P_CHOP={hmm_probs.get('chop', 0):.2f}, P_BEAR={hmm_probs.get('bear', 0):.2f}, "
             f"Macro_ER={quant_engine.market_regime_summary.get('efficiency_ratio', 0.2):.2f}, Avg_RV={quant_engine.market_regime_summary.get('avg_volatility_ann_pct')}%)",
-            "FEE & SLIPPAGE SCHEDULE: CDE Perp Futures = 4.0 bps/leg (8.0 bps round-trip) + live spread_bps; Spot = 6.0 bps/leg (12.0 bps round-trip) + live spread_bps. Note: Off-chain Coinbase CLOB execution incurs 0 blockchain gas fees, only exchange taker fees + spread.",
+            "FEE & SLIPPAGE SCHEDULE (Post-Only Maker Limit Execution): CDE Perp Futures = 1.0 bps Maker entry/TP1 (2.0 bps Maker round-trip, 4.0 bps Taker on emergency stop); Spot = 2.5 bps Maker entry/TP1 (5.0 bps Maker round-trip). Zero blockchain gas fees.",
             "TOP LIVE COINBASE DERIVATIVES & SPOT QUANT SETUPS:",
         ]
         if not top_setups:
@@ -243,7 +243,7 @@ class DGXSparkService:
                 "- None currently passing the >= 54 Alpha + 1h HMM + 15m Pullback Band gates (Output action: HOLD on BIP-20DEC30-CDE)."
             )
         for s in top_setups:
-            rt_fee_bps = 8.0 if s["contract_type"] == "PERP_FUTURE" else 12.0
+            rt_fee_bps = 2.0 if s["contract_type"] == "PERP_FUTURE" else 5.0
             rt_total_hurdle_bps = round(rt_fee_bps + float(s.get("spread_bps") or 1.5), 1)
             lines.append(
                 f"- {s['product_id']} ({s['display_name']}, {s['contract_type']}): "

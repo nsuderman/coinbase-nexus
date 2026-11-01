@@ -1217,35 +1217,55 @@ class CoinbaseMarketHub:
         product_id: str,
         side: str,
         base_size: float,
+        post_only: bool = True,
+        limit_price: float | None = None,
     ) -> dict[str, Any]:
-        """Submit a real market order to Coinbase Advanced Trade v3 API."""
+        """Submit a real order to Coinbase Advanced Trade v3 API (Post-Only Maker Limit by default, Market IOC for emergency stops)."""
         path = "/api/v3/brokerage/orders"
         token = build_cdp_jwt("POST", path)
         meta = INSTRUMENT_MAP.get(product_id, {})
+        tk = self.tickers.get(product_id, {})
+        side_up = side.upper()
         if meta.get("contract_type") == "PERP_FUTURE":
             size_str = str(max(1, int(round(base_size))))
         else:
             size_str = f"{base_size:.6f}".rstrip("0").rstrip(".")
 
-        payload = {
-            "client_order_id": secrets.token_hex(12),
-            "product_id": product_id,
-            "side": side.upper(),
-            "order_configuration": {
+        passive_px = limit_price or (
+            float(tk.get("best_bid") or tk.get("price") or 0.0)
+            if side_up == "BUY"
+            else float(tk.get("best_ask") or tk.get("price") or 0.0)
+        )
+        if post_only and passive_px > 0:
+            order_config: dict[str, Any] = {
+                "limit_limit_gtc": {
+                    "base_size": size_str,
+                    "limit_price": f"{passive_px:.6f}".rstrip("0").rstrip("."),
+                    "post_only": True,
+                }
+            }
+        else:
+            order_config = {
                 "market_market_ioc": {
                     "base_size": size_str,
                 }
-            },
+            }
+
+        payload = {
+            "client_order_id": secrets.token_hex(12),
+            "product_id": product_id,
+            "side": side_up,
+            "order_configuration": order_config,
         }
-        async with httpx.AsyncClient(timeout=12.0) as client:
-            resp = await client.post(
-                f"{REST_BASE}{path}",
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-            )
+        client = self._get_http_client()
+        resp = await client.post(
+            f"{REST_BASE}{path}",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+        )
         if resp.status_code not in (200, 201):
             raise RuntimeError(
                 f"Coinbase Live Order HTTP {resp.status_code}: {resp.text[:250]}"

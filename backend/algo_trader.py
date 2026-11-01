@@ -437,11 +437,14 @@ class AlgoTraderEngine:
                 conv_score = max(float(spark_conviction or 0.0), float(snap.get("conviction_abs") or 0.0))
                 hmm_conf_val = float(snap.get("hmm_confidence") or 50.0)
                 if conv_score >= 76.0 and hmm_conf_val >= 80.0:
-                    target_notional = round(base_notional * 1.50, 2)  # ~$8,250 max-conviction tier
+                    target_notional = round(base_notional * 1.50, 2)  # ~$8,250 max-conviction tier (CDE Perps)
                 elif conv_score >= 65.0:
-                    target_notional = round(base_notional * 1.09, 2)  # ~$6,000 strong tier
+                    target_notional = round(base_notional * 1.09, 2)  # ~$6,000 strong tier (CDE Perps)
                 else:
                     target_notional = round(base_notional * 0.76, 2)  # ~$4,200 standard tier
+                # Cap Spot-only altcoins at $3,500 so high-fee (2.5-6 bps) long-only Spot never outweighs 1.0 bps CDE Perps
+                if meta["contract_type"] == "SPOT":
+                    target_notional = min(target_notional, 3500.0)
             else:
                 target_notional = base_notional
             contract_size = float(tk.get("contract_size") or meta["contract_size"] or 1.0)
@@ -1258,11 +1261,31 @@ class AlgoTraderEngine:
         at_capacity = len(positions) >= max_pos
         report["at_capacity"] = at_capacity
 
+        recent_closes = [
+            t for t in list_trades(120)
+            if str(t.get("action", "")).startswith("CLOSE_")
+            and "TP" not in str(t.get("rationale", ""))
+            and "Loser Cut" not in str(t.get("rationale", ""))
+        ]
+
         def _in_cooldown(pid: str, root_sym: str | None) -> bool:
-            if now_ts - self.last_closed_by_pid.get(pid, 0.0) < cooldown_sec:
+            eff_cd = max(cooldown_sec, 2700.0)  # Minimum 45m cooldown after a close
+            if now_ts - self.last_closed_by_pid.get(pid, 0.0) < eff_cd:
                 return True
-            if root_sym and now_ts - self.last_closed_by_root.get(root_sym, 0.0) < cooldown_sec:
+            if root_sym and now_ts - self.last_closed_by_root.get(root_sym, 0.0) < eff_cd:
                 return True
+            closes_3h = 0
+            for t in recent_closes:
+                t_pid = t.get("product_id", "")
+                t_root = INSTRUMENT_MAP.get(t_pid, {}).get("root_symbol")
+                if t_pid == pid or (root_sym and t_root == root_sym):
+                    age = now_ts - float(t.get("created_at") or 0.0)
+                    if age < eff_cd:
+                        return True
+                    if age < 10800.0:  # 3-hour window
+                        closes_3h += 1
+                        if closes_3h >= 2:
+                            return True  # Lock out repeat re-entries after 2 exits in 3 hours
             return False
 
         # 2. Annotate every instrument with the gate that would stop it (decision funnel)

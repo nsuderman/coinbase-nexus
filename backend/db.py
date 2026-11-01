@@ -40,7 +40,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "trailing_stop_pct": 1.45,
     "min_alpha_score": 54.0,
     "min_hold_sec": 1800,
-    "symbol_cooldown_sec": 900,
+    "symbol_cooldown_sec": 2700,
     "spark_gate_enabled": True,
     "spark_eval_interval_sec": 90,
     "strategies": {

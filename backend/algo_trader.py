@@ -1322,10 +1322,45 @@ class AlgoTraderEngine:
             report["outcome"] = "Auto-pilot paused — monitoring signals only."
             _finalize_candidates()
             return
-        if at_capacity:
-            report["outcome"] = f"At capacity ({len(positions)}/{max_pos} positions) — no new entries."
-            _finalize_candidates()
-            return
+
+        def _find_rotatable_laggard(incoming_conviction: float) -> dict[str, Any] | None:
+            """When at max capacity, find the weakest stagnant open position to rotate out for a >=64 conviction setup."""
+            if incoming_conviction < 64.0:
+                return None
+            weakest: tuple[float, dict[str, Any], float, float] | None = None
+            for pos in open_by_pid.values():
+                hold_age_s = now_ts - float(pos.get("opened_at") or 0.0)
+                if hold_age_s < 1200.0:  # Minimum 20 minutes hold before rotation
+                    continue
+                entry_px = float(pos["entry_price"])
+                mark_px = float(pos["mark_price"] or entry_px)
+                raw_move_pct = (
+                    ((mark_px - entry_px) / entry_px) * 100.0
+                    if pos["side"] == "LONG"
+                    else ((entry_px - mark_px) / entry_px) * 100.0
+                ) if entry_px > 0 else 0.0
+                sl_px = float(pos.get("stop_loss") or 0.0)
+                already_locked_be = (
+                    pos["id"] in self._scaled_in_ids
+                    or pos["id"] in self._tp1_banked_ids
+                    or (pos["side"] == "LONG" and sl_px >= entry_px)
+                    or (pos["side"] == "SHORT" and 0 < sl_px <= entry_px)
+                )
+                if already_locked_be or raw_move_pct >= 0.40:
+                    continue
+                psnap = quant_engine.snapshots.get(pos["product_id"], {})
+                p_alpha = float(psnap.get("alpha_score") or 0.0)
+                p_hmm = psnap.get("hmm_state", "CHOP")
+                dir_alpha = p_alpha if pos["side"] == "LONG" else -p_alpha
+                if (dir_alpha <= 30.0 or p_hmm == "CHOP") and (incoming_conviction - dir_alpha >= 25.0):
+                    if weakest is None or dir_alpha < weakest[0]:
+                        weakest = (dir_alpha, pos, p_alpha, raw_move_pct)
+            if not weakest:
+                return None
+            _, laggard_pos, lag_alpha, lag_move = weakest
+            laggard_pos["_rot_alpha"] = lag_alpha
+            laggard_pos["_rot_move"] = lag_move
+            return laggard_pos
 
         if (
             last_dec
@@ -1404,8 +1439,25 @@ class AlgoTraderEngine:
                     spark_info["status"] = "COOLDOWN"
                 elif alpha_conflict:
                     spark_info["status"] = "ALPHA_CONFLICT"
+                elif len(open_by_pid) >= max_pos and not _find_rotatable_laggard(abs(cur_alpha)):
+                    spark_info["status"] = "CAPACITY"
                 else:
                     try:
+                        if len(open_by_pid) >= max_pos:
+                            lag = _find_rotatable_laggard(abs(cur_alpha))
+                            if lag:
+                                await self.close_position(
+                                    lag["id"],
+                                    reason=(
+                                        f"Portfolio Opportunity Rotation: replacing stagnant {lag['display_name']} "
+                                        f"(Alpha {lag['_rot_alpha']:+.1f}, {lag['_rot_move']:+.2f}%) with DGX Spark {pid} ({conv:.0f}%)"
+                                    ),
+                                )
+                                open_by_pid.pop(lag["product_id"], None)
+                                lag_root = INSTRUMENT_MAP.get(lag["product_id"], {}).get("root_symbol")
+                                if lag_root:
+                                    open_roots.discard(lag_root)
+                                report["exits"] += 1
                         last_dec["executed"] = 1
                         new_pos = await self.open_position(
                             product_id=pid,
@@ -1428,20 +1480,38 @@ class AlgoTraderEngine:
                         spark_info["status"] = "REJECTED"
                         logger.debug("Spark auto-exec skipped: %s", exc)
 
-        # 4. Execute all eligible quantitative setups concurrently up to max_positions (never miss timing waiting for next cycle)
+        # 4. Execute all eligible quantitative setups concurrently up to max_positions
+        #    (and rotate out stagnant laggards when at capacity if a >=64 conviction setup arrives)
         opened_labels: list[str] = []
         if report["outcome"]:
             opened_labels.append(report["outcome"].rstrip("."))
 
         for cand, status in annotated:
-            if len(open_by_pid) >= max_pos:
-                break
-            if status != "ELIGIBLE":
+            if status not in ("ELIGIBLE", "CAPACITY"):
                 continue
             pid = cand["product_id"]
             root = cand.get("root_symbol")
             if pid in open_by_pid or (root and root in open_roots):
                 continue
+            rotated_from: str | None = None
+            if len(open_by_pid) >= max_pos:
+                lag = _find_rotatable_laggard(float(cand["conviction_abs"]))
+                if not lag:
+                    break
+                await self.close_position(
+                    lag["id"],
+                    reason=(
+                        f"Portfolio Opportunity Rotation: replacing stagnant {lag['display_name']} "
+                        f"(Alpha {lag['_rot_alpha']:+.1f}, {lag['_rot_move']:+.2f}%) with "
+                        f"{cand['display_name']} (Conviction {cand['conviction_abs']:.1f})"
+                    ),
+                )
+                open_by_pid.pop(lag["product_id"], None)
+                lag_root = INSTRUMENT_MAP.get(lag["product_id"], {}).get("root_symbol")
+                if lag_root:
+                    open_roots.discard(lag_root)
+                report["exits"] += 1
+                rotated_from = lag["display_name"]
             try:
                 new_pos = await self.open_position(
                     product_id=pid,
@@ -1455,19 +1525,30 @@ class AlgoTraderEngine:
                 if root:
                     open_roots.add(root)
                 report["executed"] += 1
-                opened_labels.append(
-                    f"Opened {cand['recommended_side']} {cand['display_name']} "
-                    f"({cand['conviction_abs']:.0f} conviction, {cand['dominant_strategy']})"
-                )
+                if rotated_from:
+                    opened_labels.append(
+                        f"Rotated out stagnant {rotated_from} -> Opened {cand['recommended_side']} "
+                        f"{cand['display_name']} ({cand['conviction_abs']:.0f} conviction)"
+                    )
+                else:
+                    opened_labels.append(
+                        f"Opened {cand['recommended_side']} {cand['display_name']} "
+                        f"({cand['conviction_abs']:.0f} conviction, {cand['dominant_strategy']})"
+                    )
             except Exception as exc:
                 status_by_pid[pid] = "REJECTED"
                 logger.debug("Auto trade candidate %s skipped: %s", pid, exc)
 
+        report["at_capacity"] = len(open_by_pid) >= max_pos
         if opened_labels:
             report["outcome"] = " | ".join(opened_labels) + "."
 
         if not report["outcome"]:
-            if macro_hmm == "CHOP":
+            if report["at_capacity"]:
+                report["outcome"] = (
+                    f"At capacity ({len(open_by_pid)}/{max_pos} positions) — monitoring for >=64 conviction rotation upgrades."
+                )
+            elif macro_hmm == "CHOP":
                 report["outcome"] = (
                     "3-State HMM in SIDEWAYS CHOP — standing aside until BULL (Longs) or BEAR (Shorts) regime."
                 )

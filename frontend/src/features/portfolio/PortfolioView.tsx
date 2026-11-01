@@ -313,8 +313,6 @@ export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
         />
       </section>
 
-      <PositionsTable nexus={nexus} />
-
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <Panel
           className="xl:col-span-8"
@@ -393,7 +391,11 @@ export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
             <Stat label="Gross notional" value={formatUsd(p.gross_notional, { compact: true, decimals: 0 })} />
           </div>
         </Panel>
+      </div>
 
+      <PositionsTable nexus={nexus} />
+
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <Panel className="xl:col-span-6" title="PnL by strategy" description="Total Net PnL (Realized + Open uPnL)">
           <PnlBars
             rows={(a?.by_strategy ?? [])

@@ -13,6 +13,8 @@ export const CANDIDATE_STATUS: Record<CandidateStatus, { label: string; tone: To
   ELIGIBLE: { label: 'Eligible', tone: 'accent' },
   BELOW_THRESHOLD: { label: 'Below gate', tone: 'neutral' },
   LOW_LIQUIDITY: { label: 'Wide spread / thin', tone: 'neutral' },
+  REGIME_CHOP: { label: 'HMM Chop · blocked', tone: 'neutral' },
+  REGIME_MISMATCH: { label: 'HMM counter-trend', tone: 'neutral' },
   COOLDOWN: { label: 'Cooldown', tone: 'neutral' },
   IN_POSITION: { label: 'Holding', tone: 'accent' },
   STRATEGY_OFF: { label: 'Strategy off', tone: 'neutral' },
@@ -28,6 +30,12 @@ export const DecisionFunnel: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
   const now = useNow(1000);
   const c = nexus.cycle;
   const universe = c?.universe || nexus.scanner.length || 0;
+  const reg = nexus.regime;
+  const hmmState: 'BULL' | 'CHOP' | 'BEAR' = reg?.hmm_regime || 'CHOP';
+  const probs = reg?.hmm_probs || { bull: 0.25, chop: 0.5, bear: 0.25 };
+  const pBull = Math.round((probs.bull ?? 0.25) * 100);
+  const pChop = Math.round((probs.chop ?? 0.5) * 100);
+  const pBear = Math.max(0, 100 - pBull - pChop);
 
   const steps = c
     ? [
@@ -54,6 +62,34 @@ export const DecisionFunnel: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
         <Empty title="Waiting for the first autonomous cycle" hint="Cycles run every ~5 seconds." />
       ) : (
         <div className="space-y-4">
+          <div className="rounded-md border border-line bg-bg/60 p-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-2xs">
+              <div className="flex items-center gap-1.5">
+                <span className="font-medium text-fg-2">3-State HMM Regime:</span>
+                <Badge tone={hmmState === 'BULL' ? 'up' : hmmState === 'BEAR' ? 'down' : 'warn'}>
+                  {hmmState === 'BULL'
+                    ? 'BULL · Longs only'
+                    : hmmState === 'BEAR'
+                    ? 'BEAR · Shorts only'
+                    : 'SIDEWAYS CHOP · No new trades'}
+                </Badge>
+              </div>
+              <span className="num text-fg-3">
+                ER {(reg?.efficiency_ratio ?? 0.2).toFixed(2)} · Bull {reg?.bullish_count ?? 0} / Chop {reg?.neutral_count ?? 0} / Bear {reg?.bearish_count ?? 0}
+              </span>
+            </div>
+            <div className="mt-2 flex h-2 w-full overflow-hidden rounded-sm bg-white/[0.04]">
+              <div className="bg-up transition-all duration-500" style={{ width: `${pBull}%` }} title={`P(Bull) = ${pBull}%`} />
+              <div className="bg-warn/60 transition-all duration-500" style={{ width: `${pChop}%` }} title={`P(Chop) = ${pChop}%`} />
+              <div className="bg-down transition-all duration-500" style={{ width: `${pBear}%` }} title={`P(Bear) = ${pBear}%`} />
+            </div>
+            <div className="mt-1 flex justify-between text-2xs text-fg-3 num">
+              <span className="text-up">P(Bull) {pBull}%</span>
+              <span className="text-warn">P(Chop) {pChop}%</span>
+              <span className="text-down">P(Bear) {pBear}%</span>
+            </div>
+          </div>
+
           <div className="space-y-2">
             {steps.map((s) => (
               <div key={s.label} className="grid grid-cols-[116px_1fr_28px] items-center gap-2.5 sm:grid-cols-[132px_1fr_28px] sm:gap-3">

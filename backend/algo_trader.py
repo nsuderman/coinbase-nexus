@@ -729,9 +729,10 @@ class AlgoTraderEngine:
         min_hold_sec = float(self.config.get("min_hold_sec") or 300.0)
         cooldown_sec = float(self.config.get("symbol_cooldown_sec") or 180.0)
 
-        # 1. Check open positions for quantitative signal reversal exit
+        # 1. Check open positions for quantitative signal reversal, HMM regime flip, or sideways zombie chop
         #    Require minimum hold duration (default 5m) and strong opposing conviction
         #    so AI and mean-reversion trades aren't whipsawed out for taker fees seconds after entry.
+        macro_hmm = quant_engine.market_regime_summary.get("hmm_regime", "CHOP")
         if auto_on:
             for pos in positions:
                 hold_age_s = now_ts - float(pos.get("opened_at") or 0.0)
@@ -741,6 +742,10 @@ class AlgoTraderEngine:
                 if not snap:
                     continue
                 alpha = float(snap["alpha_score"])
+                pos_hmm = snap.get("hmm_state", "CHOP")
+                pos_hmm_conf = float(snap.get("hmm_confidence") or 50.0)
+                pos_er = float(snap.get("efficiency_ratio") or 0.25)
+                upnl_pct = abs(float(pos.get("unrealized_pnl_pct") or 0.0))
                 rev_thresh = (
                     66.0
                     if pos.get("strategy_id") in ("SPARK_NEURAL_ALPHA", "ZSCORE_STAT_ARB")
@@ -756,6 +761,24 @@ class AlgoTraderEngine:
                     await self.close_position(
                         pos["id"],
                         reason=f"Quant Alpha Reversal ({alpha:+.1f} Strong Long flip after {int(hold_age_s)}s)",
+                    )
+                    report["exits"] += 1
+                elif pos["side"] == "LONG" and pos_hmm == "BEAR" and pos_hmm_conf >= 62.0:
+                    await self.close_position(
+                        pos["id"],
+                        reason=f"HMM Regime Flip to BEAR ({pos_hmm_conf:.0f}% conf, ER={pos_er:.2f} after {int(hold_age_s)}s)",
+                    )
+                    report["exits"] += 1
+                elif pos["side"] == "SHORT" and pos_hmm == "BULL" and pos_hmm_conf >= 62.0:
+                    await self.close_position(
+                        pos["id"],
+                        reason=f"HMM Regime Flip to BULL ({pos_hmm_conf:.0f}% conf, ER={pos_er:.2f} after {int(hold_age_s)}s)",
+                    )
+                    report["exits"] += 1
+                elif hold_age_s >= 1500.0 and pos_hmm == "CHOP" and pos_er < 0.22 and upnl_pct < 0.95:
+                    await self.close_position(
+                        pos["id"],
+                        reason=f"HMM Sideways Chop Time-Stop (CHOP {pos_hmm_conf:.0f}%, ER={pos_er:.2f} after {int(hold_age_s // 60)}m)",
                     )
                     report["exits"] += 1
             positions = list_positions()
@@ -807,22 +830,38 @@ class AlgoTraderEngine:
                     else (qvol < 2_500_000 or spread > 12.0)
                 )
             )
+            cand_hmm = cand.get("hmm_state", "CHOP")
+            cand_hmm_conf = float(cand.get("hmm_confidence") or 50.0)
+            cand_er = float(cand.get("efficiency_ratio") or 0.20)
+            in_chop = (
+                cand_hmm == "CHOP"
+                or cand_er < 0.25
+                or (macro_hmm == "CHOP" and (cand_hmm_conf < 70.0 or cand_er < 0.34))
+            )
+            regime_mismatch = (
+                (side == "LONG" and (cand_hmm != "BULL" or macro_hmm == "BEAR"))
+                or (side == "SHORT" and (cand_hmm != "BEAR" or macro_hmm == "BULL"))
+            )
             if cand["price"] <= 0:
                 status = "NO_PRICE"
-            elif cand["conviction_abs"] < min_alpha:
-                status = "BELOW_THRESHOLD"
             elif illiquid:
                 status = "LOW_LIQUIDITY"
+            elif side == "SHORT" and cand["contract_type"] == "SPOT":
+                status = "SPOT_NO_SHORT"
+            elif cand["contract_type"] == "SPOT" and not allow_spot:
+                status = "SPOT_DISABLED"
+            elif cand["conviction_abs"] < min_alpha:
+                status = "BELOW_THRESHOLD"
+            elif in_chop:
+                status = "REGIME_CHOP"
+            elif regime_mismatch:
+                status = "REGIME_MISMATCH"
             elif cand["product_id"] in open_by_pid or cand["root_symbol"] in open_roots:
                 status = "IN_POSITION"
             elif _in_cooldown(cand["product_id"], cand["root_symbol"]):
                 status = "COOLDOWN"
             elif not strats.get(strat_id, {}).get("enabled", True):
                 status = "STRATEGY_OFF"
-            elif side == "SHORT" and cand["contract_type"] == "SPOT":
-                status = "SPOT_NO_SHORT"
-            elif cand["contract_type"] == "SPOT" and not allow_spot:
-                status = "SPOT_DISABLED"
             elif not auto_on:
                 status = "PAUSED"
             elif at_capacity:
@@ -840,7 +879,14 @@ class AlgoTraderEngine:
         status_by_pid = {c["product_id"]: s for c, s in annotated}
 
         def _finalize_candidates() -> None:
-            ranked = sorted(annotated, key=lambda cs: cs[0]["conviction_abs"], reverse=True)[:10]
+            ranked = sorted(
+                annotated,
+                key=lambda cs: (
+                    0 if cs[1] in ("LOW_LIQUIDITY", "SPOT_NO_SHORT", "NO_PRICE") else 1,
+                    cs[0]["conviction_abs"],
+                ),
+                reverse=True,
+            )[:10]
             report["candidates"] = [
                 {
                     "product_id": c["product_id"],
@@ -917,6 +963,18 @@ class AlgoTraderEngine:
                 snap_cur = quant_engine.snapshots.get(pid, {})
                 cur_alpha = float(snap_cur.get("alpha_score") or 0.0)
                 cur_z = float(snap_cur.get("z_score") or 0.0)
+                cur_hmm = snap_cur.get("hmm_state", "CHOP")
+                cur_er = float(snap_cur.get("efficiency_ratio") or 0.20)
+                cur_hmm_conf = float(snap_cur.get("hmm_confidence") or 50.0)
+                spark_in_chop = (
+                    cur_hmm == "CHOP"
+                    or cur_er < 0.25
+                    or (macro_hmm == "CHOP" and (cur_hmm_conf < 70.0 or cur_er < 0.34))
+                )
+                spark_regime_mismatch = (
+                    (act == "LONG" and (cur_hmm != "BULL" or macro_hmm == "BEAR"))
+                    or (act == "SHORT" and (cur_hmm != "BEAR" or macro_hmm == "BULL"))
+                )
                 alpha_conflict = (
                     (act == "LONG" and cur_alpha <= -35.0 and cur_z > -2.2)
                     or (act == "SHORT" and cur_alpha >= 35.0 and cur_z < 2.2)
@@ -925,6 +983,10 @@ class AlgoTraderEngine:
                     spark_info["status"] = "BELOW_THRESHOLD"
                 elif status_by_pid.get(pid) == "LOW_LIQUIDITY":
                     spark_info["status"] = "LOW_LIQUIDITY"
+                elif spark_in_chop:
+                    spark_info["status"] = "REGIME_CHOP"
+                elif spark_regime_mismatch:
+                    spark_info["status"] = "REGIME_MISMATCH"
                 elif pid in open_by_pid or root in open_roots:
                     spark_info["status"] = "IN_POSITION"
                 elif _in_cooldown(pid, root):

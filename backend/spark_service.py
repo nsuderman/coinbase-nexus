@@ -191,11 +191,21 @@ class DGXSparkService:
         if not quant_engine.snapshots:
             quant_engine.compute_all()
         all_snaps = list(quant_engine.snapshots.values())
+        macro_hmm = quant_engine.market_regime_summary.get("hmm_regime", "CHOP")
+        hmm_probs = quant_engine.market_regime_summary.get("hmm_probs") or {"bull": 0.25, "chop": 0.50, "bear": 0.25}
         liquid_snaps = [
             s
             for s in all_snaps
             if s.get("has_live_bbo")
             and s.get("has_real_candles")
+            and s.get("hmm_state") in ("BULL", "BEAR")
+            and float(s.get("efficiency_ratio") or 0.0) >= 0.25
+            and not (
+                macro_hmm == "CHOP"
+                and (float(s.get("hmm_confidence") or 0.0) < 70.0 or float(s.get("efficiency_ratio") or 0.0) < 0.34)
+            )
+            and not (s.get("recommended_side") == "LONG" and (s.get("hmm_state") != "BULL" or macro_hmm == "BEAR"))
+            and not (s.get("recommended_side") == "SHORT" and (s.get("hmm_state") != "BEAR" or macro_hmm == "BULL"))
             and (
                 (
                     s.get("contract_type") in ("PERP_FUTURE", "DATED_FUTURE")
@@ -219,8 +229,9 @@ class DGXSparkService:
         positions = list_positions()
 
         lines = [
-            f"GLOBAL REGIME: {quant_engine.market_regime_summary.get('global_regime')} "
-            f"(Avg RV={quant_engine.market_regime_summary.get('avg_volatility_ann_pct')}%)",
+            f"GLOBAL REGIME: {quant_engine.market_regime_summary.get('global_regime')} | "
+            f"3-State HMM={macro_hmm} (P_BULL={hmm_probs.get('bull', 0):.2f}, P_CHOP={hmm_probs.get('chop', 0):.2f}, P_BEAR={hmm_probs.get('bear', 0):.2f}, "
+            f"Macro_ER={quant_engine.market_regime_summary.get('efficiency_ratio', 0.2):.2f}, Avg_RV={quant_engine.market_regime_summary.get('avg_volatility_ann_pct')}%)",
             "FEE & SLIPPAGE SCHEDULE: CDE Perp Futures = 4.0 bps/leg (8.0 bps round-trip) + live spread_bps; Spot = 6.0 bps/leg (12.0 bps round-trip) + live spread_bps. Note: Off-chain Coinbase CLOB execution incurs 0 blockchain gas fees, only exchange taker fees + spread.",
             "TOP LIVE COINBASE DERIVATIVES & SPOT QUANT SETUPS:",
         ]
@@ -229,6 +240,7 @@ class DGXSparkService:
             rt_total_hurdle_bps = round(rt_fee_bps + float(s.get("spread_bps") or 1.5), 1)
             lines.append(
                 f"- {s['product_id']} ({s['display_name']}, {s['contract_type']}): "
+                f"HMM={s.get('hmm_state', 'CHOP')} ({s.get('hmm_confidence', 50):.0f}% conf, ER={s.get('efficiency_ratio', 0.2):.2f}), "
                 f"Price=${s['price']:.4g}, 24h={s['change_24h_pct']:+.2f}%, "
                 f"5mVel={s['velocity_5m_pct']:+.2f}%, RV={s['realized_vol_ann_pct']:.1f}%, "
                 f"Z={s['z_score']:+.2f}σ, RSI={s['rsi_14']:.1f}, OBI={s['obi_pct']:+.1f}%, "
@@ -288,6 +300,9 @@ class DGXSparkService:
             "Futures (CDE contracts that can go LONG or SHORT with leverage) and Spot pairs.\n"
             "Prefer Perpetual Futures (product_id ending in -CDE) when recommending SHORT or leveraged LONG trades, "
             "as they have lower round-trip taker fees (8 bps vs 12 bps on Spot) and 0 on-chain gas fees.\n"
+            "HMM REGIME DIRECTIONAL RULE: Never trade sideways chop. ONLY recommend LONG if the instrument's HMM=BULL "
+            "(and Global 3-State HMM is not BEAR), and ONLY recommend SHORT if the instrument's HMM=BEAR (and Global 3-State HMM is not BULL). "
+            "If all candidates are in HMM=CHOP or Efficiency Ratio (ER) < 0.25, output action: HOLD.\n"
             "FEE HURDLE RULE: Only recommend LONG or SHORT if expected target move (take_profit_pct) is at least "
             "5x the instrument's RT_Fee+Spread_Hurdle; otherwise output HOLD.\n"
             "Respond ONLY with a single valid JSON object (no markdown fences) matching this exact schema:\n"

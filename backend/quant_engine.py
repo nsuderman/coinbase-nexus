@@ -38,16 +38,85 @@ def _clamp(val: float, lo: float = -100.0, hi: float = 100.0) -> float:
     return max(lo, min(hi, val))
 
 
+def _compute_efficiency_ratio(closes: list[float], period: int = 20) -> float:
+    """Kaufman Efficiency Ratio (0 = pure sideways chop, 1 = pure directional trend)."""
+    win = closes[-(period + 1) :] if len(closes) >= period + 1 else closes
+    if len(win) < 4:
+        return 0.20
+    net_move = abs(win[-1] - win[0])
+    path_len = sum(abs(win[i] - win[i - 1]) for i in range(1, len(win)))
+    if path_len <= 1e-12:
+        return 0.15
+    return max(0.0, min(1.0, net_move / path_len))
+
+
+def _gauss_ll(x: float, mu: float, sigma: float) -> float:
+    z = (x - mu) / max(sigma, 1e-6)
+    return -0.5 * z * z - math.log(max(sigma, 1e-6))
+
+
+def _hmm_forward_step(
+    prior: tuple[float, float, float],
+    drift_norm: float,
+    er: float,
+    flow_norm: float,
+) -> tuple[float, float, float]:
+    """3-State Gaussian HMM forward filter over (BULL, CHOP, BEAR).
+
+    States:
+      0 = BULL (positive drift, high efficiency ratio, positive orderflow)
+      1 = CHOP (near-zero drift, low efficiency ratio / sideways oscillation)
+      2 = BEAR (negative drift, high efficiency ratio, negative orderflow)
+    """
+    # Sticky transition matrix A[from][to] so regimes persist across micro-ticks
+    A = (
+        (0.88, 0.10, 0.02),
+        (0.07, 0.86, 0.07),
+        (0.02, 0.10, 0.88),
+    )
+    pred = [
+        prior[0] * A[0][k] + prior[1] * A[1][k] + prior[2] * A[2][k]
+        for k in range(3)
+    ]
+    # Emission log-likelihoods for (drift_norm in [-3,3], er in [0,1], flow_norm in [-1,1])
+    ll_bull = (
+        _gauss_ll(drift_norm, 1.10, 0.80)
+        + _gauss_ll(er, 0.52, 0.22)
+        + _gauss_ll(flow_norm, 0.40, 0.42)
+    )
+    ll_chop = (
+        _gauss_ll(drift_norm, 0.00, 0.50)
+        + _gauss_ll(er, 0.16, 0.14)
+        + _gauss_ll(flow_norm, 0.00, 0.35)
+    )
+    ll_bear = (
+        _gauss_ll(drift_norm, -1.10, 0.80)
+        + _gauss_ll(er, 0.52, 0.22)
+        + _gauss_ll(flow_norm, -0.40, 0.42)
+    )
+    lls = (ll_bull, ll_chop, ll_bear)
+    max_ll = max(lls)
+    unnorm = [max(1e-9, pred[k]) * math.exp(lls[k] - max_ll) for k in range(3)]
+    total = sum(unnorm) or 1.0
+    return (unnorm[0] / total, unnorm[1] / total, unnorm[2] / total)
+
+
 class QuantEngine:
     """Computes real-time quantitative indicators, volatility rankings, and Long/Short signals."""
 
     def __init__(self) -> None:
         self.snapshots: dict[str, dict[str, Any]] = {}
+        self._hmm_posteriors: dict[str, tuple[float, float, float]] = {}
+        self._global_hmm_posterior: tuple[float, float, float] = (0.25, 0.50, 0.25)
         self.last_compute_ts: float = 0.0
         self.compute_count: int = 0
         self.compute_duration_ms: float = 1.2
         self.market_regime_summary: dict[str, Any] = {
             "global_regime": "INITIALIZING",
+            "hmm_regime": "CHOP",
+            "hmm_confidence": 50.0,
+            "hmm_probs": {"bull": 0.25, "chop": 0.50, "bear": 0.25},
+            "efficiency_ratio": 0.20,
             "avg_volatility_ann_pct": 0.0,
             "bullish_count": 0,
             "bearish_count": 0,
@@ -71,40 +140,100 @@ class QuantEngine:
             reverse=True,
         )
 
-        # Compute global market regime summary
+        # Compute global market regime summary + 3-State Macro HMM (BULL / CHOP / BEAR)
         vols = [r["realized_vol_ann_pct"] for r in results if r["price"] > 0]
         avg_vol = sum(vols) / len(vols) if vols else 0.0
-        bulls = sum(1 for r in results if r["alpha_score"] >= 22)
-        bears = sum(1 for r in results if r["alpha_score"] <= -22)
+        bulls = sum(1 for r in results if r["hmm_state"] == "BULL")
+        bears = sum(1 for r in results if r["hmm_state"] == "BEAR")
         neutrals = len(results) - bulls - bears
 
         perps = [r for r in results if r["contract_type"] == "PERP_FUTURE"]
-        long_candidates = sorted(
-            perps or results, key=lambda r: r["alpha_score"], reverse=True
-        )
-        short_candidates = sorted(
-            perps or results, key=lambda r: r["alpha_score"]
-        )
+        liquid_perps = [
+            r
+            for r in perps
+            if r.get("category") in ("Crypto Perp", "Macro / Index Perp") and r["price"] > 0
+        ] or perps or results
 
-        if avg_vol > 65.0:
+        # Macro HMM observation vector anchored to BTC/ETH + liquid Perp breadth & Efficiency Ratio
+        btc_snap = self.snapshots.get("BIP-20DEC30-CDE") or self.snapshots.get("BTC-USD")
+        eth_snap = self.snapshots.get("ETP-20DEC30-CDE") or self.snapshots.get("ETH-USD")
+        anchor_snaps = [s for s in (btc_snap, eth_snap) if s] or liquid_perps[:4]
+        anchor_drift = (
+            sum(
+                _clamp(
+                    (s["ema_trend_bps"] / 14.0)
+                    + (s["velocity_15m_pct"] * 1.1)
+                    + (s["change_24h_pct"] / 3.5),
+                    -3.0,
+                    3.0,
+                )
+                for s in anchor_snaps
+            )
+            / len(anchor_snaps)
+            if anchor_snaps
+            else 0.0
+        )
+        p_bull_cnt = sum(1 for r in liquid_perps if r["hmm_state"] == "BULL")
+        p_bear_cnt = sum(1 for r in liquid_perps if r["hmm_state"] == "BEAR")
+        breadth_skew = (p_bull_cnt - p_bear_cnt) / max(1, len(liquid_perps))
+        macro_drift = _clamp(anchor_drift * 0.55 + breadth_skew * 2.4 * 0.45, -3.0, 3.0)
+        macro_er = (
+            sum(r["efficiency_ratio"] for r in liquid_perps) / len(liquid_perps)
+            if liquid_perps
+            else 0.22
+        )
+        macro_flow = _clamp(
+            sum((r["obi_pct"] * 0.55 + r["tape_delta_pct"] * 0.45) / 55.0 for r in liquid_perps)
+            / max(1, len(liquid_perps)),
+            -1.0,
+            1.0,
+        )
+        g_bull, g_chop, g_bear = _hmm_forward_step(
+            self._global_hmm_posterior, macro_drift, macro_er, macro_flow
+        )
+        self._global_hmm_posterior = (g_bull, g_chop, g_bear)
+
+        if g_bull >= 0.48 and g_bull > g_bear and macro_er >= 0.23:
+            hmm_regime = "BULL"
+            hmm_conf = round(g_bull * 100.0, 1)
             global_regime = (
-                "HIGH-VOL BULL EXPANSION"
-                if bulls > bears
-                else "HIGH-VOL BEAR CASCADE"
-                if bears > bulls
-                else "HIGH-VOL TWO-WAY DISPERSION"
+                f"HMM BULL REGIME ({hmm_conf:.0f}%)"
+                if avg_vol <= 65.0
+                else f"HMM HIGH-VOL BULL ({hmm_conf:.0f}%)"
+            )
+        elif g_bear >= 0.48 and g_bear > g_bull and macro_er >= 0.23:
+            hmm_regime = "BEAR"
+            hmm_conf = round(g_bear * 100.0, 1)
+            global_regime = (
+                f"HMM BEAR REGIME ({hmm_conf:.0f}%)"
+                if avg_vol <= 65.0
+                else f"HMM HIGH-VOL BEAR ({hmm_conf:.0f}%)"
             )
         else:
-            global_regime = (
-                "DIRECTIONAL BULL DRIFT"
-                if bulls > bears + 2
-                else "DIRECTIONAL BEAR PRESSURE"
-                if bears > bulls + 2
-                else "STAT-ARB ROTATION / DISPERSION"
-            )
+            hmm_regime = "CHOP"
+            hmm_conf = round(max(g_chop, 1.0 - max(g_bull, g_bear)) * 100.0, 1)
+            global_regime = f"HMM SIDEWAYS CHOP ({hmm_conf:.0f}%)"
+
+        long_candidates = sorted(
+            [r for r in (perps or results) if r["hmm_state"] == "BULL"] or (perps or results),
+            key=lambda r: r["alpha_score"],
+            reverse=True,
+        )
+        short_candidates = sorted(
+            [r for r in (perps or results) if r["hmm_state"] == "BEAR"] or (perps or results),
+            key=lambda r: r["alpha_score"],
+        )
 
         self.market_regime_summary = {
             "global_regime": global_regime,
+            "hmm_regime": hmm_regime,
+            "hmm_confidence": hmm_conf,
+            "hmm_probs": {
+                "bull": round(g_bull, 3),
+                "chop": round(g_chop, 3),
+                "bear": round(g_bear, 3),
+            },
+            "efficiency_ratio": round(macro_er, 3),
             "avg_volatility_ann_pct": round(avg_vol, 1),
             "bullish_count": bulls,
             "bearish_count": bears,
@@ -332,7 +461,34 @@ class QuantEngine:
         funding_bps_hr = funding_rate * 10000.0
         funding_apr_pct = funding_rate * 24.0 * 365.0 * 100.0
 
-        # 8. Multi-Factor Directional Alpha Scoring (-100 to +100)
+        # 8. 3-State Gaussian HMM Regime Filter (BULL / CHOP / BEAR) + Efficiency Ratio
+        er_20 = _compute_efficiency_ratio(closes, 20)
+        drift_norm = _clamp(
+            (ema_trend_bps / 12.0)
+            + (vel_15m * 1.25)
+            + (vel_5m * 1.45)
+            + (vwap_dev_pct * 0.85),
+            -3.0,
+            3.0,
+        )
+        flow_norm = _clamp((obi_pct * 0.55 + tape_delta_pct * 0.45) / 55.0, -1.0, 1.0)
+        prior_hmm = self._hmm_posteriors.get(pid, (0.25, 0.50, 0.25))
+        p_bull, p_chop, p_bear = _hmm_forward_step(prior_hmm, drift_norm, er_20, flow_norm)
+        self._hmm_posteriors[pid] = (p_bull, p_chop, p_bear)
+
+        if p_bull >= 0.50 and p_bull > p_bear and er_20 >= 0.25 and drift_norm > 0.12:
+            hmm_state = "BULL"
+            hmm_confidence = round(p_bull * 100.0, 1)
+        elif p_bear >= 0.50 and p_bear > p_bull and er_20 >= 0.25 and drift_norm < -0.12:
+            hmm_state = "BEAR"
+            hmm_confidence = round(p_bear * 100.0, 1)
+        else:
+            hmm_state = "CHOP"
+            hmm_confidence = round(
+                max(p_chop, 0.52 + max(0.0, 0.25 - er_20) * 1.6) * 100.0, 1
+            )
+
+        # 9. Multi-Factor Directional Alpha Scoring (-100 to +100)
         f_momentum = _clamp(
             vel_5m * 38.0 + vel_15m * 16.0 + ema_trend_bps * 1.4 + macd_hist_bps * 3.5
         )
@@ -393,18 +549,17 @@ class QuantEngine:
                 + f_tape * 0.22
                 + f_zscore * 0.14
             )
-            if realized_vol_ann >= 50.0 and abs(alpha_raw) >= 35.0:
-                regime = "VOL_BREAKOUT_UP" if alpha_raw > 0 else "VOL_BREAKOUT_DOWN"
-            elif alpha_raw >= 25.0:
-                regime = "TRENDING_BULL"
-            elif alpha_raw <= -25.0:
-                regime = "TRENDING_BEAR"
+            if hmm_state == "BULL":
+                regime = "VOL_BREAKOUT_UP" if realized_vol_ann >= 50.0 and alpha_raw >= 35.0 else "TRENDING_BULL"
+            elif hmm_state == "BEAR":
+                regime = "VOL_BREAKOUT_DOWN" if realized_vol_ann >= 50.0 and alpha_raw <= -35.0 else "TRENDING_BEAR"
             else:
                 regime = "BALANCED_RANGE"
 
-        # Amplify slightly for high-volatility derivatives where opportunity is richest
-        vol_mult = 1.0 + min(0.28, (realized_vol_ann / 180.0))
-        alpha_score = round(_clamp(alpha_raw * vol_mult), 1)
+        # Dampen raw alpha when HMM detects sideways CHOP so noise doesn't masquerade as high conviction
+        chop_dampener = 0.68 if hmm_state == "CHOP" else (1.0 + min(0.18, (er_20 - 0.25) * 0.35))
+        vol_mult = 1.0 + min(0.22, (realized_vol_ann / 200.0))
+        alpha_score = round(_clamp(alpha_raw * vol_mult * chop_dampener), 1)
         conviction_abs = round(abs(alpha_score), 1)
 
         if alpha_score >= 58.0:
@@ -482,6 +637,14 @@ class QuantEngine:
             "recommended_side": recommended_side,
             "dominant_strategy": dominant_strategy,
             "regime": regime,
+            "hmm_state": hmm_state,
+            "hmm_confidence": hmm_confidence,
+            "hmm_probs": {
+                "bull": round(p_bull, 3),
+                "chop": round(p_chop, 3),
+                "bear": round(p_bear, 3),
+            },
+            "efficiency_ratio": round(er_20, 3),
             "quant_summary": quant_summary,
             "factors": {
                 "momentum_impulse": round(f_momentum, 1),

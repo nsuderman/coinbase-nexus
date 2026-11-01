@@ -67,6 +67,10 @@ export interface InstrumentSnapshot {
   recommended_side: 'LONG' | 'SHORT';
   dominant_strategy: string;
   regime: string;
+  hmm_state?: 'BULL' | 'CHOP' | 'BEAR';
+  hmm_confidence?: number;
+  hmm_probs?: { bull: number; chop: number; bear: number };
+  efficiency_ratio?: number;
   quant_summary: string;
   factors: QuantFactors;
   updated_at: number;
@@ -314,6 +318,8 @@ export type CandidateStatus =
   | 'ELIGIBLE'
   | 'BELOW_THRESHOLD'
   | 'LOW_LIQUIDITY'
+  | 'REGIME_CHOP'
+  | 'REGIME_MISMATCH'
   | 'COOLDOWN'
   | 'IN_POSITION'
   | 'STRATEGY_OFF'

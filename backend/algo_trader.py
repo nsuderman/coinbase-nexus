@@ -763,22 +763,16 @@ class AlgoTraderEngine:
                         reason=f"Quant Alpha Reversal ({alpha:+.1f} Strong Long flip after {int(hold_age_s)}s)",
                     )
                     report["exits"] += 1
-                elif pos["side"] == "LONG" and pos_hmm == "BEAR" and pos_hmm_conf >= 62.0:
+                elif pos["side"] == "LONG" and pos_hmm == "BEAR" and pos_hmm_conf >= 70.0 and pos_er >= 0.30:
                     await self.close_position(
                         pos["id"],
                         reason=f"HMM Regime Flip to BEAR ({pos_hmm_conf:.0f}% conf, ER={pos_er:.2f} after {int(hold_age_s)}s)",
                     )
                     report["exits"] += 1
-                elif pos["side"] == "SHORT" and pos_hmm == "BULL" and pos_hmm_conf >= 62.0:
+                elif pos["side"] == "SHORT" and pos_hmm == "BULL" and pos_hmm_conf >= 70.0 and pos_er >= 0.30:
                     await self.close_position(
                         pos["id"],
                         reason=f"HMM Regime Flip to BULL ({pos_hmm_conf:.0f}% conf, ER={pos_er:.2f} after {int(hold_age_s)}s)",
-                    )
-                    report["exits"] += 1
-                elif hold_age_s >= 3600.0 and pos_hmm == "CHOP" and pos_er < 0.22 and upnl_pct < 0.95:
-                    await self.close_position(
-                        pos["id"],
-                        reason=f"HMM Sideways Chop Time-Stop (CHOP {pos_hmm_conf:.0f}%, ER={pos_er:.2f} after {int(hold_age_s // 60)}m)",
                     )
                     report["exits"] += 1
             positions = list_positions()
@@ -836,8 +830,8 @@ class AlgoTraderEngine:
             cand_rsi = float(cand.get("rsi_14") or 50.0)
             cand_z = float(cand.get("z_score") or 0.0)
             exhausted = (
-                (side == "LONG" and (cand_rsi > 70.0 or cand_z > 1.80))
-                or (side == "SHORT" and (cand_rsi < 30.0 or cand_z < -1.80))
+                (side == "LONG" and (cand_rsi > 63.0 or cand_z > 1.15))
+                or (side == "SHORT" and (cand_rsi < 37.0 or cand_z < -1.15))
             )
             in_chop = (
                 cand_hmm == "CHOP"
@@ -976,8 +970,8 @@ class AlgoTraderEngine:
                 cur_hmm_conf = float(snap_cur.get("hmm_confidence") or 50.0)
                 cur_rsi = float(snap_cur.get("rsi_14") or 50.0)
                 spark_exhausted = (
-                    (act == "LONG" and (cur_rsi > 70.0 or cur_z > 1.80))
-                    or (act == "SHORT" and (cur_rsi < 30.0 or cur_z < -1.80))
+                    (act == "LONG" and (cur_rsi > 63.0 or cur_z > 1.15))
+                    or (act == "SHORT" and (cur_rsi < 37.0 or cur_z < -1.15))
                 )
                 spark_in_chop = (
                     cur_hmm == "CHOP"
@@ -991,10 +985,10 @@ class AlgoTraderEngine:
                     or spark_exhausted
                 )
                 alpha_conflict = (
-                    (act == "LONG" and cur_alpha <= -35.0 and cur_z > -2.2)
-                    or (act == "SHORT" and cur_alpha >= 35.0 and cur_z < 2.2)
+                    (act == "LONG" and cur_alpha < min_alpha)
+                    or (act == "SHORT" and cur_alpha > -min_alpha)
                 )
-                if conv < max(58.0, min_alpha):
+                if conv < max(58.0, min_alpha) or abs(cur_alpha) < min_alpha:
                     spark_info["status"] = "BELOW_THRESHOLD"
                 elif status_by_pid.get(pid) == "LOW_LIQUIDITY":
                     spark_info["status"] = "LOW_LIQUIDITY"

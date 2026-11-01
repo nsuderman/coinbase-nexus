@@ -198,6 +198,7 @@ class DGXSparkService:
             for s in all_snaps
             if s.get("has_live_bbo")
             and s.get("has_real_candles")
+            and float(s.get("conviction_abs") or 0.0) >= 54.0
             and s.get("hmm_state") in ("BULL", "BEAR")
             and float(s.get("efficiency_ratio") or 0.0) >= 0.28
             and float(s.get("hmm_confidence") or 0.0) >= 60.0
@@ -207,8 +208,8 @@ class DGXSparkService:
             )
             and not (s.get("recommended_side") == "LONG" and (s.get("hmm_state") != "BULL" or macro_hmm == "BEAR"))
             and not (s.get("recommended_side") == "SHORT" and (s.get("hmm_state") != "BEAR" or macro_hmm == "BULL"))
-            and not (s.get("recommended_side") == "LONG" and (float(s.get("rsi_14") or 50.0) > 70.0 or float(s.get("z_score") or 0.0) > 1.80))
-            and not (s.get("recommended_side") == "SHORT" and (float(s.get("rsi_14") or 50.0) < 30.0 or float(s.get("z_score") or 0.0) < -1.80))
+            and not (s.get("recommended_side") == "LONG" and (float(s.get("rsi_14") or 50.0) > 63.0 or float(s.get("z_score") or 0.0) > 1.15))
+            and not (s.get("recommended_side") == "SHORT" and (float(s.get("rsi_14") or 50.0) < 37.0 or float(s.get("z_score") or 0.0) < -1.15))
             and (
                 (
                     s.get("contract_type") in ("PERP_FUTURE", "DATED_FUTURE")
@@ -226,8 +227,7 @@ class DGXSparkService:
                 )
             )
         ]
-        ranked = liquid_snaps if liquid_snaps else all_snaps
-        ranked.sort(key=lambda x: x["conviction_abs"], reverse=True)
+        ranked = sorted(liquid_snaps, key=lambda x: x["conviction_abs"], reverse=True)
         top_setups = ranked[:8]
         positions = list_positions()
 
@@ -238,6 +238,10 @@ class DGXSparkService:
             "FEE & SLIPPAGE SCHEDULE: CDE Perp Futures = 4.0 bps/leg (8.0 bps round-trip) + live spread_bps; Spot = 6.0 bps/leg (12.0 bps round-trip) + live spread_bps. Note: Off-chain Coinbase CLOB execution incurs 0 blockchain gas fees, only exchange taker fees + spread.",
             "TOP LIVE COINBASE DERIVATIVES & SPOT QUANT SETUPS:",
         ]
+        if not top_setups:
+            lines.append(
+                "- None currently passing the >= 54 Alpha + 1h HMM + 15m Pullback Band gates (Output action: HOLD on BIP-20DEC30-CDE)."
+            )
         for s in top_setups:
             rt_fee_bps = 8.0 if s["contract_type"] == "PERP_FUTURE" else 12.0
             rt_total_hurdle_bps = round(rt_fee_bps + float(s.get("spread_bps") or 1.5), 1)

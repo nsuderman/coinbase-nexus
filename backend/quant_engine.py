@@ -609,13 +609,13 @@ class QuantEngine:
             else:
                 regime = "BALANCED_RANGE"
 
-        # Dampen raw alpha when HMM detects sideways CHOP or when 15m RSI/Z-score is already exhausted
-        # (prevents shorting oversold bottoms like RSI < 28 or buying overbought tops like RSI > 72)
+        # Dampen raw alpha when HMM detects sideways CHOP or when 15m RSI/Z-score is stretched
+        # (prevents buying stretched tops Z > +1.15 / RSI > 63 or shorting stretched bottoms Z < -1.15 / RSI < 37)
         exhaustion_mult = 1.0
-        if alpha_raw < 0 and (rsi_14 < 28.0 or z_score < -1.85):
-            exhaustion_mult = 0.48
-        elif alpha_raw > 0 and (rsi_14 > 72.0 or z_score > 1.85):
-            exhaustion_mult = 0.48
+        if alpha_raw < 0 and (rsi_14 < 37.0 or z_score < -1.15):
+            exhaustion_mult = 0.45
+        elif alpha_raw > 0 and (rsi_14 > 63.0 or z_score > 1.15):
+            exhaustion_mult = 0.45
         chop_dampener = 0.65 if hmm_state == "CHOP" else (1.0 + min(0.18, (er_20 - 0.25) * 0.35))
         vol_mult = 1.0 + min(0.20, (realized_vol_ann / 220.0))
         alpha_score = round(_clamp(alpha_raw * vol_mult * chop_dampener * exhaustion_mult), 1)

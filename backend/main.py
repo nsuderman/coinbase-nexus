@@ -128,8 +128,8 @@ def get_backend_processes_status() -> list[dict[str, Any]]:
             "name": "Autonomous Algo Order Router",
             "status": "ACTIVE" if algo_trader.config.get("auto_pilot_enabled", True) else "PAUSED",
             "metric_primary": f"Mode: {algo_trader.config.get('trading_mode', 'PAPER')}",
-            "metric_secondary": f"Cycle #{algo_trader.algo_cycle_count:,} • {len(list_positions())}/{algo_trader.config.get('max_open_positions', 6)} Pos",
-            "latency_ms": 4.2,
+            "metric_secondary": f"Cycle #{algo_trader.algo_cycle_count:,} • {len(list_positions())}/{algo_trader.config.get('max_open_positions', 8)} Pos",
+            "latency_ms": float((algo_trader.last_cycle_report or {}).get("duration_ms") or 2.8),
             "heartbeat_age_s": algo_age,
             "detail": "Long/Short CDE Perpetuals + Spot Execution",
         },
@@ -243,8 +243,18 @@ async def _l2_orderbook_loop() -> None:
         await asyncio.sleep(4.0)
 
 
-async def _algo_and_spark_loop() -> None:
-    """Autonomous algo execution cycle + periodic DGX Spark neural evaluation."""
+async def _algo_execution_loop() -> None:
+    """Autonomous algo execution cycle running every 4.0s with zero SSH/LLM blocking."""
+    while True:
+        try:
+            await algo_trader.run_autonomous_cycle()
+        except Exception as exc:
+            logger.warning("Algo execution loop error: %s", exc)
+        await asyncio.sleep(4.0)
+
+
+async def _spark_copilot_loop() -> None:
+    """Independent background loop for DGX Spark GPU telemetry & LLM evaluation so order routing never stalls."""
     last_spark_eval = 0.0
     while True:
         try:
@@ -258,11 +268,9 @@ async def _algo_and_spark_loop() -> None:
                 last_spark_eval = now
                 await spark_service.evaluate_market_decision("AUTONOMOUS_CYCLE")
                 algo_trader.spark_evaluated_this_cycle = True
-
-            await algo_trader.run_autonomous_cycle()
         except Exception as exc:
-            logger.warning("Algo/Spark loop error: %s", exc)
-        await asyncio.sleep(5.0)
+            logger.warning("Spark copilot loop error: %s", exc)
+        await asyncio.sleep(8.0)
 
 
 async def _startup_bootstrap_and_ws() -> None:
@@ -284,7 +292,8 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(_startup_bootstrap_and_ws()),
         asyncio.create_task(_quant_and_broadcast_loop()),
         asyncio.create_task(_l2_orderbook_loop()),
-        asyncio.create_task(_algo_and_spark_loop()),
+        asyncio.create_task(_algo_execution_loop()),
+        asyncio.create_task(_spark_copilot_loop()),
     ]
     yield
     for t in tasks:

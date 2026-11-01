@@ -303,9 +303,18 @@ class CoinbaseMarketHub:
         self.ws_reconnects: int = 0
         self._msg_window: deque[float] = deque(maxlen=400)
         self._l2_cursor: int = 0
+        self._http_client: httpx.AsyncClient | None = None
 
         self._tick_callbacks: list[Callable[[str, dict[str, Any]], Any]] = []
         self._trade_callbacks: list[Callable[[dict[str, Any]], Any]] = []
+
+    def _get_http_client(self) -> httpx.AsyncClient:
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = httpx.AsyncClient(
+                timeout=10.0,
+                limits=httpx.Limits(max_keepalive_connections=20, max_connections=32),
+            )
+        return self._http_client
 
         for pid, meta in INSTRUMENT_MAP.items():
             self.tickers[pid] = {
@@ -604,26 +613,47 @@ class CoinbaseMarketHub:
         asyncio.create_task(self._background_warm_candles())
 
     async def _background_warm_candles(self) -> None:
-        """Warm and periodically refresh real 1h + 15m Coinbase candles for all Perpetuals + top 30 liquid markets."""
+        """Warm and periodically refresh real 1h + 15m Coinbase candles concurrently using persistent HTTP keep-alive."""
+        sem = asyncio.Semaphore(6)
+
+        async def _warm_one(pid: str) -> None:
+            async with sem:
+                await asyncio.gather(
+                    self.fetch_timeframe_candles(pid, "1h"),
+                    self.fetch_timeframe_candles(pid, "15m"),
+                    return_exceptions=True,
+                )
+
         while True:
             try:
+                t0 = time.perf_counter()
                 perp_pids = [
                     pid
                     for pid in ALL_PRODUCT_IDS
                     if INSTRUMENT_MAP.get(pid, {}).get("category") in ("Crypto Perp", "Macro / Index Perp")
                 ]
+                liquid_spot_pids = sorted(
+                    [
+                        pid
+                        for pid in ALL_PRODUCT_IDS
+                        if pid not in perp_pids
+                        and float(self.tickers.get(pid, {}).get("quote_volume_24h") or 0.0) >= 2_500_000.0
+                    ],
+                    key=lambda pid: float(self.tickers.get(pid, {}).get("quote_volume_24h") or 0.0),
+                    reverse=True,
+                )
                 top_vol_pids = sorted(
                     [pid for pid in ALL_PRODUCT_IDS if pid not in perp_pids],
                     key=lambda pid: float(self.tickers.get(pid, {}).get("quote_volume_24h") or 0.0),
                     reverse=True,
-                )[:30]
-                for pid in perp_pids + top_vol_pids:
-                    await self.fetch_timeframe_candles(pid, "1h")
-                    await self.fetch_timeframe_candles(pid, "15m")
-                    await asyncio.sleep(0.08)
+                )[:35]
+                target_pids = list(dict.fromkeys(perp_pids + liquid_spot_pids + top_vol_pids))
+                await asyncio.gather(*(_warm_one(pid) for pid in target_pids))
+                dt_s = time.perf_counter() - t0
                 logger.info(
-                    "Warmed 1h + 15m structural candles for %d markets (%d 1h, %d 15m)",
-                    len(perp_pids) + len(top_vol_pids),
+                    "Warmed 1h + 15m structural candles for %d markets in %.2fs (%d 1h, %d 15m)",
+                    len(target_pids),
+                    dt_s,
                     len(self._real_1h_loaded),
                     len(self._real_15m_loaded),
                 )
@@ -691,75 +721,75 @@ class CoinbaseMarketHub:
         spot_pair = meta["spot_pair"]
         result: list[dict[str, float]] = []
 
+        client = self._get_http_client()
         if not spot_pair.endswith("-CDE"):
             try:
-                async with httpx.AsyncClient(timeout=10.0) as client:
-                    if timeframe == "1w":
-                        # Fetch up to ~600 days (2 pages of 300 daily candles) for ~85 weekly bars
-                        now_s = int(now)
-                        mid_s = now_s - 300 * 86400
-                        start_s = now_s - 600 * 86400
-                        r_recent, r_older = await asyncio.gather(
-                            client.get(
-                                f"{EXCHANGE_REST_BASE}/products/{spot_pair}/candles",
-                                params={
-                                    "granularity": "86400",
-                                    "start": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(mid_s)),
-                                    "end": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_s)),
-                                },
-                            ),
-                            client.get(
-                                f"{EXCHANGE_REST_BASE}/products/{spot_pair}/candles",
-                                params={
-                                    "granularity": "86400",
-                                    "start": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start_s)),
-                                    "end": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(mid_s)),
-                                },
-                            ),
-                            return_exceptions=True,
-                        )
-                        raw_rows: list[list[Any]] = []
-                        for resp in (r_older, r_recent):
-                            if (
-                                not isinstance(resp, Exception)
-                                and resp.status_code == 200
-                                and isinstance(resp.json(), list)
-                            ):
-                                raw_rows.extend(resp.json())
-                        by_ts = {int(c[0]): c for c in raw_rows}
-                        sorted_c = [by_ts[k] for k in sorted(by_ts.keys())]
-                    else:
-                        r = await client.get(
+                if timeframe == "1w":
+                    # Fetch up to ~600 days (2 pages of 300 daily candles) for ~85 weekly bars
+                    now_s = int(now)
+                    mid_s = now_s - 300 * 86400
+                    start_s = now_s - 600 * 86400
+                    r_recent, r_older = await asyncio.gather(
+                        client.get(
                             f"{EXCHANGE_REST_BASE}/products/{spot_pair}/candles",
-                            params={"granularity": str(gran_sec)},
-                        )
-                        raw = r.json()[:140] if (r.status_code == 200 and isinstance(r.json(), list)) else []
-                        sorted_c = sorted(raw, key=lambda c: int(c[0]))
+                            params={
+                                "granularity": "86400",
+                                "start": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(mid_s)),
+                                "end": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_s)),
+                            },
+                        ),
+                        client.get(
+                            f"{EXCHANGE_REST_BASE}/products/{spot_pair}/candles",
+                            params={
+                                "granularity": "86400",
+                                "start": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start_s)),
+                                "end": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(mid_s)),
+                            },
+                        ),
+                        return_exceptions=True,
+                    )
+                    raw_rows: list[list[Any]] = []
+                    for resp in (r_older, r_recent):
+                        if (
+                            not isinstance(resp, Exception)
+                            and resp.status_code == 200
+                            and isinstance(resp.json(), list)
+                        ):
+                            raw_rows.extend(resp.json())
+                    by_ts = {int(c[0]): c for c in raw_rows}
+                    sorted_c = [by_ts[k] for k in sorted(by_ts.keys())]
+                else:
+                    r = await client.get(
+                        f"{EXCHANGE_REST_BASE}/products/{spot_pair}/candles",
+                        params={"granularity": str(gran_sec)},
+                    )
+                    raw = r.json()[:140] if (r.status_code == 200 and isinstance(r.json(), list)) else []
+                    sorted_c = sorted(raw, key=lambda c: int(c[0]))
 
-                    if sorted_c:
-                        last_spot = float(sorted_c[-1][4])
-                        cur_price = float(self.tickers[pid].get("price") or last_spot)
-                        ratio = (
-                            (cur_price / last_spot)
-                            if (last_spot > 0 and cur_price > 0)
-                            else 1.0
-                        )
-                        daily_or_tf = [
-                            {
-                                "time": int(c[0]),
-                                "low": round(float(c[1]) * ratio, 6),
-                                "high": round(float(c[2]) * ratio, 6),
-                                "open": round(float(c[3]) * ratio, 6),
-                                "close": round(float(c[4]) * ratio, 6),
-                                "volume": round(float(c[5]), 4),
-                            }
-                            for c in sorted_c
-                        ]
-                        result = (
-                            self._aggregate_candles(daily_or_tf, 7 * 86400)
-                            if timeframe == "1w"
-                            else daily_or_tf[-120:]
-                        )
+                if sorted_c:
+                    last_spot = float(sorted_c[-1][4])
+                    cur_price = float(self.tickers[pid].get("price") or last_spot)
+                    ratio = (
+                        (cur_price / last_spot)
+                        if (last_spot > 0 and cur_price > 0)
+                        else 1.0
+                    )
+                    daily_or_tf = [
+                        {
+                            "time": int(c[0]),
+                            "low": round(float(c[1]) * ratio, 6),
+                            "high": round(float(c[2]) * ratio, 6),
+                            "open": round(float(c[3]) * ratio, 6),
+                            "close": round(float(c[4]) * ratio, 6),
+                            "volume": round(float(c[5]), 4),
+                        }
+                        for c in sorted_c
+                    ]
+                    result = (
+                        self._aggregate_candles(daily_or_tf, 7 * 86400)
+                        if timeframe == "1w"
+                        else daily_or_tf[-120:]
+                    )
             except Exception as exc:
                 logger.debug("fetch_timeframe_candles(%s, %s) exchange error: %s", pid, timeframe, exc)
 
@@ -776,33 +806,32 @@ class CoinbaseMarketHub:
             gran_name, step_s, bar_cnt = v3_gran_map.get(timeframe, ("ONE_MINUTE", 60, 120))
             try:
                 now_s = int(now)
-                async with httpx.AsyncClient(timeout=10.0) as client:
-                    r_v3 = await client.get(
-                        f"{REST_BASE}/api/v3/brokerage/market/products/{pid}/candles",
-                        params={
-                            "start": str(now_s - bar_cnt * step_s),
-                            "end": str(now_s),
-                            "granularity": gran_name,
-                        },
+                r_v3 = await client.get(
+                    f"{REST_BASE}/api/v3/brokerage/market/products/{pid}/candles",
+                    params={
+                        "start": str(now_s - bar_cnt * step_s),
+                        "end": str(now_s),
+                        "granularity": gran_name,
+                    },
+                )
+                if r_v3.status_code == 200:
+                    raw_v3 = r_v3.json().get("candles", [])
+                    bars = [
+                        {
+                            "time": int(c["start"]),
+                            "open": float(c["open"]),
+                            "high": float(c["high"]),
+                            "low": float(c["low"]),
+                            "close": float(c["close"]),
+                            "volume": float(c["volume"]),
+                        }
+                        for c in sorted(raw_v3, key=lambda x: int(x["start"]))
+                    ]
+                    result = (
+                        self._aggregate_candles(bars, 7 * 86400)
+                        if timeframe == "1w"
+                        else bars[-120:]
                     )
-                    if r_v3.status_code == 200:
-                        raw_v3 = r_v3.json().get("candles", [])
-                        bars = [
-                            {
-                                "time": int(c["start"]),
-                                "open": float(c["open"]),
-                                "high": float(c["high"]),
-                                "low": float(c["low"]),
-                                "close": float(c["close"]),
-                                "volume": float(c["volume"]),
-                            }
-                            for c in sorted(raw_v3, key=lambda x: int(x["start"]))
-                        ]
-                        result = (
-                            self._aggregate_candles(bars, 7 * 86400)
-                            if timeframe == "1w"
-                            else bars[-120:]
-                        )
             except Exception as exc:
                 logger.debug("fetch_timeframe_candles(%s, %s) v3 error: %s", pid, timeframe, exc)
 
@@ -832,62 +861,66 @@ class CoinbaseMarketHub:
 
         return list(self.candles_1m.get(pid, []))
 
-    async def refresh_l2_books(self, batch_size: int = 5) -> None:
-        """Poll L2 orderbooks for priority instruments (Perps/Futures + top liquid Spot)."""
+    async def refresh_l2_books(self, batch_size: int = 6) -> None:
+        """Poll L2 orderbooks concurrently for priority instruments using persistent HTTP keep-alive."""
         priority_ids = [
             pid
             for pid in ALL_PRODUCT_IDS
             if INSTRUMENT_MAP.get(pid, {}).get("contract_type") == "PERP_FUTURE"
             or float(self.tickers.get(pid, {}).get("quote_volume_24h") or 0.0) >= 2_500_000
         ] or ALL_PRODUCT_IDS
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            for _ in range(batch_size):
-                pid = priority_ids[self._l2_cursor % len(priority_ids)]
-                self._l2_cursor += 1
-                try:
-                    r = await client.get(
-                        f"{REST_BASE}/api/v3/brokerage/market/product_book",
-                        params={"product_id": pid, "limit": "12"},
+        client = self._get_http_client()
+        batch_pids: list[str] = []
+        for _ in range(batch_size):
+            batch_pids.append(priority_ids[self._l2_cursor % len(priority_ids)])
+            self._l2_cursor += 1
+
+        async def _fetch_book(pid: str) -> None:
+            try:
+                r = await client.get(
+                    f"{REST_BASE}/api/v3/brokerage/market/product_book",
+                    params={"product_id": pid, "limit": "12"},
+                )
+                if r.status_code == 200:
+                    pb = r.json().get("pricebook", {})
+                    bids = [
+                        {"price": float(b["price"]), "size": float(b["size"])}
+                        for b in pb.get("bids", [])[:10]
+                    ]
+                    asks = [
+                        {"price": float(a["price"]), "size": float(a["size"])}
+                        for a in pb.get("asks", [])[:10]
+                    ]
+                    bid_vol = sum(b["size"] for b in bids)
+                    ask_vol = sum(a["size"] for a in asks)
+                    total_vol = bid_vol + ask_vol
+                    obi = (
+                        ((bid_vol - ask_vol) / total_vol) * 100.0
+                        if total_vol > 0
+                        else 0.0
                     )
-                    if r.status_code == 200:
-                        pb = r.json().get("pricebook", {})
-                        bids = [
-                            {"price": float(b["price"]), "size": float(b["size"])}
-                            for b in pb.get("bids", [])[:10]
-                        ]
-                        asks = [
-                            {"price": float(a["price"]), "size": float(a["size"])}
-                            for a in pb.get("asks", [])[:10]
-                        ]
-                        bid_vol = sum(b["size"] for b in bids)
-                        ask_vol = sum(a["size"] for a in asks)
-                        total_vol = bid_vol + ask_vol
-                        obi = (
-                            ((bid_vol - ask_vol) / total_vol) * 100.0
-                            if total_vol > 0
-                            else 0.0
-                        )
-                        self.l2_books[pid] = {
-                            "product_id": pid,
-                            "bids": bids,
-                            "asks": asks,
-                            "bid_depth_10": round(bid_vol, 4),
-                            "ask_depth_10": round(ask_vol, 4),
-                            "obi_pct": round(obi, 2),
-                            "updated_at": time.time(),
-                        }
-                        if bids and asks and pid in self.tickers:
-                            bb = bids[0]["price"]
-                            ba = asks[0]["price"]
-                            if bb > 0 and ba >= bb:
-                                mid = (bb + ba) / 2.0
-                                self.tickers[pid]["best_bid"] = bb
-                                self.tickers[pid]["best_ask"] = ba
-                                self.tickers[pid]["spread_bps"] = round(((ba - bb) / mid) * 10000.0, 2)
-                                self.tickers[pid]["has_live_bbo"] = True
-                except Exception:
-                    pass
-                await asyncio.sleep(0.22)
+                    self.l2_books[pid] = {
+                        "product_id": pid,
+                        "bids": bids,
+                        "asks": asks,
+                        "bid_depth_10": round(bid_vol, 4),
+                        "ask_depth_10": round(ask_vol, 4),
+                        "obi_pct": round(obi, 2),
+                        "updated_at": time.time(),
+                    }
+                    if bids and asks and pid in self.tickers:
+                        bb = bids[0]["price"]
+                        ba = asks[0]["price"]
+                        if bb > 0 and ba >= bb:
+                            mid = (bb + ba) / 2.0
+                            self.tickers[pid]["best_bid"] = bb
+                            self.tickers[pid]["best_ask"] = ba
+                            self.tickers[pid]["spread_bps"] = round(((ba - bb) / mid) * 10000.0, 2)
+                            self.tickers[pid]["has_live_bbo"] = True
+            except Exception:
+                pass
+
+        await asyncio.gather(*(_fetch_book(pid) for pid in batch_pids))
 
     def _update_candle_from_tick(self, pid: str, price: float, vol_delta: float = 0.0) -> None:
         if price <= 0:

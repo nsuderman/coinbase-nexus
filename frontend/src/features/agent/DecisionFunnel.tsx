@@ -26,7 +26,10 @@ export const CANDIDATE_STATUS: Record<CandidateStatus, { label: string; tone: To
   NO_PRICE: { label: 'No price', tone: 'neutral' },
 };
 
-export const DecisionFunnel: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
+export const DecisionFunnel: React.FC<{ nexus: Nexus; onOpenMarket?: (pid: string) => void }> = ({
+  nexus,
+  onOpenMarket,
+}) => {
   const now = useNow(1000);
   const c = nexus.cycle;
   const universe = c?.universe || nexus.scanner.length || 0;
@@ -141,7 +144,7 @@ export const DecisionFunnel: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
                   <button
                     key={cand.product_id}
                     type="button"
-                    onClick={() => nexus.selectProduct(cand.product_id)}
+                    onClick={() => (onOpenMarket ? onOpenMarket(cand.product_id) : nexus.selectProduct(cand.product_id))}
                     className="grid w-full grid-cols-[minmax(0,1.15fr)_40px_minmax(0,1fr)_auto] items-center gap-2 py-2 text-left transition-colors hover:bg-white/[0.02] sm:grid-cols-[minmax(0,1fr)_52px_minmax(0,1fr)_96px] sm:gap-3"
                   >
                     <span className="flex min-w-0 items-center gap-2">

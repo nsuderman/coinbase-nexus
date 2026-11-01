@@ -24,7 +24,7 @@ export const AgentView: React.FC<{ nexus: Nexus; onOpenMarket: (pid: string) => 
         <ReasoningPanel nexus={nexus} />
       </div>
       <div className="xl:col-span-5">
-        <DecisionFunnel nexus={nexus} />
+        <DecisionFunnel nexus={nexus} onOpenMarket={onOpenMarket} />
       </div>
       <div className="xl:col-span-7">
         <MarketHeatmap

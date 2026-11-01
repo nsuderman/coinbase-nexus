@@ -134,8 +134,12 @@ export const TopBar: React.FC<Props> = ({
 
         <MarketSwitcher
           scanner={nexus.scanner}
+          positions={nexus.portfolio?.positions ?? []}
           selectedProduct={nexus.selectedProduct}
-          onSelect={nexus.selectProduct}
+          onSelect={(pid) => {
+            nexus.selectProduct(pid);
+            onViewChange('trade');
+          }}
         />
 
         <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-1.5">

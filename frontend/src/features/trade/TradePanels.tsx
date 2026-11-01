@@ -44,6 +44,7 @@ export const MarketHeader: React.FC<{ nexus: Nexus; snap?: InstrumentSnapshot }>
       <MarketSwitcher
         variant="large"
         scanner={nexus.scanner}
+        positions={nexus.portfolio?.positions ?? []}
         selectedProduct={nexus.selectedProduct}
         onSelect={nexus.selectProduct}
       />
@@ -103,7 +104,7 @@ export const OrderTicket: React.FC<{ nexus: Nexus; snap?: InstrumentSnapshot }> 
   const isPerp = snap.contract_type === 'PERP_FUTURE';
   const maxLev = isPerp ? snap.max_leverage : 1;
   const lev = Math.min(leverage, maxLev);
-  const feeRate = isPerp ? 0.0004 : 0.0006;
+  const feeRate = isPerp ? 0.0001 : 0.00025;
   const fee = notional * feeRate;
   const margin = notional / Math.max(1, lev);
   const entry = side === 'LONG' ? snap.best_ask || snap.price : snap.best_bid || snap.price;

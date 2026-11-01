@@ -993,8 +993,8 @@ class AlgoTraderEngine:
             "cycle": self.algo_cycle_count,
             "ts": time.time(),
             "auto_pilot": bool(self.config.get("auto_pilot_enabled", True)),
-            "min_conviction": float(self.config.get("min_alpha_score") or 52.0),
-            "max_positions": int(self.config.get("max_open_positions") or 6),
+            "min_conviction": float(self.config.get("min_alpha_score") or 54.0),
+            "max_positions": int(self.config.get("max_open_positions") or 8),
             "universe": len(quant_engine.snapshots),
             "passed_conviction": 0,
             "eligible": 0,
@@ -1372,7 +1372,7 @@ class AlgoTraderEngine:
                 else:
                     try:
                         last_dec["executed"] = 1
-                        await self.open_position(
+                        new_pos = await self.open_position(
                             product_id=pid,
                             side=act,
                             leverage=float(last_dec.get("recommended_leverage") or 4.0),
@@ -1384,21 +1384,31 @@ class AlgoTraderEngine:
                         )
                         spark_info["status"] = "EXECUTED"
                         status_by_pid[pid] = "EXECUTED"
+                        open_by_pid[pid] = new_pos
+                        if root:
+                            open_roots.add(root)
                         report["executed"] += 1
                         report["outcome"] = f"Opened {act} {pid} on DGX Spark signal ({conv:.0f}%)."
-                        _finalize_candidates()
-                        return
                     except Exception as exc:
                         spark_info["status"] = "REJECTED"
                         logger.debug("Spark auto-exec skipped: %s", exc)
 
-        # 4. Execute the highest-ranked eligible quantitative setup
+        # 4. Execute all eligible quantitative setups concurrently up to max_positions (never miss timing waiting for next cycle)
+        opened_labels: list[str] = []
+        if report["outcome"]:
+            opened_labels.append(report["outcome"].rstrip("."))
+
         for cand, status in annotated:
+            if len(open_by_pid) >= max_pos:
+                break
             if status != "ELIGIBLE":
                 continue
             pid = cand["product_id"]
+            root = cand.get("root_symbol")
+            if pid in open_by_pid or (root and root in open_roots):
+                continue
             try:
-                await self.open_position(
+                new_pos = await self.open_position(
                     product_id=pid,
                     side=cand["recommended_side"],
                     strategy_id=cand["dominant_strategy"],
@@ -1406,15 +1416,20 @@ class AlgoTraderEngine:
                     spark_conviction=cand["conviction_abs"],
                 )
                 status_by_pid[pid] = "EXECUTED"
+                open_by_pid[pid] = new_pos
+                if root:
+                    open_roots.add(root)
                 report["executed"] += 1
-                report["outcome"] = (
+                opened_labels.append(
                     f"Opened {cand['recommended_side']} {cand['display_name']} "
-                    f"({cand['conviction_abs']:.0f} conviction, {cand['dominant_strategy']})."
+                    f"({cand['conviction_abs']:.0f} conviction, {cand['dominant_strategy']})"
                 )
-                break
             except Exception as exc:
                 status_by_pid[pid] = "REJECTED"
                 logger.debug("Auto trade candidate %s skipped: %s", pid, exc)
+
+        if opened_labels:
+            report["outcome"] = " | ".join(opened_labels) + "."
 
         if not report["outcome"]:
             if macro_hmm == "CHOP":

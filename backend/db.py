@@ -31,7 +31,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "trading_mode": settings.trading_mode or "PAPER",
     "prefer_derivatives": True,
     "allow_spot": True,
-    "max_open_positions": 6,
+    "max_open_positions": 8,
     "default_notional_usd": 2500.0,
     "default_leverage": 4.0,
     "max_leverage": 10.0,

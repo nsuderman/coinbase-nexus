@@ -186,8 +186,8 @@ class DGXSparkService:
         self.telemetry["updated_at"] = time.time()
         return self.telemetry
 
-    def _build_quant_context_prompt(self) -> tuple[str, dict[str, Any]]:
-        """Assemble live Coinbase quantitative telemetry for DGX Spark."""
+    def _build_quant_context_prompt(self, user_query: str = "") -> tuple[str, dict[str, Any]]:
+        """Assemble live Coinbase quantitative telemetry for DGX Spark (including any user-queried instruments)."""
         if not quant_engine.snapshots:
             quant_engine.compute_all()
         all_snaps = list(quant_engine.snapshots.values())
@@ -231,39 +231,95 @@ class DGXSparkService:
         top_setups = ranked[:8]
         positions = list_positions()
 
-        lines = [
-            f"GLOBAL REGIME: {quant_engine.market_regime_summary.get('global_regime')} | "
-            f"3-State HMM={macro_hmm} (P_BULL={hmm_probs.get('bull', 0):.2f}, P_CHOP={hmm_probs.get('chop', 0):.2f}, P_BEAR={hmm_probs.get('bear', 0):.2f}, "
-            f"Macro_ER={quant_engine.market_regime_summary.get('efficiency_ratio', 0.2):.2f}, Avg_RV={quant_engine.market_regime_summary.get('avg_volatility_ann_pct')}%)",
-            "FEE & SLIPPAGE SCHEDULE (Post-Only Maker Limit Execution): CDE Perp Futures = 1.0 bps Maker entry/TP1 (2.0 bps Maker round-trip, 4.0 bps Taker on emergency stop); Spot = 2.5 bps Maker entry/TP1 (5.0 bps Maker round-trip). Zero blockchain gas fees.",
-            "TOP LIVE COINBASE DERIVATIVES & SPOT QUANT SETUPS:",
-        ]
-        if not top_setups:
-            lines.append(
-                "- None currently passing the >= 54 Alpha + 1h HMM + 15m Pullback Band gates (Output action: HOLD on BIP-20DEC30-CDE)."
-            )
-        for s in top_setups:
+        def _fmt_snap(s: dict[str, Any]) -> str:
             rt_fee_bps = 2.0 if s["contract_type"] == "PERP_FUTURE" else 5.0
             rt_total_hurdle_bps = round(rt_fee_bps + float(s.get("spread_bps") or 1.5), 1)
-            lines.append(
+            return (
                 f"- {s['product_id']} ({s['display_name']}, {s['contract_type']}): "
-                f"HMM={s.get('hmm_state', 'CHOP')} ({s.get('hmm_confidence', 50):.0f}% conf, ER={s.get('efficiency_ratio', 0.2):.2f}), "
+                f"1h_HMM={s.get('hmm_state', 'CHOP')} ({s.get('hmm_confidence', 50):.0f}% conf, ER={s.get('efficiency_ratio', 0.2):.2f}), "
                 f"Price=${s['price']:.4g}, 24h={s['change_24h_pct']:+.2f}%, "
-                f"5mVel={s['velocity_5m_pct']:+.2f}%, RV={s['realized_vol_ann_pct']:.1f}%, "
-                f"Z={s['z_score']:+.2f}σ, RSI={s['rsi_14']:.1f}, OBI={s['obi_pct']:+.1f}%, "
+                f"15mVel={s['velocity_5m_pct']:+.2f}%, RV={s['realized_vol_ann_pct']:.1f}%, "
+                f"15m_Z={s['z_score']:+.2f}σ, 15m_RSI={s['rsi_14']:.1f}, OBI={s['obi_pct']:+.1f}%, "
                 f"TapeΔ={s['tape_delta_pct']:+.1f}%, Basis={s['basis_bps']:+.1f}bps, "
                 f"Spread={s.get('spread_bps', 1.5):.1f}bps, RT_Fee+Spread_Hurdle={rt_total_hurdle_bps:.1f}bps | "
                 f"Alpha={s['alpha_score']:+.1f} ({s['signal']}) [{s['regime']}]"
             )
 
+        lines = [
+            f"GLOBAL REGIME: {quant_engine.market_regime_summary.get('global_regime')} | "
+            f"3-State HMM={macro_hmm} (P_BULL={hmm_probs.get('bull', 0):.2f}, P_CHOP={hmm_probs.get('chop', 0):.2f}, P_BEAR={hmm_probs.get('bear', 0):.2f}, "
+            f"Macro_ER={quant_engine.market_regime_summary.get('efficiency_ratio', 0.2):.2f}, Avg_RV={quant_engine.market_regime_summary.get('avg_volatility_ann_pct')}%, "
+            f"Bull_Coins={quant_engine.market_regime_summary.get('bullish_count', 0)}, Chop_Coins={quant_engine.market_regime_summary.get('neutral_count', 0)}, Bear_Coins={quant_engine.market_regime_summary.get('bearish_count', 0)})",
+            "FEE & SLIPPAGE SCHEDULE (Post-Only Maker Limit Execution): CDE Perp Futures = 1.0 bps Maker entry/TP1 (2.0 bps Maker round-trip, 4.0 bps Taker on emergency stop); Spot = 2.5 bps Maker entry/TP1 (5.0 bps Maker round-trip). Zero blockchain gas fees.",
+        ]
+
+        # If user asked about specific instruments in chat, inject their exact live telemetry first
+        if user_query:
+            q_up = user_query.upper()
+            q_tokens = set(re.findall(r"[A-Z0-9-]+", q_up))
+            matched_roots: set[str] = set()
+            matched_snaps: list[dict[str, Any]] = []
+            for s in all_snaps:
+                pid_u = s["product_id"].upper()
+                root_u = str(s.get("root_symbol") or "").upper()
+                dname_u = str(s.get("display_name") or "").upper()
+                if (
+                    pid_u in q_up
+                    or (len(root_u) >= 2 and root_u in q_tokens)
+                    or (len(dname_u) >= 3 and dname_u.split()[0] in q_tokens)
+                ):
+                    matched_roots.add(root_u)
+            if matched_roots:
+                for s in all_snaps:
+                    if str(s.get("root_symbol") or "").upper() in matched_roots:
+                        matched_snaps.append(s)
+                matched_snaps.sort(key=lambda x: (1 if x["contract_type"] == "PERP_FUTURE" else 0, x["conviction_abs"]), reverse=True)
+                lines.append("\nREQUESTED INSTRUMENT LIVE TELEMETRY:")
+                for s in matched_snaps[:6]:
+                    lines.append(_fmt_snap(s))
+
+        lines.append("\nTOP LIVE COINBASE DERIVATIVES & SPOT QUANT SETUPS (PASSING ALL ENTRY GATES):")
+        if not top_setups:
+            lines.append(
+                "- None currently passing the >= 54 Alpha + 1h HMM + 15m Pullback Band gates (Output action: HOLD on BIP-20DEC30-CDE)."
+            )
+        for s in top_setups:
+            lines.append(_fmt_snap(s))
+
+        # Always include major benchmarks & top-conviction leaderboard so Spark has full market visibility
+        bench_ids = ["BIP-20DEC30-CDE", "ETP-20DEC30-CDE", "SLP-20DEC30-CDE", "XPP-20DEC30-CDE", "NER-20DEC30-CDE", "AVP-20DEC30-CDE"]
+        leaderboard = sorted(
+            [s for s in all_snaps if s.get("has_live_bbo") and s.get("has_real_candles")],
+            key=lambda x: x["conviction_abs"],
+            reverse=True,
+        )[:10]
+        seen_pids = {s["product_id"] for s in top_setups}
+        extra_snaps: list[dict[str, Any]] = []
+        for pid_b in bench_ids:
+            sb = quant_engine.snapshots.get(pid_b)
+            if sb and pid_b not in seen_pids:
+                extra_snaps.append(sb)
+                seen_pids.add(pid_b)
+        for s in leaderboard:
+            if s["product_id"] not in seen_pids and len(extra_snaps) < 12:
+                extra_snaps.append(s)
+                seen_pids.add(s["product_id"])
+        if extra_snaps:
+            lines.append("\nMARKET BENCHMARKS & HIGHEST-CONVICTION LEADERBOARD:")
+            for s in extra_snaps:
+                lines.append(_fmt_snap(s))
+
         if positions:
             lines.append("\nCURRENT OPEN PORTFOLIO POSITIONS:")
             for p in positions:
+                psnap = quant_engine.snapshots.get(p["product_id"], {})
                 lines.append(
                     f"- {p['side']} {p['product_id']} ({p['display_name']}): "
-                    f"Entry=${p['entry_price']:.4g}, Mark=${p['mark_price']:.4g}, "
+                    f"Entry=${p['entry_price']:.4g}, Mark=${p['mark_price']:.4g}, SL=${p['stop_loss']:.4g}, TP=${p['take_profit']:.4g}, "
                     f"Lev={p['leverage']}x, Notional=${p['notional_usd']:.0f}, "
-                    f"uPnL=${p['unrealized_pnl']:+.2f} ({p['unrealized_pnl_pct']:+.2f}%)"
+                    f"uPnL=${p['unrealized_pnl']:+.2f} ({p['unrealized_pnl_pct']:+.2f}%) | "
+                    f"Live 1h_HMM={psnap.get('hmm_state', 'CHOP')} ({psnap.get('hmm_confidence', 50):.0f}%), "
+                    f"15m_Alpha={psnap.get('alpha_score', 0):+.1f}, 15m_RSI={psnap.get('rsi_14', 50):.1f}, 15m_Z={psnap.get('z_score', 0):+.2f}σ"
                 )
         else:
             lines.append("\nCURRENT OPEN PORTFOLIO POSITIONS: None (100% Cash Available)")
@@ -489,14 +545,16 @@ class DGXSparkService:
             self.chat_history = self.chat_history[-30:]
 
         reply_id = f"spk-chat-{int(time.time() * 1000)}"
-        context_str, _ = self._build_quant_context_prompt()
+        context_str, _ = self._build_quant_context_prompt(user_prompt)
 
         sys_msg = (
-            "You are NEXUS-SPARK, Nate Suderman's local quantitative crypto trading AI running "
-            "on his NVIDIA DGX Spark (`qwen3.8-flash-next` on NVIDIA GB10 GPU, 10.10.10.11:8443).\n"
+            "You are NEXUS-SPARK, local quantitative crypto trading AI running "
+            "on NVIDIA DGX Spark (`qwen3.8-flash-next` on NVIDIA GB10 GPU, 10.10.10.11:8443).\n"
             "You have live real-time telemetry from Coinbase Spot and Coinbase Derivatives (CDE Perpetual Futures).\n"
-            "Be direct, quantitative, institutional, and cite exact numbers (price, Z-score, RSI, OBI, Tape Delta, "
-            "Realized Volatility, Perp Basis, Alpha score) from the live snapshot below.\n\n"
+            "Always check the REQUESTED INSTRUMENT LIVE TELEMETRY, OPEN PORTFOLIO POSITIONS, "
+            "ENTRY-ELIGIBLE SETUPS, and MARKET BENCHMARKS & HIGHEST-CONVICTION LEADERBOARD sections below.\n"
+            "Be direct, quantitative, institutional, and cite exact numbers (price, 1h HMM regime, Z-score, RSI, OBI, "
+            "Tape Delta, Realized Volatility, Perp Basis, Alpha score) from the live snapshot below.\n\n"
             f"=== LIVE COINBASE QUANT SNAPSHOT ===\n{context_str}"
         )
 

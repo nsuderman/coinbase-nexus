@@ -265,36 +265,66 @@ class AlgoTraderEngine:
             pos["high_watermark_price"] = hwm
             pos["updated_at"] = time.time()
 
-            # 1. At +3.00% move in favor (TP1): bank 50% profit, lock SL at +0.65% profit, and uncap 50% Runner (+18% ceiling)
-            if pos["id"] not in self._tp1_banked_ids:
-                if side == "LONG" and price >= entry * 1.030:
-                    self._tp1_banked_ids.add(pos["id"])
-                    runner_sl = round(max(float(pos["stop_loss"]), entry * 1.0065), 6)
-                    runner_tp = round(max(float(pos["take_profit"]), entry * 1.180), 6)
-                    await self.scale_out_position(
-                        pos["id"],
-                        fraction=0.5,
-                        reason=f"TP1 Hit (+3.0% @ ${price:.4g}) — Banked 50% & Uncapped 50% Trailing Runner",
-                        new_sl=runner_sl,
-                        new_tp=runner_tp,
-                    )
-                    continue
-                elif side == "SHORT" and price <= entry * 0.970:
-                    self._tp1_banked_ids.add(pos["id"])
-                    runner_sl = round(min(float(pos["stop_loss"]), entry * 0.9935), 6)
-                    runner_tp = round(min(float(pos["take_profit"]), entry * 0.820), 6)
-                    await self.scale_out_position(
-                        pos["id"],
-                        fraction=0.5,
-                        reason=f"TP1 Hit (+3.0% @ ${price:.4g}) — Banked 50% & Uncapped 50% Trailing Runner",
-                        new_sl=runner_sl,
-                        new_tp=runner_tp,
-                    )
-                    continue
+            # 1. Reverse-Taper 3-Stage Profit Scale-Out (25% -> 40% -> 60% + Uncapped Runner):
+            #    - TP1 (@ +2.15% move): sell 25% (keep 75% compounding), lock SL at +1.20% profit, uncap TP (+18%)
+            #    - TP2 (@ +3.35% move): sell 40% of remaining, lock SL at +2.30% profit
+            #    - TP3 (@ +4.75% move): sell 60% of remaining into climax, lock SL at +3.60% profit, trail final runner at 0.95%
+            cur_sl = float(pos["stop_loss"])
+            raw_move_pct = (
+                ((price - entry) / entry) * 100.0
+                if side == "LONG"
+                else ((entry - price) / entry) * 100.0
+            ) if entry > 0 else 0.0
+            locked_sl_pct = (
+                ((cur_sl - entry) / entry) * 100.0
+                if side == "LONG"
+                else ((entry - cur_sl) / entry) * 100.0
+            ) if (entry > 0 and cur_sl > 0) else -10.0
 
-            # 2. Trailing stop ratchet once position is +1.8% in price favor (or tighter 1.35% trail for uncapped Runner)
-            is_runner = pos["id"] in self._tp1_banked_ids
-            trail_pct = (1.35 if is_runner else float(self.config.get("trailing_stop_pct") or 1.45)) / 100.0
+            tp_stage = 0
+            tp_frac = 0.0
+            tp_sl_lock = 0.0
+            if raw_move_pct >= 4.75 and locked_sl_pct < 3.40:
+                tp_stage = 3
+                tp_frac = 0.60
+                tp_sl_lock = 0.0360
+            elif raw_move_pct >= 3.35 and locked_sl_pct < 2.15:
+                tp_stage = 2
+                tp_frac = 0.40
+                tp_sl_lock = 0.0230
+            elif raw_move_pct >= 2.15 and locked_sl_pct < 1.10:
+                tp_stage = 1
+                tp_frac = 0.25
+                tp_sl_lock = 0.0120
+
+            if tp_stage > 0:
+                self._tp1_banked_ids.add(pos["id"])
+                if side == "LONG":
+                    runner_sl = round(max(cur_sl, entry * (1.0 + tp_sl_lock)), 6)
+                    runner_tp = round(max(float(pos["take_profit"]), entry * 1.180), 6)
+                else:
+                    runner_sl = round(min(cur_sl, entry * (1.0 - tp_sl_lock)), 6)
+                    runner_tp = round(min(float(pos["take_profit"]), entry * 0.820), 6)
+                await self.scale_out_position(
+                    pos["id"],
+                    fraction=tp_frac,
+                    reason=(
+                        f"TP{tp_stage} Reverse-Taper Hit (+{raw_move_pct:.2f}% @ ${price:.4g}) — "
+                        f"Banked {int(tp_frac * 100)}% & Locked SL at +{tp_sl_lock * 100:.2f}%"
+                    ),
+                    new_sl=runner_sl,
+                    new_tp=runner_tp,
+                )
+                continue
+
+            # 2. Chandelier Trailing Stop ratchet (tightens progressively: 1.45% base -> 1.20% after TP1/TP2 -> 0.95% after TP3)
+            is_runner = pos["id"] in self._tp1_banked_ids or locked_sl_pct >= 1.10
+            if locked_sl_pct >= 3.40:
+                trail_pct = 0.95 / 100.0
+            elif is_runner:
+                trail_pct = 1.20 / 100.0
+            else:
+                trail_pct = float(self.config.get("trailing_stop_pct") or 1.45) / 100.0
             if side == "LONG" and (is_runner or price >= entry * 1.018):
                 candidate_sl = round(hwm * (1.0 - trail_pct), 6)
                 if candidate_sl > pos["stop_loss"]:
@@ -719,7 +749,7 @@ class AlgoTraderEngine:
             actual_frac = close_qty / qty
             close_margin = round(margin * actual_frac, 2)
             notional_exit = exit_price * close_qty
-            is_tp1_maker = new_sl is not None
+            is_tp1_maker = "TP" in reason
             entry_fee_rate = self._maker_fee_rate(pos["contract_type"])
             exit_fee_rate = (
                 self._maker_fee_rate(pos["contract_type"])
@@ -1112,17 +1142,33 @@ class AlgoTraderEngine:
                     else ((entry_px - mark_px) / entry_px) * 100.0
                 ) if entry_px > 0 else 0.0
 
-                # A) 50% Early Loser Risk Trim: if position draws down <= -1.15% in price and 15m flow flips against it
-                if (
-                    pos["id"] not in self._trimmed_loser_ids
-                    and raw_move_pct <= -1.15
-                    and ((pos["side"] == "LONG" and alpha < 0.0) or (pos["side"] == "SHORT" and alpha > 0.0))
-                ):
+                sl_px = float(pos.get("stop_loss") or 0.0)
+                locked_profit_pct = (
+                    ((sl_px - entry_px) / entry_px) * 100.0
+                    if pos["side"] == "LONG"
+                    else ((entry_px - sl_px) / entry_px) * 100.0
+                ) if (entry_px > 0 and sl_px > 0) else -10.0
+                hold_age_s = now_ts - float(pos.get("opened_at") or 0.0)
+
+                # A) Front-Loaded 60% Early Loser Risk Cut: if position draws down <= -1.10% and 15m flow weakens (or held >= 20m)
+                already_trimmed = pos["id"] in self._trimmed_loser_ids or (-2.02 < locked_profit_pct < 0.0)
+                flow_weakened = (
+                    (pos["side"] == "LONG" and alpha < 10.0)
+                    or (pos["side"] == "SHORT" and alpha > -10.0)
+                    or hold_age_s >= 1200.0
+                )
+                if not already_trimmed and raw_move_pct <= -1.10 and flow_weakened:
                     self._trimmed_loser_ids.add(pos["id"])
+                    tight_sl = (
+                        round(max(sl_px, entry_px * 0.9805), 6)
+                        if pos["side"] == "LONG"
+                        else round(min(sl_px, entry_px * 1.0195), 6)
+                    )
                     trimmed = await self.scale_out_position(
                         pos["id"],
-                        fraction=0.5,
-                        reason=f"Early Loser Risk Trim ({raw_move_pct:+.2f}% drawdown with opposing 15m Alpha {alpha:+.1f} — cutting 50%)",
+                        fraction=0.60,
+                        reason=f"Front-Loaded Loser Cut ({raw_move_pct:+.2f}% drawdown, Alpha {alpha:+.1f} — cutting 60%)",
+                        new_sl=tight_sl,
                     )
                     if trimmed:
                         report["exits"] += 1
@@ -1132,12 +1178,6 @@ class AlgoTraderEngine:
                 #    - Stage 1 (@ +0.55% move): +60% size (and top up legacy <$4k winners to $4,800) + lock SL at +0.15% (Breakeven)
                 #    - Stage 2 (@ +1.15% move above new entry): +45% size + lock SL at +0.48% (Guaranteed Profit)
                 #    - Stage 3 (@ +1.80% move above new entry): +35% size + lock SL at +0.92% (Deep Profit Lock)
-                sl_px = float(pos.get("stop_loss") or 0.0)
-                locked_profit_pct = (
-                    ((sl_px - entry_px) / entry_px) * 100.0
-                    if pos["side"] == "LONG"
-                    else ((entry_px - sl_px) / entry_px) * 100.0
-                ) if (entry_px > 0 and sl_px > 0) else -10.0
 
                 trend_aligned = (
                     (pos["side"] == "LONG" and pos_hmm != "BEAR" and alpha >= 0.0)

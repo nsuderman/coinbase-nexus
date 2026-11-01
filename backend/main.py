@@ -274,9 +274,6 @@ async def _spark_copilot_loop() -> None:
 
 
 async def _startup_bootstrap_and_ws() -> None:
-    logger.info("Bootstrapping Coinbase Spot & Derivatives market data...")
-    await market_hub.bootstrap_market_data()
-    quant_engine.compute_all()
     await market_hub.run_ws_loop()
 
 
@@ -287,6 +284,10 @@ async def lifespan(app: FastAPI):
     algo_trader.set_broadcaster(ws_manager.broadcast)
     market_hub.on_tick(_on_coinbase_tick)
     market_hub.on_trade(_on_coinbase_trade)
+
+    logger.info("Bootstrapping Coinbase Spot & Derivatives market data...")
+    await market_hub.bootstrap_market_data()
+    quant_engine.compute_all()
 
     tasks = [
         asyncio.create_task(_startup_bootstrap_and_ws()),

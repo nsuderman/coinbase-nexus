@@ -294,12 +294,17 @@ class DGXSparkService:
         if self.is_inferring and trigger_source == "AUTONOMOUS_CYCLE":
             return self.last_decision
 
+        try:
+            context_str, snapshot_payload = self._build_quant_context_prompt()
+        except Exception as exc:
+            logger.debug("Spark context build deferred (warming up): %s", exc)
+            return self.last_decision
+
         self.is_inferring = True
         self.telemetry["status"] = "INFERRING"
         self.telemetry["is_inferring"] = True
         self.telemetry["active_stream_type"] = "eval"
         self.telemetry["current_stream_text"] = ""
-        context_str, snapshot_payload = self._build_quant_context_prompt()
 
         system_prompt = (
             "You are NEXUS-SPARK, an institutional crypto & derivatives quantitative trading AI "
@@ -332,18 +337,18 @@ class DGXSparkService:
         prompt_tokens = 0
         completion_tokens = 0
 
-        await self._broadcast(
-            {
-                "type": "spark_eval_stream",
-                "decision_id": decision_id,
-                "trigger_source": trigger_source,
-                "status": "STARTED",
-                "delta": "",
-                "text": "",
-            }
-        )
-
         try:
+            await self._broadcast(
+                {
+                    "type": "spark_eval_stream",
+                    "decision_id": decision_id,
+                    "trigger_source": trigger_source,
+                    "status": "STARTED",
+                    "delta": "",
+                    "text": "",
+                }
+            )
+
             async with asyncio.timeout(45):
                 stream = await self._client.chat.completions.create(
                     model=settings.spark_model,
@@ -386,15 +391,13 @@ class DGXSparkService:
                         )
         except Exception as exc:
             logger.warning("DGX Spark evaluation failed: %s", exc)
+            return None
+        finally:
             self.is_inferring = False
             self.telemetry["is_inferring"] = False
             self.telemetry["status"] = "ONLINE"
-            return None
 
         latency_ms = int((time.perf_counter() - t0) * 1000)
-        self.is_inferring = False
-        self.telemetry["is_inferring"] = False
-        self.telemetry["status"] = "ONLINE"
         self.telemetry["last_latency_ms"] = latency_ms
         self.telemetry["total_inferences"] += 1
         self.telemetry["total_tokens"] += prompt_tokens + completion_tokens

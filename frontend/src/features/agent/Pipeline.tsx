@@ -336,7 +336,7 @@ export const Pipeline: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
         <span className="truncate text-fg-3">
           {reasoning
             ? `DGX Spark is evaluating the top ${Math.min(8, scanner.length)} setups (${
-                evalStream.source === 'AUTONOMOUS_CYCLE' ? 'scheduled' : 'manual'
+                evalStream.source === 'MANUAL_TRIGGER' ? 'manual' : 'scheduled'
               } run)…`
             : cycle?.outcome || 'Waiting for the first autonomous cycle…'}
         </span>

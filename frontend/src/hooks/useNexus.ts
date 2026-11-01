@@ -253,7 +253,28 @@ export function useNexus(enabled: boolean) {
             if (tel?.is_inferring && tel.current_stream_text) {
               if (tel.active_stream_type === 'chat')
                 setChatStream({ active: true, text: tel.current_stream_text });
-              else setEvalStream({ active: true, text: tel.current_stream_text });
+              else setEvalStream({ active: true, text: tel.current_stream_text, source: 'AUTONOMOUS_CYCLE' });
+            } else if (tel?.current_stream_text) {
+              setLastEvalText(tel.current_stream_text);
+            } else if (Array.isArray(msg.spark_decisions) && msg.spark_decisions[0]) {
+              const d0 = msg.spark_decisions[0];
+              setLastEvalText(
+                JSON.stringify(
+                  {
+                    regime: d0.regime,
+                    product_id: d0.product_id,
+                    action: d0.action,
+                    conviction: d0.conviction,
+                    recommended_leverage: d0.recommended_leverage,
+                    stop_loss_pct: d0.stop_loss_pct,
+                    take_profit_pct: d0.take_profit_pct,
+                    thesis: d0.thesis,
+                    risk_notes: d0.risk_notes,
+                  },
+                  null,
+                  2
+                )
+              );
             }
             (msg.scanner || []).forEach(
               (s: InstrumentSnapshot) => (lastPrice.current[s.product_id] = s.price)
@@ -288,7 +309,12 @@ export function useNexus(enabled: boolean) {
             setRegime(msg.regime_summary || null);
             if (msg.portfolio) setPortfolio(msg.portfolio);
             if (msg.backend_processes) setProcesses(msg.backend_processes);
-            if (msg.spark_telemetry) setSpark(msg.spark_telemetry);
+            if (msg.spark_telemetry) {
+              setSpark(msg.spark_telemetry);
+              if (!msg.spark_telemetry.is_inferring) {
+                setEvalStream((prev) => (prev.active ? { active: false, text: '', source: '' } : prev));
+              }
+            }
             if (sc.length) {
               const top = Math.max(...sc.map((s) => s.conviction_abs || 0));
               setConvictionHistory((h) => push(h, top));

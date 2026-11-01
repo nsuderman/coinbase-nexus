@@ -1197,14 +1197,14 @@ class AlgoTraderEngine:
             cand_rsi = float(cand.get("rsi_14") or 50.0)
             cand_z = float(cand.get("z_score") or 0.0)
             exhausted = (
-                (side == "LONG" and (cand_rsi > 63.0 or cand_z > 1.15))
-                or (side == "SHORT" and (cand_rsi < 37.0 or cand_z < -1.15))
+                (side == "LONG" and (cand_rsi > 66.0 or cand_z > 1.35))
+                or (side == "SHORT" and (cand_rsi < 34.0 or cand_z < -1.35))
             )
             in_chop = (
                 cand_hmm == "CHOP"
                 or cand_er < 0.28
                 or cand_hmm_conf < 60.0
-                or (macro_hmm == "CHOP" and (cand_hmm_conf < 80.0 or cand_er < 0.35))
+                or (macro_hmm == "CHOP" and (cand_hmm_conf < 75.0 or cand_er < 0.28))
             )
             regime_mismatch = (
                 (side == "LONG" and (cand_hmm != "BULL" or macro_hmm == "BEAR"))
@@ -1337,14 +1337,14 @@ class AlgoTraderEngine:
                 cur_hmm_conf = float(snap_cur.get("hmm_confidence") or 50.0)
                 cur_rsi = float(snap_cur.get("rsi_14") or 50.0)
                 spark_exhausted = (
-                    (act == "LONG" and (cur_rsi > 63.0 or cur_z > 1.15))
-                    or (act == "SHORT" and (cur_rsi < 37.0 or cur_z < -1.15))
+                    (act == "LONG" and (cur_rsi > 66.0 or cur_z > 1.35))
+                    or (act == "SHORT" and (cur_rsi < 34.0 or cur_z < -1.35))
                 )
                 spark_in_chop = (
                     cur_hmm == "CHOP"
                     or cur_er < 0.28
                     or cur_hmm_conf < 60.0
-                    or (macro_hmm == "CHOP" and (cur_hmm_conf < 80.0 or cur_er < 0.35))
+                    or (macro_hmm == "CHOP" and (cur_hmm_conf < 75.0 or cur_er < 0.28))
                 )
                 spark_regime_mismatch = (
                     (act == "LONG" and (cur_hmm != "BULL" or macro_hmm == "BEAR"))

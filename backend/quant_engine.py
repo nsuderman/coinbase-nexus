@@ -536,25 +536,51 @@ class QuantEngine:
                 max(p_chop, 0.52 + max(0.0, 0.25 - er_20) * 1.6) * 100.0, 1
             )
 
-        # 9. Multi-Factor Swing Alpha Scoring (-100 to +100) on 15m + 1h structure
-        f_momentum = _clamp(
-            vel_5m * 16.0
-            + vel_15m * 12.0
-            + vel_4h * 7.5
+        # 9. Multi-Factor Swing Alpha Scoring (-100 to +100) on 1h Structural Trend + 15m Value Pullback
+        f_impulse_15m = _clamp(
+            vel_5m * 14.0
+            + vel_15m * 11.0
             + ema_trend_bps * 0.65
-            + ema_trend_1h_bps * 0.45
             + macd_hist_bps * 1.8
         )
+        hmm_struct_boost = (hmm_confidence * 0.46) * min(1.35, er_20 / 0.28)
+        if hmm_state == "BULL":
+            f_struct_1h = _clamp(
+                ema_trend_1h_bps * 0.85 + vel_4h * 10.5 + vel_12h * 5.0 + hmm_struct_boost
+            )
+            f_momentum = _clamp(f_struct_1h * 0.65 + max(-15.0, f_impulse_15m) * 0.35)
+        elif hmm_state == "BEAR":
+            f_struct_1h = _clamp(
+                ema_trend_1h_bps * 0.85 + vel_4h * 10.5 + vel_12h * 5.0 - hmm_struct_boost
+            )
+            f_momentum = _clamp(f_struct_1h * 0.65 + min(15.0, f_impulse_15m) * 0.35)
+        else:
+            f_momentum = _clamp(
+                vel_5m * 14.0
+                + vel_15m * 10.0
+                + vel_4h * 6.5
+                + ema_trend_bps * 0.55
+                + ema_trend_1h_bps * 0.45
+                + macd_hist_bps * 1.5
+            )
+
         f_obi = _clamp(obi_pct * 1.25)
         f_tape = _clamp(tape_delta_pct * 1.15)
 
-        # Z-Score factor (continuous curve — avoids a sign-flip cliff around |Z|=2.05):
-        # - |Z| <= 1.5: trend/momentum confirmation
-        # - 1.5 < |Z| <= 2.2: momentum tapers smoothly to 0 as price approaches 2-sigma band
-        # - |Z| > 2.2: mean-reversion pressure ramps smoothly with RSI exhaustion
+        # Z-Score & Pullback Value Factor:
+        # - In 1h BULL regime: controlled 15m pullbacks/consolidations (-1.20 <= Z <= +1.10, RSI 36..65)
+        #   are rewarded as high-EV institutional pullback entries rather than penalized for negative Z.
+        # - In 1h BEAR regime: controlled 15m bounces/consolidations (-1.10 <= Z <= +1.20, RSI 35..64)
+        #   are rewarded as high-EV institutional short entries rather than penalized for positive Z.
         abs_z = abs(z_score)
         z_sign = 1.0 if z_score >= 0 else -1.0
-        if abs_z <= 1.5:
+        if hmm_state == "BULL" and -1.25 <= z_score <= 1.35 and 35.0 <= rsi_14 <= 66.0:
+            pullback_sweet_spot = max(0.0, 1.0 - abs(z_score - (-0.25)) / 1.35)
+            f_zscore = _clamp(28.0 + pullback_sweet_spot * 28.0)
+        elif hmm_state == "BEAR" and -1.35 <= z_score <= 1.25 and 34.0 <= rsi_14 <= 65.0:
+            bounce_sweet_spot = max(0.0, 1.0 - abs(z_score - 0.25) / 1.35)
+            f_zscore = _clamp(-(28.0 + bounce_sweet_spot * 28.0))
+        elif abs_z <= 1.5:
             f_zscore = _clamp(z_score * 22.0 + (rsi_14 - 50.0) * 0.75)
         elif abs_z <= 2.2:
             taper = (2.2 - abs_z) / 0.7
@@ -597,10 +623,10 @@ class QuantEngine:
         else:
             dominant_strategy = "VOL_BREAKOUT_PERP"
             alpha_raw = (
-                f_momentum * 0.38
-                + f_obi * 0.26
-                + f_tape * 0.22
-                + f_zscore * 0.14
+                f_momentum * 0.46
+                + f_zscore * 0.22
+                + f_obi * 0.18
+                + f_tape * 0.14
             )
             if hmm_state == "BULL":
                 regime = "VOL_BREAKOUT_UP" if realized_vol_ann >= 50.0 and alpha_raw >= 35.0 else "TRENDING_BULL"
@@ -610,13 +636,13 @@ class QuantEngine:
                 regime = "BALANCED_RANGE"
 
         # Dampen raw alpha when HMM detects sideways CHOP or when 15m RSI/Z-score is stretched
-        # (prevents buying stretched tops Z > +1.15 / RSI > 63 or shorting stretched bottoms Z < -1.15 / RSI < 37)
+        # (prevents buying stretched tops Z > +1.35 / RSI > 66 or shorting stretched bottoms Z < -1.35 / RSI < 34)
         exhaustion_mult = 1.0
-        if alpha_raw < 0 and (rsi_14 < 37.0 or z_score < -1.15):
+        if alpha_raw < 0 and (rsi_14 < 34.0 or z_score < -1.35):
             exhaustion_mult = 0.45
-        elif alpha_raw > 0 and (rsi_14 > 63.0 or z_score > 1.15):
+        elif alpha_raw > 0 and (rsi_14 > 66.0 or z_score > 1.35):
             exhaustion_mult = 0.45
-        chop_dampener = 0.65 if hmm_state == "CHOP" else (1.0 + min(0.18, (er_20 - 0.25) * 0.35))
+        chop_dampener = 0.65 if hmm_state == "CHOP" else (1.0 + min(0.22, (er_20 - 0.25) * 0.45))
         vol_mult = 1.0 + min(0.20, (realized_vol_ann / 220.0))
         alpha_score = round(_clamp(alpha_raw * vol_mult * chop_dampener * exhaustion_mult), 1)
         conviction_abs = round(abs(alpha_score), 1)

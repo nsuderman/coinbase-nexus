@@ -204,12 +204,12 @@ class DGXSparkService:
             and float(s.get("hmm_confidence") or 0.0) >= 60.0
             and not (
                 macro_hmm == "CHOP"
-                and (float(s.get("hmm_confidence") or 0.0) < 80.0 or float(s.get("efficiency_ratio") or 0.0) < 0.35)
+                and (float(s.get("hmm_confidence") or 0.0) < 75.0 or float(s.get("efficiency_ratio") or 0.0) < 0.28)
             )
             and not (s.get("recommended_side") == "LONG" and (s.get("hmm_state") != "BULL" or macro_hmm == "BEAR"))
             and not (s.get("recommended_side") == "SHORT" and (s.get("hmm_state") != "BEAR" or macro_hmm == "BULL"))
-            and not (s.get("recommended_side") == "LONG" and (float(s.get("rsi_14") or 50.0) > 63.0 or float(s.get("z_score") or 0.0) > 1.15))
-            and not (s.get("recommended_side") == "SHORT" and (float(s.get("rsi_14") or 50.0) < 37.0 or float(s.get("z_score") or 0.0) < -1.15))
+            and not (s.get("recommended_side") == "LONG" and (float(s.get("rsi_14") or 50.0) > 66.0 or float(s.get("z_score") or 0.0) > 1.35))
+            and not (s.get("recommended_side") == "SHORT" and (float(s.get("rsi_14") or 50.0) < 34.0 or float(s.get("z_score") or 0.0) < -1.35))
             and (
                 (
                     s.get("contract_type") in ("PERP_FUTURE", "DATED_FUTURE")

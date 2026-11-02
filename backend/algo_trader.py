@@ -508,13 +508,15 @@ class AlgoTraderEngine:
             )
             total_eq = max(50.0, float(port.get("initial_capital") or 10000.0) + float(port.get("realized_pnl") or 0.0))
             is_small_account = total_eq < 1500.0
+            is_mid_account = 1500.0 <= total_eq < 6000.0
+            is_live_mode = self.config.get("trading_mode") == "LIVE"
 
             if meta["contract_type"] == "PERP_FUTURE":
                 if leverage is not None:
                     req_lev = float(leverage)
-                elif is_small_account:
-                    # On sub-$1,500 accounts (e.g. $283.52 live CFM), use the contract's actual Coinbase CFM leverage
-                    # (up to 10x intraday / 5x overnight) so 1-lot nano contracts ($11-$92 margin) size accurately.
+                elif is_live_mode or is_small_account or is_mid_account:
+                    # In LIVE Coinbase CFM (and sub-$6,000 accounts), use the contract's actual Coinbase CFM leverage
+                    # (up to 10x intraday / 5x overnight) so 1-lot and multi-lot nano contracts size accurately.
                     ov_lev = float(tk.get("overnight_max_leverage") or min(max_lev, 5.0))
                     req_lev = min(max_lev, 10.0 if is_intraday else ov_lev)
                 else:
@@ -538,6 +540,14 @@ class AlgoTraderEngine:
                             target_cash_margin = round(total_eq * 0.16, 2)
                         else:
                             target_cash_margin = round(total_eq * 0.12, 2)
+                    elif is_mid_account:
+                        # Mid-account ($1,500-$6,000, e.g. $3,783 competition bankroll) Cash-Margin tiers: 10% / 13% / 17%
+                        if conv_score >= 76.0 and hmm_conf_val >= 80.0:
+                            target_cash_margin = round(total_eq * 0.17, 2)
+                        elif conv_score >= 65.0:
+                            target_cash_margin = round(total_eq * 0.13, 2)
+                        else:
+                            target_cash_margin = round(total_eq * 0.10, 2)
                     else:
                         # Size CDE Perpetuals proportionally by % of Equity Cash Margin (4.8% / 6.6% / 8.8% cash deployed per position)
                         # multiplied by active CDE schedule leverage (4.0x intraday / 3.0x overnight).
@@ -551,6 +561,8 @@ class AlgoTraderEngine:
                 else:
                     if is_small_account:
                         target_notional = max(15.0, round(total_eq * (0.14 if conv_score >= 65.0 else 0.11), 2))
+                    elif is_mid_account:
+                        target_notional = max(50.0, round(total_eq * (0.11 if conv_score >= 65.0 else 0.085), 2))
                     elif conv_score >= 65.0:
                         target_notional = round(total_eq * 0.070, 2)
                     else:
@@ -562,12 +574,12 @@ class AlgoTraderEngine:
             if meta["contract_type"] == "PERP_FUTURE":
                 unit_notional = price * contract_size
                 min_lot_margin = unit_notional / eff_lev
-                if is_small_account and min_lot_margin > (total_eq * 0.38):
+                if min_lot_margin > (total_eq * 0.38):
                     raise RuntimeError(
                         f"1-contract margin (${min_lot_margin:.2f}) on {product_id} exceeds 38% single-position cap (${total_eq * 0.38:.2f}) for ${total_eq:.2f} account."
                     )
                 contracts = max(1.0, round(target_notional / unit_notional))
-                if is_small_account and ((contracts * unit_notional) / eff_lev) > (total_eq * 0.38):
+                if (is_small_account or is_mid_account) and ((contracts * unit_notional) / eff_lev) > (total_eq * 0.38):
                     contracts = max(1.0, float(int((total_eq * 0.38) // min_lot_margin)))
                 base_qty = contracts * contract_size
                 actual_notional = base_qty * price
@@ -1433,6 +1445,13 @@ class AlgoTraderEngine:
                 "max_drawdown_pct": 0.0,
             }
             port["initial_capital"] = live_cap
+            if self.config.get("trading_mode") == "LIVE" and live_cap >= 1500.0 and int(self.config.get("max_open_positions") or 3) < 5:
+                self.update_config(
+                    {
+                        "max_open_positions": 5,
+                        "default_notional_usd": round(live_cap * 0.25, 2),
+                    }
+                )
             live_open_fees = round(sum(self.live_entry_fees_by_pid.get(p, 0.0) for p in seen_pids), 2)
             live_today_fees = round(
                 sum(
@@ -1928,7 +1947,7 @@ class AlgoTraderEngine:
                 )
             )
             lot_too_large = False
-            if is_deriv and is_small_cyc and cand["price"] > 0:
+            if is_deriv and cand["price"] > 0:
                 c_meta = INSTRUMENT_MAP.get(cand["product_id"], {})
                 c_tk = market_hub.tickers.get(cand["product_id"], {})
                 c_size = float(c_tk.get("contract_size") or c_meta.get("contract_size") or 1.0)

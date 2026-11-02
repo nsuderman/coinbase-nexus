@@ -457,6 +457,21 @@ async def api_flatten_all(user: AuthenticatedUser = Depends(get_current_user)):
     }
 
 
+@app.post("/api/orders/cancel/{order_id}")
+async def api_cancel_open_order(
+    order_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    try:
+        summary = await algo_trader.cancel_open_order(order_id)
+        return {
+            "ok": True,
+            "portfolio": summary,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/config")
 async def api_update_config(
     patch: dict[str, Any],

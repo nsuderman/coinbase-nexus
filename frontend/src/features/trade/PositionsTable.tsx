@@ -22,15 +22,26 @@ const bracketProgress = (side: string, entry: number, mark: number, sl: number, 
 export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ nexus, compact }) => {
   const now = useNow(5000);
   const positions = nexus.portfolio?.positions ?? [];
+  const openOrders = nexus.portfolio?.open_orders ?? [];
   const upnl = nexus.portfolio?.unrealized_pnl ?? 0;
+  const holdUsd = nexus.portfolio?.open_orders_hold_usd ?? 0;
 
   return (
     <Panel
-      title="Positions"
+      title={openOrders.length ? `Positions (${positions.length}) · Open Orders (${openOrders.length})` : 'Positions'}
       description={
-        positions.length ? (
-          <span className={cn('num', upnl >= 0 ? 'text-up' : 'text-down')}>
-            {formatUsd(upnl, { sign: true })} unrealized
+        positions.length || openOrders.length ? (
+          <span className="inline-flex items-center gap-2">
+            {positions.length > 0 && (
+              <span className={cn('num', upnl >= 0 ? 'text-up' : 'text-down')}>
+                {formatUsd(upnl, { sign: true })} unrealized
+              </span>
+            )}
+            {openOrders.length > 0 && (
+              <span className="num text-warn">
+                {openOrders.length} resting limit ({formatUsd(holdUsd, { decimals: 0 })} hold)
+              </span>
+            )}
           </span>
         ) : undefined
       }
@@ -43,10 +54,10 @@ export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ 
       }
       flush
     >
-      {!positions.length ? (
+      {!positions.length && !openOrders.length ? (
         <div className="p-4">
           <Empty
-            title="No open positions"
+            title="No open positions or resting orders"
             hint="Place an order from the ticket, or let auto-pilot take high-conviction setups."
           />
         </div>
@@ -59,12 +70,80 @@ export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ 
                 <th className="px-3 py-2 text-right font-medium">Size</th>
                 <th className="px-3 py-2 text-right font-medium">Entry / Mark</th>
                 <th className="px-3 py-2 font-medium">Stop ··· Target</th>
-                <th className="px-3 py-2 text-right font-medium">PnL</th>
+                <th className="px-3 py-2 text-right font-medium">PnL / Status</th>
                 {!compact && <th className="px-3 py-2 font-medium">Opened by</th>}
                 <th className="px-4 py-2" />
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
+              {openOrders.map((o) => {
+                const root = o.product_id.split('-')[0];
+                const createdSec = o.created_time ? Date.parse(o.created_time) / 1000 : now / 1000;
+                return (
+                  <tr
+                    key={o.order_id}
+                    className="cursor-pointer bg-warn/[0.03] transition-colors hover:bg-warn/[0.06]"
+                    onClick={() => nexus.selectProduct(o.product_id)}
+                  >
+                    <td className="px-4 py-2.5">
+                      <div className="flex items-center gap-2.5">
+                        <CoinMark
+                          symbol={nexus.scanner.find((s) => s.product_id === o.product_id)?.root_symbol || root}
+                          size={22}
+                        />
+                        <div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-sm font-medium text-fg">{o.display_name}</span>
+                            <Badge tone={o.position_side === 'LONG' ? 'up' : 'down'}>
+                              {o.position_side === 'LONG' ? 'Buy / Long' : 'Sell / Short'}
+                            </Badge>
+                            <Badge tone="warn">Pending Limit</Badge>
+                          </div>
+                          <div className="text-2xs text-fg-4">
+                            {o.contracts} contract{o.contracts === 1 ? '' : 's'} · {timeAgo(createdSec, now)}
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="num px-3 py-2.5 text-right">
+                      <div className="text-fg">{formatUsd(o.notional_usd, { decimals: 0 })}</div>
+                      <div className="text-2xs text-warn">{formatUsd(o.hold_usd, { decimals: 2 })} hold</div>
+                    </td>
+                    <td className="num px-3 py-2.5 text-right">
+                      <div className="text-warn">Limit {formatPrice(o.limit_price)}</div>
+                      <div className="text-fg-2">Mark {formatPrice(o.mark_price)}</div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <div className="text-2xs text-fg-3">
+                        Post-Only Maker Limit ({o.completion_pct.toFixed(0)}% filled)
+                      </div>
+                      <div className="text-[10px] text-fg-4">Waiting on Coinbase book</div>
+                    </td>
+                    <td className="num px-3 py-2.5 text-right">
+                      <div className="font-medium text-warn">Resting</div>
+                      <div className="text-2xs text-fg-4">{o.side} GTC</div>
+                    </td>
+                    {!compact && (
+                      <td className="max-w-[220px] px-3 py-2.5">
+                        <div className="truncate text-fg-2">coinbase clob limit</div>
+                        <div className="truncate text-2xs text-fg-4">Order #{o.order_id.slice(0, 8)}</div>
+                      </td>
+                    )}
+                    <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
+                      <div className="flex justify-end gap-0.5">
+                        <IconButton
+                          label="Cancel resting limit order"
+                          size="sm"
+                          onClick={() => nexus.cancelOrder(o.order_id)}
+                          className="hover:text-down"
+                        >
+                          <X />
+                        </IconButton>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
               {positions.map((p) => {
                 const prog = bracketProgress(p.side, p.entry_price, p.mark_price, p.stop_loss, p.take_profit);
                 const root = p.product_id.split('-')[0];

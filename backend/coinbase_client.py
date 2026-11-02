@@ -1299,18 +1299,24 @@ class CoinbaseMarketHub:
             }
 
     async def fetch_live_cfm_state(self) -> dict[str, Any]:
-        """Fetch live Coinbase CFM balance summary and open futures positions."""
+        """Fetch live Coinbase CFM balance summary, open futures positions, and resting open orders."""
         if not settings.coinbase_configured:
-            return {"ok": False, "positions": [], "balance_summary": {}}
+            return {"ok": False, "positions": [], "balance_summary": {}, "open_orders": []}
         try:
             pos_path = "/api/v3/brokerage/cfm/positions"
             bal_path = "/api/v3/brokerage/cfm/balance_summary"
+            ord_path = "/api/v3/brokerage/orders/historical/batch"
             pos_tok = build_cdp_jwt("GET", pos_path)
             bal_tok = build_cdp_jwt("GET", bal_path)
+            ord_tok = build_cdp_jwt("GET", ord_path)
             client = self._get_http_client()
-            r_pos, r_bal = await asyncio.gather(
+            r_pos, r_bal, r_ord = await asyncio.gather(
                 client.get(f"{REST_BASE}{pos_path}", headers={"Authorization": f"Bearer {pos_tok}"}),
                 client.get(f"{REST_BASE}{bal_path}", headers={"Authorization": f"Bearer {bal_tok}"}),
+                client.get(
+                    f"{REST_BASE}{ord_path}?order_status=OPEN",
+                    headers={"Authorization": f"Bearer {ord_tok}"},
+                ),
                 return_exceptions=True,
             )
             positions = []
@@ -1319,14 +1325,37 @@ class CoinbaseMarketHub:
             bal = {}
             if not isinstance(r_bal, Exception) and r_bal.status_code == 200:
                 bal = r_bal.json().get("balance_summary") or {}
+            open_orders = []
+            if not isinstance(r_ord, Exception) and r_ord.status_code == 200:
+                open_orders = r_ord.json().get("orders") or []
             return {
                 "ok": True,
                 "positions": positions,
                 "balance_summary": bal,
+                "open_orders": open_orders,
             }
         except Exception as exc:
             logger.debug("fetch_live_cfm_state failed: %s", exc)
-            return {"ok": False, "positions": [], "balance_summary": {}}
+            return {"ok": False, "positions": [], "balance_summary": {}, "open_orders": []}
+
+    async def cancel_live_coinbase_orders(self, order_ids: list[str]) -> dict[str, Any]:
+        """Cancel one or more resting open orders on Coinbase v3 brokerage API."""
+        if not order_ids:
+            return {"ok": True, "results": []}
+        path = "/api/v3/brokerage/orders/batch_cancel"
+        token = build_cdp_jwt("POST", path)
+        client = self._get_http_client()
+        resp = await client.post(
+            f"{REST_BASE}{path}",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+            json={"order_ids": order_ids},
+        )
+        if resp.status_code not in (200, 201):
+            raise RuntimeError(f"Coinbase Cancel Order HTTP {resp.status_code}: {resp.text[:200]}")
+        return resp.json()
 
     @staticmethod
     def _format_increment(value: float, increment: float, mode: str = "nearest") -> str:

@@ -545,6 +545,17 @@ export function useNexus(enabled: boolean) {
     }
   }, []);
 
+  const cancelOrder = useCallback(
+    async (orderId: string) => {
+      const { ok, data } = await postJson(`/api/orders/cancel/${orderId}`);
+      if (ok && data.portfolio) {
+        setPortfolio(data.portfolio);
+        toast('Resting limit order canceled', 'neutral');
+      }
+    },
+    [toast]
+  );
+
   const reversePosition = useCallback(async (posId: string) => {
     const { ok, data } = await postJson(`/api/orders/reverse/${posId}`);
     if (ok) {
@@ -629,6 +640,7 @@ export function useNexus(enabled: boolean) {
     setTimeframe,
     openOrder,
     closePosition,
+    cancelOrder,
     reversePosition,
     flattenAll,
     resetPortfolio,

@@ -1,6 +1,7 @@
 import React from 'react';
 import type { Nexus } from '../../hooks/useNexus';
 import { MarketHeatmap } from '../shared/MarketHeatmap';
+import { PositionsTable } from '../trade/PositionsTable';
 import { ActivityTimeline } from './ActivityTimeline';
 import { DecisionFunnel } from './DecisionFunnel';
 import { KpiStrip } from './KpiStrip';
@@ -15,6 +16,7 @@ export const AgentView: React.FC<{ nexus: Nexus; onOpenMarket: (pid: string) => 
 }) => (
   <div className="space-y-4">
     <KpiStrip nexus={nexus} />
+    <PositionsTable nexus={nexus} />
     <Pipeline nexus={nexus} />
     <div id="agent-runs" className="scroll-mt-20">
       <RunHistory nexus={nexus} />

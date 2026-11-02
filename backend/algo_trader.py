@@ -53,6 +53,7 @@ class AlgoTraderEngine:
         self._trimmed_loser_ids: set[str] = set(get_kv("trimmed_loser_ids") or [])
         self._scaled_in_ids: set[str] = set(get_kv("scaled_in_ids") or [])
         self.last_squeeze_ts_by_side: dict[str, float] = dict(get_kv("last_squeeze_ts_by_side") or {})
+        self.open_orders: list[dict[str, Any]] = list(get_kv("live_open_orders") or [])
         self.last_cycle_report: dict[str, Any] | None = None
         self._broadcaster: Callable[[dict[str, Any]], Any] | None = None
         self._lock = asyncio.Lock()
@@ -217,13 +218,21 @@ class AlgoTraderEngine:
         win_rate_pct = (wins / total_closed) * 100.0 if total_closed > 0 else 0.0
 
         is_intraday, cde_lev, cde_max_util = self._cde_margin_schedule()
+        active_open_orders = (
+            self.open_orders if self.config.get("trading_mode") == "LIVE" else []
+        )
+        orders_hold_usd = round(
+            sum(float(o.get("hold_usd") or 0.0) for o in active_open_orders), 2
+        )
+        eff_margin_used = round(margin_used + orders_hold_usd, 2)
+        eff_avail_cash = round(max(0.0, cash_balance - orders_hold_usd), 2)
         return {
             "initial_capital": initial_cap,
             "total_equity": total_equity,
-            "available_cash": cash_balance,
-            "margin_used": margin_used,
+            "available_cash": eff_avail_cash,
+            "margin_used": eff_margin_used,
             "margin_utilization_pct": round(
-                (margin_used / total_equity) * 100.0 if total_equity > 0 else 0.0, 1
+                (eff_margin_used / total_equity) * 100.0 if total_equity > 0 else 0.0, 1
             ),
             "cde_margin_regime": "INTRADAY_4X" if is_intraday else "OVERNIGHT_3X",
             "cde_effective_leverage": cde_lev,
@@ -248,6 +257,9 @@ class AlgoTraderEngine:
             "max_drawdown_pct": round(max_dd, 2),
             "open_positions_count": len(positions),
             "positions": positions,
+            "open_orders_count": len(active_open_orders),
+            "open_orders_hold_usd": orders_hold_usd,
+            "open_orders": active_open_orders,
             "trading_mode": self.config.get("trading_mode", "PAPER"),
             "coinbase_configured": settings.coinbase_configured,
             "analytics": get_performance_analytics(),
@@ -468,7 +480,12 @@ class AlgoTraderEngine:
             max_lev = float(tk.get("max_leverage") or meta["max_leverage"] or 1.0)
 
             port = get_kv("portfolio") or {"initial_capital": 10000.0, "cash_balance": 10000.0, "realized_pnl": 0.0}
-            cur_margin_used = sum(float(p["margin_used_usd"]) for p in list_positions())
+            active_open_orders = self.open_orders if self.config.get("trading_mode") == "LIVE" else []
+            if any(o.get("product_id") == product_id for o in active_open_orders):
+                raise RuntimeError(f"Resting limit order already open on {product_id}.")
+            cur_margin_used = sum(float(p["margin_used_usd"]) for p in list_positions()) + sum(
+                float(o.get("hold_usd") or 0.0) for o in active_open_orders
+            )
             total_eq = max(50.0, float(port.get("initial_capital") or 10000.0) + float(port.get("realized_pnl") or 0.0))
             is_small_account = total_eq < 1500.0
 
@@ -1259,6 +1276,62 @@ class AlgoTraderEngine:
                 if ep["product_id"] not in seen_pids:
                     delete_position(ep["id"])
 
+            # Parse resting open orders on Coinbase (/api/v3/brokerage/orders/historical/batch?order_status=OPEN)
+            raw_orders = cfm.get("open_orders") or []
+            parsed_orders: list[dict[str, Any]] = []
+            seen_order_pids: set[str] = set()
+            dup_cancel_ids: list[str] = []
+            for ro in raw_orders:
+                oid = str(ro.get("order_id") or "")
+                opid = str(ro.get("product_id") or "")
+                if not oid or not opid:
+                    continue
+                if opid in seen_order_pids or opid in seen_pids:
+                    dup_cancel_ids.append(oid)
+                    continue
+                seen_order_pids.add(opid)
+                ocfg = (ro.get("order_configuration") or {}).get("limit_limit_gtc") or {}
+                b_size = float(ocfg.get("base_size") or 1.0)
+                l_px = float(ocfg.get("limit_price") or 0.0)
+                post_only_flag = bool(ocfg.get("post_only", True))
+                o_side_raw = str(ro.get("side") or "BUY").upper()
+                pos_side = "LONG" if o_side_raw == "BUY" else "SHORT"
+                o_meta = INSTRUMENT_MAP.get(opid, {})
+                o_tk = market_hub.tickers.get(opid, {})
+                o_csize = float(o_tk.get("contract_size") or o_meta.get("contract_size") or 1.0)
+                o_mark = float(o_tk.get("price") or l_px or 0.0)
+                o_qty = round(b_size * o_csize, 6) if o_meta.get("contract_type") == "PERP_FUTURE" else b_size
+                o_notional = round(l_px * o_qty, 2)
+                o_hold = float(ro.get("outstanding_hold_amount") or 0.0)
+                if o_hold <= 0:
+                    o_lev = float(o_tk.get("max_leverage") or o_meta.get("max_leverage") or 4.0)
+                    o_hold = round(o_notional / max(1.0, o_lev), 2)
+                parsed_orders.append(
+                    {
+                        "order_id": oid,
+                        "product_id": opid,
+                        "display_name": o_meta.get("display_name") or o_tk.get("display_name") or opid,
+                        "side": o_side_raw,
+                        "position_side": pos_side,
+                        "contracts": b_size,
+                        "base_quantity": o_qty,
+                        "limit_price": l_px,
+                        "mark_price": o_mark,
+                        "notional_usd": o_notional,
+                        "hold_usd": round(o_hold, 2),
+                        "post_only": post_only_flag,
+                        "completion_pct": float(ro.get("completion_percentage") or 0.0),
+                        "created_time": str(ro.get("created_time") or ""),
+                    }
+                )
+            if dup_cancel_ids:
+                try:
+                    await market_hub.cancel_live_coinbase_orders(dup_cancel_ids)
+                except Exception:
+                    pass
+            self.open_orders = parsed_orders
+            set_kv("live_open_orders", parsed_orders)
+
             port = get_kv("portfolio") or {
                 "initial_capital": live_cap,
                 "cash_balance": live_cap,
@@ -1281,6 +1354,26 @@ class AlgoTraderEngine:
             set_kv("live_positions_saved", active_pos)
 
         return self.get_portfolio_summary()
+
+    async def cancel_open_order(self, order_id: str) -> dict[str, Any]:
+        """Cancel a resting open limit order on Coinbase and refresh the LIVE ledger."""
+        await market_hub.cancel_live_coinbase_orders([order_id])
+        self.open_orders = [o for o in self.open_orders if o.get("order_id") != order_id]
+        set_kv("live_open_orders", self.open_orders)
+        summary = await self.sync_live_cfm_positions()
+        ev = self._log_event(
+            "EXECUTION",
+            "INFO",
+            f"Canceled resting limit order {order_id[:8]}… on Coinbase.",
+        )
+        await self._broadcast(
+            {
+                "type": "algo_event",
+                "event": ev,
+                "portfolio": summary,
+            }
+        )
+        return summary
 
     async def switch_trading_mode(self, next_mode: str) -> dict[str, Any]:
         """Switch cleanly between PAPER ($10,000 sim) and LIVE (Coinbase CFM balance & positions), preserving each ledger."""
@@ -1638,8 +1731,11 @@ class AlgoTraderEngine:
             positions = list_positions()
 
         open_by_pid = {p["product_id"]: p for p in positions}
-        open_roots = {INSTRUMENT_MAP.get(p["product_id"], {}).get("root_symbol") for p in positions}
-        at_capacity = len(positions) >= max_pos
+        if self.config.get("trading_mode") == "LIVE":
+            for oo in self.open_orders:
+                open_by_pid.setdefault(oo["product_id"], oo)
+        open_roots = {INSTRUMENT_MAP.get(pid, {}).get("root_symbol") for pid in open_by_pid}
+        at_capacity = len(open_by_pid) >= max_pos
         report["at_capacity"] = at_capacity
         NON_CRYPTO_CATS = ("Macro / Index Perp", "Commodities", "FX / Macro")
         crypto_by_side: dict[str, int] = {"LONG": 0, "SHORT": 0}

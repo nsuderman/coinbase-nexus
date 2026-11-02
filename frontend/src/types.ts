@@ -103,6 +103,23 @@ export interface Position {
   updated_at: number;
 }
 
+export interface OpenOrder {
+  order_id: string;
+  product_id: string;
+  display_name: string;
+  side: 'BUY' | 'SELL';
+  position_side: 'LONG' | 'SHORT';
+  contracts: number;
+  base_quantity: number;
+  limit_price: number;
+  mark_price: number;
+  notional_usd: number;
+  hold_usd: number;
+  post_only: boolean;
+  completion_pct: number;
+  created_time: string;
+}
+
 export interface PortfolioSummary {
   initial_capital: number;
   total_equity: number;
@@ -129,6 +146,9 @@ export interface PortfolioSummary {
   max_drawdown_pct: number;
   open_positions_count: number;
   positions: Position[];
+  open_orders_count?: number;
+  open_orders_hold_usd?: number;
+  open_orders?: OpenOrder[];
   trading_mode: 'PAPER' | 'LIVE';
   coinbase_configured: boolean;
   analytics?: {

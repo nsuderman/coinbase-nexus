@@ -1281,6 +1281,10 @@ class AlgoTraderEngine:
             parsed_orders: list[dict[str, Any]] = []
             seen_order_pids: set[str] = set()
             dup_cancel_ids: list[str] = []
+            acct_total_hold = abs(
+                float((bal.get("intraday_margin_window_measure") or {}).get("total_hold") or 0.0)
+                or float((bal.get("total_open_orders_hold_amount") or {}).get("value") or 0.0)
+            )
             for ro in raw_orders:
                 oid = str(ro.get("order_id") or "")
                 opid = str(ro.get("product_id") or "")
@@ -1302,10 +1306,13 @@ class AlgoTraderEngine:
                 o_mark = float(o_tk.get("price") or l_px or 0.0)
                 o_qty = round(b_size * o_csize, 6) if o_meta.get("contract_type") == "PERP_FUTURE" else b_size
                 o_notional = round(l_px * o_qty, 2)
+                o_lev = float(o_tk.get("max_leverage") or o_meta.get("max_leverage") or 4.0)
+                est_hold = round(o_notional / max(1.0, o_lev), 2)
                 o_hold = float(ro.get("outstanding_hold_amount") or 0.0)
-                if o_hold <= 0:
-                    o_lev = float(o_tk.get("max_leverage") or o_meta.get("max_leverage") or 4.0)
-                    o_hold = round(o_notional / max(1.0, o_lev), 2)
+                if acct_total_hold > 0 and o_hold > acct_total_hold:
+                    o_hold = acct_total_hold
+                elif o_hold <= 0:
+                    o_hold = est_hold
                 parsed_orders.append(
                     {
                         "order_id": oid,

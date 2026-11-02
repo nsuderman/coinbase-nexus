@@ -7,10 +7,17 @@ interface Props {
   isOpen: boolean;
   onClose: () => void;
   currentMode: 'PAPER' | 'LIVE';
+  onModeChange?: (nextMode: 'PAPER' | 'LIVE') => Promise<void> | void;
   onSaved: () => void;
 }
 
-export const CoinbaseKeysModal: React.FC<Props> = ({ isOpen, onClose, currentMode, onSaved }) => {
+export const CoinbaseKeysModal: React.FC<Props> = ({
+  isOpen,
+  onClose,
+  currentMode,
+  onModeChange,
+  onSaved,
+}) => {
   const [apiKeyName, setApiKeyName] = useState('');
   const [privateKey, setPrivateKey] = useState('');
   const [mode, setMode] = useState<'PAPER' | 'LIVE'>(currentMode);
@@ -41,17 +48,21 @@ export const CoinbaseKeysModal: React.FC<Props> = ({ isOpen, onClose, currentMod
     setMode(nextMode);
     setError('');
     try {
-      const res = await fetch('/api/config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ trading_mode: nextMode }),
-      });
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        setError(d.detail || 'Failed to switch mode');
+      if (onModeChange) {
+        await onModeChange(nextMode);
       } else {
-        onSaved();
+        const res = await fetch('/api/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ trading_mode: nextMode }),
+        });
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          setError(d.detail || 'Failed to switch mode');
+          return;
+        }
       }
+      onSaved();
     } catch (err: any) {
       setError(err.message || 'Network error switching mode');
     }

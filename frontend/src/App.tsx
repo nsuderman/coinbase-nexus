@@ -136,6 +136,7 @@ export const App: React.FC = () => {
         isOpen={keysOpen}
         onClose={() => setKeysOpen(false)}
         currentMode={nexus.portfolio?.trading_mode || 'PAPER'}
+        onModeChange={(nextMode) => nexus.updateConfig({ trading_mode: nextMode })}
         onSaved={() => nexus.toast('Coinbase settings saved', 'up')}
       />
       <Toasts toasts={nexus.toasts} onDismiss={nexus.dismissToast} />

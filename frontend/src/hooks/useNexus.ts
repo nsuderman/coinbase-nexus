@@ -569,7 +569,15 @@ export function useNexus(enabled: boolean) {
 
   const updateConfig = useCallback(async (patch: Record<string, unknown>) => {
     const { ok, data } = await postJson('/api/config', patch);
-    if (ok) setAlgoConfig(data.algo_config);
+    if (ok) {
+      setAlgoConfig(data.algo_config);
+      if (data.portfolio) {
+        setPortfolio(data.portfolio);
+        if ('trading_mode' in patch) {
+          setEquityHistory([]);
+        }
+      }
+    }
   }, []);
 
   const triggerEval = useCallback(() => {

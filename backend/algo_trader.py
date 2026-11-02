@@ -1156,6 +1156,95 @@ class AlgoTraderEngine:
         live_cap = round(fut_bp if fut_bp > 10.0 else (spot_usd if spot_usd > 10.0 else fallback_capital), 2)
         return await self.reset_account_state(initial_capital=live_cap)
 
+    async def switch_trading_mode(self, next_mode: str) -> dict[str, Any]:
+        """Switch cleanly between PAPER ($10,000 sim) and LIVE (Coinbase CFM balance), preserving each ledger."""
+        mode = str(next_mode or "PAPER").strip().upper()
+        if mode not in ("PAPER", "LIVE"):
+            mode = "PAPER"
+        prev_mode = str(self.config.get("trading_mode") or "PAPER").upper()
+
+        cur_port = get_kv("portfolio") or {
+            "initial_capital": 10000.0,
+            "cash_balance": 10000.0,
+            "realized_pnl": 0.0,
+            "total_fees": 0.0,
+            "win_count": 0,
+            "loss_count": 0,
+            "peak_equity": 10000.0,
+            "max_drawdown_pct": 0.0,
+        }
+        cur_positions = list_positions()
+
+        if prev_mode != mode:
+            if prev_mode == "PAPER":
+                set_kv("paper_portfolio_saved", cur_port)
+                set_kv("paper_positions_saved", cur_positions)
+            else:
+                set_kv("live_portfolio_saved", cur_port)
+                set_kv("live_positions_saved", cur_positions)
+
+        if mode == "LIVE":
+            ver = await market_hub.verify_live_credentials()
+            fut_bp = float(ver.get("futures_buying_power_usd") or 0.0)
+            spot_usd = sum(
+                float(b.get("available") or 0.0)
+                for b in (ver.get("balances") or [])
+                if b.get("currency") in ("USD", "USDC")
+            )
+            live_cap = round(fut_bp if fut_bp > 10.0 else (spot_usd if spot_usd > 10.0 else 283.52), 2)
+            saved_live = get_kv("live_portfolio_saved")
+            saved_live_pos = get_kv("live_positions_saved") or []
+            async with self._lock:
+                for p in cur_positions:
+                    delete_position(p["id"])
+                if saved_live and abs(float(saved_live.get("initial_capital") or 0.0) - live_cap) < 25.0:
+                    set_kv("portfolio", saved_live)
+                    for lp in saved_live_pos:
+                        upsert_position(lp)
+                else:
+                    reset_paper_account(initial_capital=live_cap)
+            self.update_config(
+                {
+                    "trading_mode": "LIVE",
+                    "max_open_positions": 3 if live_cap < 1500.0 else 5,
+                    "default_notional_usd": 150.0 if live_cap < 1500.0 else 1500.0,
+                }
+            )
+        else:
+            saved_paper = get_kv("paper_portfolio_saved")
+            saved_paper_pos = get_kv("paper_positions_saved") or []
+            async with self._lock:
+                for p in cur_positions:
+                    delete_position(p["id"])
+                if saved_paper and float(saved_paper.get("initial_capital") or 0.0) >= 1500.0:
+                    set_kv("portfolio", saved_paper)
+                    for pp in saved_paper_pos:
+                        upsert_position(pp)
+                else:
+                    reset_paper_account(initial_capital=10000.0)
+            self.update_config(
+                {
+                    "trading_mode": "PAPER",
+                    "max_open_positions": 5,
+                    "default_notional_usd": 1500.0,
+                }
+            )
+
+        summary = self.get_portfolio_summary()
+        ev = self._log_event(
+            "SYSTEM",
+            "INFO",
+            f"Switched execution mode to {mode} (Equity: ${summary['total_equity']:,.2f}, Available Cash: ${summary['available_cash']:,.2f}).",
+        )
+        await self._broadcast(
+            {
+                "type": "algo_event",
+                "event": ev,
+                "portfolio": summary,
+            }
+        )
+        return summary
+
     async def run_autonomous_cycle(self) -> None:
         """Evaluate quantitative scanner & DGX Spark decisions to open/manage positions automatically.
 

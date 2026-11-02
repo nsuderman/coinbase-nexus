@@ -1280,12 +1280,16 @@ class CoinbaseMarketHub:
                         }
                     )
             balances.sort(key=lambda x: (1 if x["currency"] == "USD" else 0, x["available"]), reverse=True)
+            avail_margin = float((cfm_summary.get("available_margin") or {}).get("value") or 0.0)
+            tot_usd = float((cfm_summary.get("total_usd_balance") or {}).get("value") or 0.0)
             fut_bp = float((cfm_summary.get("futures_buying_power") or {}).get("value") or 0.0)
+            cfm_equity = max(avail_margin, tot_usd, fut_bp)
             return {
                 "ok": True,
                 "configured": True,
                 "account_count": len(accounts),
-                "futures_buying_power_usd": fut_bp,
+                "futures_buying_power_usd": round(cfm_equity, 2),
+                "free_buying_power_usd": round(fut_bp, 2),
                 "balances": balances[:12],
             }
         except Exception as exc:

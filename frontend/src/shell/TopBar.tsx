@@ -25,6 +25,7 @@ import {
   MenuLabel,
   MenuSeparator,
   Popover,
+  Segmented,
   Switch,
 } from '../ui/primitives';
 import { MarketSwitcher } from './MarketSwitcher';
@@ -206,17 +207,29 @@ export const TopBar: React.FC<Props> = ({
             )}
           </Popover>
 
-          {/* Paper / Live mode (available inside Account menu on small screens) */}
-          <button
-            type="button"
-            onClick={onOpenKeys}
-            className="hidden h-8 items-center rounded-md px-1.5 transition-colors hover:bg-hover md:flex"
-            title="Execution mode & Coinbase API keys"
-          >
-            <Badge tone={p?.trading_mode === 'LIVE' ? 'down' : 'neutral'}>
-              {p?.trading_mode === 'LIVE' ? 'Live' : 'Paper'}
-            </Badge>
-          </button>
+          {/* Direct 1-click Paper / Live mode switcher + API key button */}
+          <div className="hidden items-center gap-1 md:flex">
+            <Segmented<'PAPER' | 'LIVE'>
+              value={(p?.trading_mode === 'LIVE' ? 'LIVE' : 'PAPER')}
+              onChange={(nextMode) => {
+                if (nextMode !== (p?.trading_mode || 'PAPER')) {
+                  nexus.updateConfig({ trading_mode: nextMode });
+                }
+              }}
+              options={[
+                { value: 'PAPER', label: 'Paper' },
+                { value: 'LIVE', label: 'Live', tone: 'down' },
+              ]}
+            />
+            <button
+              type="button"
+              onClick={onOpenKeys}
+              className="flex h-7 w-7 items-center justify-center rounded-md border border-line bg-panel text-fg-3 transition-colors hover:bg-hover hover:text-fg"
+              title="Coinbase API credentials & balance verification"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+            </button>
+          </div>
 
           {/* Ask Spark (compact icon on mobile, full button on sm+) */}
           <button

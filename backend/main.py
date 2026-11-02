@@ -462,24 +462,22 @@ async def api_update_config(
     patch: dict[str, Any],
     user: AuthenticatedUser = Depends(get_current_user),
 ):
-    prev_mode = algo_trader.config.get("trading_mode", "PAPER")
-    updated = algo_trader.update_config(patch)
-    if updated.get("trading_mode") == "LIVE" and prev_mode != "LIVE":
-        cur_port = algo_trader.get_portfolio_summary()
-        if float(cur_port.get("initial_capital") or 10000.0) >= 1500.0:
-            summary = await algo_trader.sync_live_account_balance()
-            if float(summary.get("initial_capital") or 0.0) < 1500.0:
-                updated = algo_trader.update_config(
-                    {"max_open_positions": 3, "default_notional_usd": 150.0}
-                )
+    if "trading_mode" in patch:
+        req_mode = str(patch["trading_mode"]).strip().upper()
+        await algo_trader.switch_trading_mode(req_mode)
+        rest = {k: v for k, v in patch.items() if k != "trading_mode"}
+        updated = algo_trader.update_config(rest) if rest else algo_trader.config
+    else:
+        updated = algo_trader.update_config(patch)
+    summary = algo_trader.get_portfolio_summary()
     await ws_manager.broadcast(
         {
             "type": "config_updated",
             "algo_config": updated,
-            "portfolio": algo_trader.get_portfolio_summary(),
+            "portfolio": summary,
         }
     )
-    return {"ok": True, "algo_config": updated, "portfolio": algo_trader.get_portfolio_summary()}
+    return {"ok": True, "algo_config": updated, "portfolio": summary}
 
 
 @app.post("/api/portfolio/reset")
@@ -523,7 +521,6 @@ async def api_save_coinbase_credentials(
     body: CoinbaseCredentialsBody,
     user: AuthenticatedUser = Depends(get_current_user),
 ):
-    prev_mode = algo_trader.config.get("trading_mode", "PAPER")
     updates: dict[str, str] = {}
     if body.api_key_name.strip():
         updates["COINBASE_API_KEY_NAME"] = body.api_key_name.strip()
@@ -532,21 +529,28 @@ async def api_save_coinbase_credentials(
     mode = body.trading_mode.strip().upper()
     if mode in ("PAPER", "LIVE"):
         updates["TRADING_MODE"] = mode
-        algo_trader.update_config({"trading_mode": mode})
 
     if updates:
         settings.update_env(updates)
 
+    if mode in ("PAPER", "LIVE"):
+        await algo_trader.switch_trading_mode(mode)
+
     verification = await market_hub.verify_live_credentials()
-    if mode == "LIVE" and prev_mode != "LIVE":
-        cur_port = algo_trader.get_portfolio_summary()
-        if float(cur_port.get("initial_capital") or 10000.0) >= 1500.0:
-            await algo_trader.sync_live_account_balance()
+    summary = algo_trader.get_portfolio_summary()
+    await ws_manager.broadcast(
+        {
+            "type": "config_updated",
+            "algo_config": algo_trader.config,
+            "portfolio": summary,
+        }
+    )
     return {
         "ok": True,
         "configured": settings.coinbase_configured,
         "trading_mode": algo_trader.config.get("trading_mode", "PAPER"),
         "verification": verification,
+        "portfolio": summary,
     }
 
 

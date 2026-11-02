@@ -634,7 +634,7 @@ class AlgoTraderEngine:
             qty = float(pos["base_quantity"])
             margin = float(pos["margin_used_usd"])
             notional_exit = exit_price * qty
-            is_tp_limit = "Take-Profit" in reason or "Rotation" in reason
+            is_tp_limit = "Take-Profit" in reason or "Rotation" in reason or "Stub" in reason
             entry_fee_rate = self._maker_fee_rate(pos["contract_type"])
             exit_fee_rate = (
                 self._maker_fee_rate(pos["contract_type"])
@@ -1243,7 +1243,6 @@ class AlgoTraderEngine:
                         await self.close_position(
                             pos["id"],
                             reason=f"Recovered Loser-Stub Exit ({raw_move_pct:+.2f}% bounce after 60% cut — banking recovery & freeing symbol)",
-                            use_maker_limit=True,
                         )
                         report["exits"] += 1
                         continue
@@ -1251,7 +1250,6 @@ class AlgoTraderEngine:
                         await self.close_position(
                             pos["id"],
                             reason=f"Residual Loser-Stub Time-Stop ({raw_move_pct:+.2f}% after {int(hold_age_s // 60)}m hold, Alpha {alpha:+.1f})",
-                            use_maker_limit=True,
                         )
                         report["exits"] += 1
                         continue

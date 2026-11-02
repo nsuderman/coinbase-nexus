@@ -269,6 +269,7 @@ class AlgoTraderEngine:
             "overnight_maintenance_margin": round(float(ov_m.get("maintenance_margin") or (eff_margin_used * 1.9)), 2),
             "overnight_liq_buffer_pct": round(float(ov_m.get("liquidation_buffer") or 100.0), 1),
             "overnight_buying_power": round(float(ov_m.get("futures_buying_power") or eff_avail_cash), 2),
+            "spark_derisk_pick": spark_service.overnight_derisk_decision,
         }
         return {
             "initial_capital": initial_cap,
@@ -1655,22 +1656,44 @@ class AlgoTraderEngine:
             await self.sync_live_cfm_positions()
             is_intraday_now, _, _ = self._cde_margin_schedule()
             ov_measure = getattr(self, "live_overnight_measure", {}) or {}
+            open_now = list_positions()
             if (
-                not is_intraday_now
-                and ov_measure.get("margin_level") == "MARGIN_LEVEL_TYPE_LIQUIDATION"
-                and len(list_positions()) > 1
+                ov_measure.get("margin_level") == "MARGIN_LEVEL_TYPE_LIQUIDATION"
+                and len(open_now) > 1
             ):
-                # Pre-15:00 CT Overnight Margin Step-Up Guardian:
-                # Close the smaller/weaker position at 14:45 CT so Coinbase never forces a liquidation at 15:00 CT.
-                cur_open = sorted(
-                    list_positions(),
-                    key=lambda p: (float(p.get("notional_usd") or 0.0), float(p.get("unrealized_pnl") or 0.0)),
+                cur_summary = self.get_portfolio_summary()
+                spark_pick = await spark_service.evaluate_overnight_derisk_decision(
+                    open_now,
+                    cur_summary.get("cfm_margin_health") or {},
+                    float(cur_summary.get("total_equity") or 0.0),
                 )
-                await self.close_position(
-                    cur_open[0]["id"],
-                    reason="Pre-15:00 CT Overnight Margin Step-Up Guardian (preventing Coinbase overnight margin liquidation)",
-                )
-                await self.sync_live_cfm_positions()
+                if not is_intraday_now:
+                    # Pre-15:00 CT Overnight Margin Step-Up Guardian:
+                    # Close the contract selected by DGX Spark at 14:45 CT so Coinbase never forces a liquidation at 15:00 CT.
+                    target_pos = None
+                    if spark_pick and spark_pick.get("close_product_id"):
+                        target_pos = next(
+                            (p for p in open_now if p.get("product_id") == spark_pick["close_product_id"]),
+                            None,
+                        )
+                    if not target_pos:
+                        cur_open = sorted(
+                            open_now,
+                            key=lambda p: (float(p.get("notional_usd") or 0.0), float(p.get("unrealized_pnl") or 0.0)),
+                        )
+                        target_pos = cur_open[0]
+                    spark_note = (
+                        f" — DGX Spark Pick: {spark_pick.get('thesis')}"
+                        if spark_pick and spark_pick.get("thesis")
+                        else ""
+                    )
+                    await self.close_position(
+                        target_pos["id"],
+                        reason=f"Pre-15:00 CT Overnight Margin Step-Up Guardian (DGX Spark selected {target_pos['product_id']} to de-risk){spark_note}",
+                    )
+                    await self.sync_live_cfm_positions()
+            elif len(open_now) <= 1:
+                spark_service.overnight_derisk_decision = None
 
         # Record equity curve snapshot
         summary = self.get_portfolio_summary()

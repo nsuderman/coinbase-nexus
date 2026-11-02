@@ -33,8 +33,11 @@ export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ 
     positions.length > 0 &&
     mh &&
     (mh.overnight_level === 'MARGIN_LEVEL_TYPE_LIQUIDATION' || mh.overnight_liq_buffer_pct <= 0);
-  const smallestPos = positions.length
-    ? [...positions].sort((a, b) => a.notional_usd - b.notional_usd)[0]
+  const sparkPick = mh?.spark_derisk_pick;
+  const targetPos = positions.length
+    ? (sparkPick
+        ? positions.find((p) => p.product_id === sparkPick.close_product_id)
+        : undefined) ?? [...positions].sort((a, b) => a.notional_usd - b.notional_usd)[0]
     : null;
 
   return (
@@ -85,24 +88,37 @@ export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ 
     >
       {ovCrit && mh && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-down/30 bg-down/10 px-4 py-2 text-xs text-fg">
-          <div>
-            <span className="font-semibold text-down">
-              {mh.minutes_to_overnight > 0
-                ? `Overnight margin rates begin in ${mh.minutes_to_overnight}m:`
-                : 'Overnight margin rates active:'}
-            </span>{' '}
-            Overnight maintenance margin ({formatUsd(mh.overnight_maintenance_margin)}) exceeds current account equity (
-            {formatUsd(nexus.portfolio?.total_equity ?? 0)}
-            {`, buffer ${mh.overnight_liq_buffer_pct.toFixed(0)}%`}). Auto-Guardian will de-risk 1 contract at 2:45 PM CT.
+          <div className="space-y-0.5">
+            <div>
+              <span className="font-semibold text-down">
+                {mh.minutes_to_overnight > 0
+                  ? `Overnight margin rates begin in ${mh.minutes_to_overnight}m:`
+                  : 'Overnight margin rates active:'}
+              </span>{' '}
+              Overnight maintenance margin ({formatUsd(mh.overnight_maintenance_margin)}) exceeds current account equity (
+              {formatUsd(nexus.portfolio?.total_equity ?? 0)}
+              {`, buffer ${mh.overnight_liq_buffer_pct.toFixed(0)}%`}). Auto-Guardian will de-risk{' '}
+              <span className="font-semibold text-fg">
+                {sparkPick ? sparkPick.close_display_name : targetPos?.display_name ?? '1 contract'}
+              </span>{' '}
+              at 2:45 PM CT.
+            </div>
+            {sparkPick && (
+              <div className="text-2xs text-fg-2">
+                <span className="font-semibold text-accent">DGX Spark Review ({sparkPick.conviction.toFixed(0)}% conf):</span>{' '}
+                Close <span className="font-medium text-fg">{sparkPick.close_display_name}</span> &amp; keep{' '}
+                <span className="font-medium text-fg">{sparkPick.keep_display_name}</span> — {sparkPick.thesis}
+              </div>
+            )}
           </div>
-          {smallestPos && (
+          {targetPos && (
             <Button
               size="xs"
               variant="secondary"
-              onClick={() => nexus.closePosition(smallestPos.id)}
+              onClick={() => nexus.closePosition(targetPos.id)}
               className="border-down/40 text-down hover:bg-down/20"
             >
-              Trim {smallestPos.display_name} now
+              Trim {targetPos.display_name} now
             </Button>
           )}
         </div>

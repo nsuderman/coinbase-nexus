@@ -164,6 +164,16 @@ export interface PortfolioSummary {
     overnight_maintenance_margin: number;
     overnight_liq_buffer_pct: number;
     overnight_buying_power: number;
+    spark_derisk_pick?: {
+      decision_id: string;
+      close_product_id: string;
+      close_display_name: string;
+      keep_product_id: string;
+      keep_display_name: string;
+      conviction: number;
+      thesis: string;
+      latency_ms: number;
+    } | null;
   };
   analytics?: {
     db_path: string;

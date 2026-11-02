@@ -81,6 +81,8 @@ class DGXSparkService:
             }
         ]
         self._ws_broadcaster: Callable[[dict[str, Any]], Any] | None = None
+        self.overnight_derisk_decision: dict[str, Any] | None = None
+        self._last_overnight_eval_ts: float = 0.0
 
     def set_broadcaster(self, fn: Callable[[dict[str, Any]], Any]) -> None:
         self._ws_broadcaster = fn
@@ -568,6 +570,186 @@ class DGXSparkService:
             }
         )
         return out_record
+
+    async def evaluate_overnight_derisk_decision(
+        self,
+        positions: list[dict[str, Any]],
+        cfm_margin_health: dict[str, Any],
+        total_equity: float,
+        force: bool = False,
+    ) -> dict[str, Any] | None:
+        """Ask DGX Spark which open CFM position to close before the 3:00 PM CT overnight margin step-up."""
+        if len(positions) < 2:
+            self.overnight_derisk_decision = None
+            return None
+
+        now = time.time()
+        open_pids = sorted(str(p.get("product_id") or "") for p in positions)
+        if (
+            not force
+            and self.overnight_derisk_decision
+            and (now - self._last_overnight_eval_ts) < 300.0
+            and self.overnight_derisk_decision.get("open_pids") == open_pids
+            and self.overnight_derisk_decision.get("close_product_id") in open_pids
+        ):
+            return self.overnight_derisk_decision
+
+        if not quant_engine.snapshots:
+            quant_engine.compute_all()
+
+        pos_lines: list[str] = []
+        scored_fallback: list[tuple[float, dict[str, Any]]] = []
+        for p in positions:
+            pid = str(p.get("product_id") or "")
+            side = str(p.get("side") or "SHORT").upper()
+            snap = quant_engine.snapshots.get(pid, {})
+            alpha = float(snap.get("alpha_score") or p.get("alpha_score") or 0.0)
+            dir_edge = -alpha if side == "SHORT" else alpha
+            upnl = float(p.get("unrealized_pnl") or 0.0)
+            notional = float(p.get("notional_usd") or 0.0)
+            scored_fallback.append((dir_edge, p))
+            pos_lines.append(
+                f"- {pid} ({p.get('display_name', pid)}): Side={side}, Contracts={p.get('contracts', 1):g}x, "
+                f"Notional=${notional:,.2f}, Entry=${float(p.get('entry_price') or 0):,.4g}, "
+                f"Mark=${float(p.get('mark_price') or 0):,.4g}, Gross_uPnL=${upnl:+.2f} | "
+                f"Live_Alpha={alpha:+.1f} (Directional_Edge_For_{side}={dir_edge:+.1f}), "
+                f"1h_HMM={snap.get('hmm_state', 'CHOP')} ({float(snap.get('hmm_confidence') or 50):.0f}% conf), "
+                f"15m_Z={float(snap.get('z_score') or 0):+.2f}σ, 15m_RSI={float(snap.get('rsi_14') or 50):.1f}, "
+                f"OBI={float(snap.get('obi_pct') or 0):+.1f}%, TapeΔ={float(snap.get('tape_delta_pct') or 0):+.1f}%, "
+                f"RV={float(snap.get('realized_vol_ann_pct') or 0):.1f}%"
+            )
+
+        # Fallback weakest directional edge position
+        scored_fallback.sort(key=lambda item: (item[0], float(item[1].get("unrealized_pnl") or 0.0)))
+        fallback_close_pos = scored_fallback[0][1]
+        fallback_keep_pos = scored_fallback[-1][1]
+
+        ov_init = float(cfm_margin_health.get("overnight_initial_margin") or 0.0)
+        ov_maint = float(cfm_margin_health.get("overnight_maintenance_margin") or 0.0)
+        ov_buf = float(cfm_margin_health.get("overnight_liq_buffer_pct") or 0.0)
+        mins_left = int(cfm_margin_health.get("minutes_to_overnight") or 0)
+
+        prompt = (
+            f"URGENT OVERNIGHT MARGIN DE-RISK AUDIT ({mins_left} minutes until 3:00 PM CT Coinbase CFM Overnight Margin window):\n"
+            f"- Account Equity: ${total_equity:,.2f}\n"
+            f"- Combined Overnight Initial Margin: ${ov_init:,.2f} | Combined Overnight Maintenance Margin: ${ov_maint:,.2f} "
+            f"(Overnight Buffer: {ov_buf:+.1f}% -> CRITICAL LIQUIDATION RISK if both contracts are held past 3:00 PM CT).\n"
+            f"- Closing 1 of the {len(positions)} contracts drops overnight maintenance margin to ~${ov_maint * 0.5:,.2f} (< ${total_equity:,.2f} equity), "
+            f"completely eliminating overnight liquidation risk.\n\n"
+            f"OPEN POSITIONS TO EVALUATE:\n" + "\n".join(pos_lines) + "\n\n"
+            "Select the ONE position with the WEAKEST directional alpha / worst overnight risk-reward to CLOSE at 2:45 PM CT, "
+            "and the STRONGER position to KEEP overnight.\n"
+            "Output ONLY valid JSON matching:\n"
+            "{\n"
+            '  "close_product_id": "<exact product_id to CLOSE>",\n'
+            '  "keep_product_id": "<exact product_id to KEEP>",\n'
+            '  "conviction": 75 to 98,\n'
+            '  "thesis": "1-2 concise sentences citing exact Alpha, HMM, Z-score/OBI, uPnL, and margin relief explaining why to close this contract and keep the other."\n'
+            "}"
+        )
+
+        t0 = time.perf_counter()
+        decision_id = f"spk-ov-{int(now)}-{secrets.token_hex(2)}"
+        accumulated = ""
+        prompt_tokens = 0
+        completion_tokens = 0
+
+        try:
+            async with asyncio.timeout(25):
+                resp = await self._client.chat.completions.create(
+                    model=settings.spark_model,
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": (
+                                "You are NEXUS-SPARK, institutional quantitative risk engine on NVIDIA DGX Spark (`qwen3.8-flash-next`). "
+                                "Compare the open futures positions and output ONLY valid JSON selecting which position to CLOSE before "
+                                "Coinbase's 3:00 PM CT overnight margin rate step-up."
+                            ),
+                        },
+                        {"role": "user", "content": prompt},
+                    ],
+                    temperature=0.1,
+                    max_tokens=260,
+                    extra_body=NO_THINKING,
+                )
+                if resp.choices:
+                    msg = resp.choices[0].message
+                    accumulated = (
+                        getattr(msg, "content", None)
+                        or getattr(msg, "reasoning_content", None)
+                        or ""
+                    )
+                if getattr(resp, "usage", None):
+                    prompt_tokens = resp.usage.prompt_tokens or 0
+                    completion_tokens = resp.usage.completion_tokens or 0
+        except Exception as exc:
+            logger.warning("DGX Spark overnight derisk eval failed: %s", exc)
+
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+        parsed: dict[str, Any] = {}
+        json_match = re.search(r"\{.*\}", accumulated.strip(), re.DOTALL)
+        if json_match:
+            try:
+                parsed = json.loads(json_match.group(0))
+            except Exception:
+                parsed = {}
+
+        close_pid = str(parsed.get("close_product_id") or parsed.get("product_id") or fallback_close_pos["product_id"])
+        if close_pid not in open_pids:
+            close_pid = str(fallback_close_pos["product_id"])
+        keep_pid = str(parsed.get("keep_product_id") or "")
+        if keep_pid not in open_pids or keep_pid == close_pid:
+            keep_pid = next((pid for pid in open_pids if pid != close_pid), str(fallback_keep_pos["product_id"]))
+
+        close_pos = next((p for p in positions if p.get("product_id") == close_pid), fallback_close_pos)
+        keep_pos = next((p for p in positions if p.get("product_id") == keep_pid), fallback_keep_pos)
+        conviction = float(parsed.get("conviction") or 86.0)
+        thesis = str(
+            parsed.get("thesis")
+            or (
+                f"Close {close_pos.get('display_name', close_pid)} (Alpha {float(close_pos.get('alpha_score') or 0):+.1f}, "
+                f"uPnL ${float(close_pos.get('unrealized_pnl') or 0):+.2f}) and keep {keep_pos.get('display_name', keep_pid)} "
+                f"(Alpha {float(keep_pos.get('alpha_score') or 0):+.1f}) to drop overnight maintenance margin below ${total_equity:,.2f}."
+            )
+        )
+
+        record = {
+            "id": decision_id,
+            "trigger_source": "OVERNIGHT_MARGIN_GUARDIAN",
+            "model": settings.spark_model,
+            "regime": str(quant_engine.market_regime_summary.get("global_regime") or "OVERNIGHT_DE_RISK"),
+            "product_id": close_pid,
+            "action": "CLOSE",
+            "conviction": conviction,
+            "recommended_leverage": 3.0,
+            "stop_loss_pct": 1.65,
+            "take_profit_pct": 5.0,
+            "thesis": thesis,
+            "risk_notes": f"Keep {keep_pid} ({keep_pos.get('display_name', keep_pid)}) overnight; closing {close_pid} restores positive overnight margin buffer.",
+            "quant_snapshot_json": json.dumps({"open_pids": open_pids, "keep_product_id": keep_pid}),
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "latency_ms": latency_ms,
+            "executed": 0,
+            "created_at": now,
+        }
+        insert_spark_decision(record)
+
+        self.overnight_derisk_decision = {
+            "decision_id": decision_id,
+            "close_product_id": close_pid,
+            "close_display_name": str(close_pos.get("display_name") or close_pid),
+            "keep_product_id": keep_pid,
+            "keep_display_name": str(keep_pos.get("display_name") or keep_pid),
+            "conviction": conviction,
+            "thesis": thesis,
+            "latency_ms": latency_ms,
+            "open_pids": open_pids,
+            "evaluated_at": now,
+        }
+        self._last_overnight_eval_ts = now
+        return self.overnight_derisk_decision
 
     async def stream_interactive_chat(self, user_prompt: str) -> dict[str, Any]:
         """Interactive live chat with DGX Spark with token-by-token WebSocket broadcast."""

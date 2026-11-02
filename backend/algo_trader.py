@@ -52,6 +52,7 @@ class AlgoTraderEngine:
         self._tp1_banked_ids: set[str] = set(get_kv("tp1_banked_ids") or [])
         self._trimmed_loser_ids: set[str] = set(get_kv("trimmed_loser_ids") or [])
         self._scaled_in_ids: set[str] = set(get_kv("scaled_in_ids") or [])
+        self.last_squeeze_ts_by_side: dict[str, float] = dict(get_kv("last_squeeze_ts_by_side") or {})
         self.last_cycle_report: dict[str, Any] | None = None
         self._broadcaster: Callable[[dict[str, Any]], Any] | None = None
         self._lock = asyncio.Lock()
@@ -143,13 +144,13 @@ class AlgoTraderEngine:
 
     def get_portfolio_summary(self) -> dict[str, Any]:
         port = get_kv("portfolio") or {
-            "initial_capital": 50000.0,
-            "cash_balance": 50000.0,
+            "initial_capital": 10000.0,
+            "cash_balance": 10000.0,
             "realized_pnl": 0.0,
             "total_fees": 0.0,
             "win_count": 0,
             "loss_count": 0,
-            "peak_equity": 50000.0,
+            "peak_equity": 10000.0,
             "max_drawdown_pct": 0.0,
         }
         positions = list_positions()
@@ -287,9 +288,9 @@ class AlgoTraderEngine:
             pos["updated_at"] = time.time()
 
             # 1. Reverse-Taper 3-Stage Profit Scale-Out (25% -> 40% -> 60% + Uncapped Runner):
-            #    - TP1 (@ +2.15% move): sell 25% (keep 75% compounding), lock SL at +1.20% profit, uncap TP (+18%)
-            #    - TP2 (@ +3.35% move): sell 40% of remaining, lock SL at +2.30% profit
-            #    - TP3 (@ +4.75% move): sell 60% of remaining into climax, lock SL at +3.60% profit, trail final runner at 0.95%
+            #    - TP1 (@ +1.35% move): sell 25% (keep 75% compounding), lock SL at +0.75% profit, uncap TP (+18%)
+            #    - TP2 (@ +2.20% move): sell 40% of remaining, lock SL at +1.45% profit
+            #    - TP3 (@ +3.20% move): sell 60% of remaining into climax, lock SL at +2.40% profit, trail final runner at 0.85%
             cur_sl = float(pos["stop_loss"])
             raw_move_pct = (
                 ((price - entry) / entry) * 100.0
@@ -305,21 +306,22 @@ class AlgoTraderEngine:
             tp_stage = 0
             tp_frac = 0.0
             tp_sl_lock = 0.0
-            if raw_move_pct >= 4.75 and locked_sl_pct < 3.40:
+            if raw_move_pct >= 3.20 and locked_sl_pct < 2.25:
                 tp_stage = 3
                 tp_frac = 0.60
-                tp_sl_lock = 0.0360
-            elif raw_move_pct >= 3.35 and locked_sl_pct < 2.15:
+                tp_sl_lock = 0.0240
+            elif raw_move_pct >= 2.20 and locked_sl_pct < 1.35:
                 tp_stage = 2
                 tp_frac = 0.40
-                tp_sl_lock = 0.0230
-            elif raw_move_pct >= 2.15 and locked_sl_pct < 1.10:
+                tp_sl_lock = 0.0145
+            elif raw_move_pct >= 1.35 and locked_sl_pct < 0.70:
                 tp_stage = 1
                 tp_frac = 0.25
-                tp_sl_lock = 0.0120
+                tp_sl_lock = 0.0075
 
             if tp_stage > 0:
                 self._tp1_banked_ids.add(pos["id"])
+                set_kv("tp1_banked_ids", list(self._tp1_banked_ids))
                 if side == "LONG":
                     runner_sl = round(max(cur_sl, entry * (1.0 + tp_sl_lock)), 6)
                     runner_tp = round(max(float(pos["take_profit"]), entry * 1.180), 6)
@@ -338,19 +340,19 @@ class AlgoTraderEngine:
                 )
                 continue
 
-            # 2. Chandelier Trailing Stop ratchet (tightens progressively: 1.45% base -> 1.20% after TP1/TP2 -> 0.95% after TP3)
-            is_runner = pos["id"] in self._tp1_banked_ids or locked_sl_pct >= 1.10
-            if locked_sl_pct >= 3.40:
-                trail_pct = 0.95 / 100.0
+            # 2. Chandelier Trailing Stop ratchet (tightens progressively: 1.35% base -> 1.05% after TP1/TP2 -> 0.85% after TP3)
+            is_runner = pos["id"] in self._tp1_banked_ids or locked_sl_pct >= 0.70
+            if locked_sl_pct >= 2.25:
+                trail_pct = 0.85 / 100.0
             elif is_runner:
-                trail_pct = 1.20 / 100.0
+                trail_pct = 1.05 / 100.0
             else:
-                trail_pct = float(self.config.get("trailing_stop_pct") or 1.45) / 100.0
-            if side == "LONG" and (is_runner or price >= entry * 1.018):
+                trail_pct = float(self.config.get("trailing_stop_pct") or 1.35) / 100.0
+            if side == "LONG" and (is_runner or price >= entry * 1.015):
                 candidate_sl = round(hwm * (1.0 - trail_pct), 6)
                 if candidate_sl > pos["stop_loss"]:
                     pos["stop_loss"] = candidate_sl
-            elif side == "SHORT" and (is_runner or price <= entry * 0.982):
+            elif side == "SHORT" and (is_runner or price <= entry * 0.985):
                 candidate_sl = round(hwm * (1.0 + trail_pct), 6)
                 if candidate_sl < pos["stop_loss"]:
                     pos["stop_loss"] = candidate_sl
@@ -452,28 +454,33 @@ class AlgoTraderEngine:
             )
             eff_lev = max(1.0, min(max_lev, req_lev)) if meta["contract_type"] == "PERP_FUTURE" else 1.0
 
+            port = get_kv("portfolio") or {"initial_capital": 10000.0, "cash_balance": 10000.0, "realized_pnl": 0.0}
+            cur_margin_used = sum(float(p["margin_used_usd"]) for p in list_positions())
+            total_eq = max(1000.0, float(port.get("initial_capital") or 10000.0) + float(port.get("realized_pnl") or 0.0))
+
             base_notional = float(
-                notional_usd or self.config.get("default_notional_usd") or 5500.0
+                notional_usd or self.config.get("default_notional_usd") or round(total_eq * 0.11, 2)
             )
             if notional_usd is None and strategy_id != "MANUAL_EXECUTION":
                 conv_score = max(float(spark_conviction or 0.0), float(snap.get("conviction_abs") or 0.0))
                 hmm_conf_val = float(snap.get("hmm_confidence") or 50.0)
                 if meta["contract_type"] == "PERP_FUTURE":
-                    # Size CDE Perpetuals by Cash Margin ($2,400 / $3,300 / $4,400 cash deployed per position)
-                    # multiplied by active CDE schedule leverage (4.0x intraday / 3.0x overnight)
+                    # Size CDE Perpetuals proportionally by % of Equity Cash Margin (4.8% / 6.6% / 8.8% cash deployed per position)
+                    # multiplied by active CDE schedule leverage (4.0x intraday / 3.0x overnight).
+                    # On $10k equity: $480 / $660 / $880 cash margin ($1,920 / $2,640 / $3,520 notional @ 4x Intraday)
                     if conv_score >= 76.0 and hmm_conf_val >= 80.0:
-                        target_cash_margin = 4400.0  # 8.8% cash margin ($17.6k notional @ 4x / $13.2k @ 3x)
+                        target_cash_margin = round(total_eq * 0.088, 2)
                     elif conv_score >= 65.0:
-                        target_cash_margin = 3300.0  # 6.6% cash margin ($13.2k notional @ 4x / $9.9k @ 3x)
+                        target_cash_margin = round(total_eq * 0.066, 2)
                     else:
-                        target_cash_margin = 2400.0  # 4.8% cash margin ($9.6k notional @ 4x / $7.2k @ 3x)
+                        target_cash_margin = round(total_eq * 0.048, 2)
                     target_notional = round(target_cash_margin * eff_lev, 2)
                 else:
-                    # Cap Spot-only altcoins at $3,500 so higher-fee (2.5-6 bps) Spot never outweighs 1.0 bps CDE Perps
+                    # Cap Spot-only altcoins at 5.6%–7.0% of equity ($560–$700 on $10k) so higher-fee Spot never outweighs 1.0 bps CDE Perps
                     if conv_score >= 65.0:
-                        target_notional = 3500.0
+                        target_notional = round(total_eq * 0.070, 2)
                     else:
-                        target_notional = 2800.0
+                        target_notional = round(total_eq * 0.056, 2)
             else:
                 target_notional = base_notional
             contract_size = float(tk.get("contract_size") or meta["contract_size"] or 1.0)
@@ -492,9 +499,6 @@ class AlgoTraderEngine:
             fee_rate = self._maker_fee_rate(meta["contract_type"])
             fee_usd = actual_notional * fee_rate
 
-            port = get_kv("portfolio")
-            cur_margin_used = sum(float(p["margin_used_usd"]) for p in list_positions())
-            total_eq = float(port.get("initial_capital") or 50000.0) + float(port.get("realized_pnl") or 0.0)
             max_allowed_margin = total_eq * max_margin_util
             if (cur_margin_used + margin_required) > max_allowed_margin:
                 regime_lbl = "Intraday 65%" if is_intraday else "Overnight 60%"
@@ -594,6 +598,9 @@ class AlgoTraderEngine:
             }
             insert_trade(trade_rec)
             self.last_trade_ts = now
+            if "Front-Loaded Loser Cut" in reason:
+                self.last_squeeze_ts_by_side[side] = now
+                set_kv("last_squeeze_ts_by_side", self.last_squeeze_ts_by_side)
 
             ev = self._log_event(
                 "EXECUTION",
@@ -712,11 +719,17 @@ class AlgoTraderEngine:
             }
             insert_trade(trade_rec)
             self.last_trade_ts = now
+            if "Front-Loaded Loser Cut" in reason:
+                self.last_squeeze_ts_by_side[side] = now
+                set_kv("last_squeeze_ts_by_side", self.last_squeeze_ts_by_side)
             if "Recovered Loser-Stub Exit" not in reason:
                 self.last_closed_by_pid[pid] = now
                 root_sym = INSTRUMENT_MAP.get(pid, {}).get("root_symbol")
                 if root_sym:
                     self.last_closed_by_root[root_sym] = now
+            if "Stop-Loss" in reason and net_pnl < 0:
+                self.last_squeeze_ts_by_side[side] = now
+                set_kv("last_squeeze_ts_by_side", self.last_squeeze_ts_by_side)
 
             self._tp1_banked_ids.discard(pos_id)
             self._trimmed_loser_ids.discard(pos_id)
@@ -881,6 +894,9 @@ class AlgoTraderEngine:
             }
             insert_trade(trade_rec)
             self.last_trade_ts = now
+            if "Front-Loaded Loser Cut" in reason:
+                self.last_squeeze_ts_by_side[side] = now
+                set_kv("last_squeeze_ts_by_side", self.last_squeeze_ts_by_side)
 
             ev = self._log_event(
                 "EXECUTION",
@@ -1023,6 +1039,9 @@ class AlgoTraderEngine:
             }
             insert_trade(trade_rec)
             self.last_trade_ts = now
+            if "Front-Loaded Loser Cut" in reason:
+                self.last_squeeze_ts_by_side[side] = now
+                set_kv("last_squeeze_ts_by_side", self.last_squeeze_ts_by_side)
 
             ev = self._log_event(
                 "EXECUTION",
@@ -1049,7 +1068,7 @@ class AlgoTraderEngine:
                 closed.append(res)
         return closed
 
-    async def reset_account_state(self, initial_capital: float = 50000.0) -> dict[str, Any]:
+    async def reset_account_state(self, initial_capital: float = 10000.0) -> dict[str, Any]:
         """Full paper account reset: clear positions, trades, equity history, cycles, and cooldowns."""
         async with self._lock:
             reset_paper_account(initial_capital=initial_capital)
@@ -1061,6 +1080,7 @@ class AlgoTraderEngine:
             self._tp1_banked_ids.clear()
             self._trimmed_loser_ids.clear()
             self._scaled_in_ids.clear()
+            self.last_squeeze_ts_by_side.clear()
             self.last_cycle_report = None
             if spark_service.last_decision:
                 spark_service.last_decision["executed"] = 1
@@ -1230,16 +1250,18 @@ class AlgoTraderEngine:
                         continue
                 elif already_trimmed and hold_age_s >= 3600.0:
                     # Residual 40% Loser-Stub Management (after >=60m hold):
-                    # 1) If the leftover stub bounced back above breakeven (+0.08% move) and is an undersized <$1,800 stub,
+                    # 1) If the leftover stub bounced back above breakeven (+0.03% move) and is an undersized stub,
                     #    close it in profit to bank the recovery and free the symbol for full Cash-Margin sizing.
                     # 2) If the leftover stub remains underwater (<=-0.35% move) with opposing/chop flow, exit the dead stub.
+                    port_ref = get_kv("portfolio") or {"initial_capital": 10000.0, "realized_pnl": 0.0}
+                    eq_scale_stub = max(0.15, (float(port_ref.get("initial_capital") or 10000.0) + float(port_ref.get("realized_pnl") or 0.0)) / 50000.0)
                     stub_notional = float(pos.get("notional_usd") or 0.0)
                     stub_counter_flow = (
                         (pos["side"] == "LONG" and alpha <= 0.0)
                         or (pos["side"] == "SHORT" and alpha >= 0.0)
                         or pos_hmm == "CHOP"
                     )
-                    if raw_move_pct >= 0.03 and stub_notional < 1800.0:
+                    if raw_move_pct >= 0.03 and stub_notional < (2200.0 * eq_scale_stub):
                         await self.close_position(
                             pos["id"],
                             reason=f"Recovered Loser-Stub Exit ({raw_move_pct:+.2f}% bounce after 60% cut — banking recovery & freeing symbol)",
@@ -1255,9 +1277,9 @@ class AlgoTraderEngine:
                         continue
 
                 # B) Tapering 3-Stage Winner Pyramid (with >=0.50% stop breathing cushion):
-                #    - Stage 1 (@ +0.85% move): +60% size (and top up legacy <$4k winners to $4,800) + lock SL at +0.05% (Breakeven)
-                #    - Stage 2 (@ +1.45% move above new entry): +45% size + lock SL at +0.45% (Guaranteed Profit)
-                #    - Stage 3 (@ +2.05% move above new entry): +35% size + lock SL at +0.90% (Deep Profit Lock)
+                #    - Stage 1 (@ +0.85% move): +60% size + lock SL at +0.25% (Guaranteed Net Profit above fees)
+                #    - Stage 2 (@ +1.45% move above new entry): +45% size + lock SL at +0.65% (Guaranteed Profit)
+                #    - Stage 3 (@ +2.05% move above new entry): +35% size + lock SL at +1.10% (Deep Profit Lock)
 
                 trend_aligned = (
                     (pos["side"] == "LONG" and pos_hmm != "BEAR" and alpha >= 0.0)
@@ -1266,6 +1288,8 @@ class AlgoTraderEngine:
                 if trend_aligned and abs(pos_z) <= 2.35:
                     is_intraday_pyr, _, _ = self._cde_margin_schedule()
                     is_perp_pos = pos.get("contract_type") == "PERP_FUTURE"
+                    port_pyr = get_kv("portfolio") or {"initial_capital": 10000.0, "realized_pnl": 0.0}
+                    eq_scale = max(0.15, (float(port_pyr.get("initial_capital") or 10000.0) + float(port_pyr.get("realized_pnl") or 0.0)) / 50000.0)
                     pyr_stage = 0
                     pyr_frac = 0.0
                     pyr_lock = 0.0
@@ -1273,17 +1297,17 @@ class AlgoTraderEngine:
                     if locked_profit_pct < 0.01 and raw_move_pct >= 0.85:
                         pyr_stage = 1
                         pyr_frac = 0.60
-                        pyr_lock = 0.0005
-                        pyr_min_notional = (10000.0 if is_intraday_pyr else 7500.0) if is_perp_pos else 4500.0
-                    elif 0.01 <= locked_profit_pct < 0.40 and raw_move_pct >= 1.45:
+                        pyr_lock = 0.0025
+                        pyr_min_notional = round(((10000.0 if is_intraday_pyr else 7500.0) if is_perp_pos else 4500.0) * eq_scale, 2)
+                    elif 0.01 <= locked_profit_pct < 0.55 and raw_move_pct >= 1.45:
                         pyr_stage = 2
                         pyr_frac = 0.45
-                        pyr_lock = 0.0045
-                        pyr_min_notional = (13500.0 if is_intraday_pyr else 10000.0) if is_perp_pos else 0.0
-                    elif 0.40 <= locked_profit_pct < 0.85 and raw_move_pct >= 2.05:
+                        pyr_lock = 0.0065
+                        pyr_min_notional = round(((13500.0 if is_intraday_pyr else 10000.0) if is_perp_pos else 0.0) * eq_scale, 2)
+                    elif 0.55 <= locked_profit_pct < 1.00 and raw_move_pct >= 2.05:
                         pyr_stage = 3
                         pyr_frac = 0.35
-                        pyr_lock = 0.0090
+                        pyr_lock = 0.0110
 
                     if pyr_stage > 0:
                         self._scaled_in_ids.add(pos["id"])
@@ -1338,6 +1362,11 @@ class AlgoTraderEngine:
         open_roots = {INSTRUMENT_MAP.get(p["product_id"], {}).get("root_symbol") for p in positions}
         at_capacity = len(positions) >= max_pos
         report["at_capacity"] = at_capacity
+        crypto_by_side: dict[str, int] = {"LONG": 0, "SHORT": 0}
+        for p in positions:
+            p_cat = INSTRUMENT_MAP.get(p["product_id"], {}).get("category", "")
+            if p_cat not in ("Macro / Index Perp", "Commodities"):
+                crypto_by_side[p["side"]] = crypto_by_side.get(p["side"], 0) + 1
 
         recent_closes = [
             t for t in list_trades(120)
@@ -1407,10 +1436,17 @@ class AlgoTraderEngine:
             cand_er = float(cand.get("efficiency_ratio") or 0.20)
             cand_rsi = float(cand.get("rsi_14") or 50.0)
             cand_z = float(cand.get("z_score") or 0.0)
+            is_crypto_cand = cand.get("category") not in ("Macro / Index Perp", "Commodities")
+            # Anti-Chasing Initial Entry Gate: block brand-new entries when a 15m move is already stretched
+            # past |Z| > 1.30σ or RSI > 68 / < 32 (while open winners continue pyramiding up to |Z| <= 2.35σ)
             exhausted = (
-                (side == "LONG" and (cand_rsi > 78.0 or cand_z > 2.25))
-                or (side == "SHORT" and (cand_rsi < 22.0 or cand_z < -2.25))
+                (side == "LONG" and (cand_rsi > 68.0 or cand_z > 1.30))
+                or (side == "SHORT" and (cand_rsi < 32.0 or cand_z < -1.30))
             )
+            in_squeeze_pause = is_crypto_cand and (
+                now_ts - self.last_squeeze_ts_by_side.get(side, 0.0) < 600.0
+            )
+            same_side_crypto_cap = is_crypto_cand and (crypto_by_side.get(side, 0) >= 4)
             in_chop = (
                 cand_hmm == "CHOP"
                 or cand_er < 0.26
@@ -1439,6 +1475,10 @@ class AlgoTraderEngine:
                 status = "REGIME_MISMATCH"
             elif cand["product_id"] in open_by_pid or cand["root_symbol"] in open_roots:
                 status = "IN_POSITION"
+            elif in_squeeze_pause:
+                status = "SQUEEZE_COOLDOWN"
+            elif same_side_crypto_cap:
+                status = "DIRECTION_CAP"
             elif _in_cooldown(cand["product_id"], cand["root_symbol"]):
                 status = "COOLDOWN"
             elif not strats.get(strat_id, {}).get("enabled", True):
@@ -1592,9 +1632,14 @@ class AlgoTraderEngine:
                 cur_hmm_conf = float(snap_cur.get("hmm_confidence") or 50.0)
                 cur_rsi = float(snap_cur.get("rsi_14") or 50.0)
                 spark_exhausted = (
-                    (act == "LONG" and (cur_rsi > 78.0 or cur_z > 2.25))
-                    or (act == "SHORT" and (cur_rsi < 22.0 or cur_z < -2.25))
+                    (act == "LONG" and (cur_rsi > 68.0 or cur_z > 1.30))
+                    or (act == "SHORT" and (cur_rsi < 32.0 or cur_z < -1.30))
                 )
+                is_crypto_spk = INSTRUMENT_MAP.get(pid, {}).get("category") not in ("Macro / Index Perp", "Commodities")
+                spark_squeeze_pause = is_crypto_spk and (
+                    now_ts - self.last_squeeze_ts_by_side.get(act, 0.0) < 600.0
+                )
+                spark_dir_cap = is_crypto_spk and (crypto_by_side.get(act, 0) >= 4)
                 spark_in_chop = (
                     cur_hmm == "CHOP"
                     or cur_er < 0.26
@@ -1621,6 +1666,10 @@ class AlgoTraderEngine:
                     spark_info["status"] = "REGIME_MISMATCH"
                 elif pid in open_by_pid or root in open_roots:
                     spark_info["status"] = "IN_POSITION"
+                elif spark_squeeze_pause:
+                    spark_info["status"] = "SQUEEZE_COOLDOWN"
+                elif spark_dir_cap:
+                    spark_info["status"] = "DIRECTION_CAP"
                 elif _in_cooldown(pid, root):
                     spark_info["status"] = "COOLDOWN"
                 elif alpha_conflict:
@@ -1678,7 +1727,12 @@ class AlgoTraderEngine:
                 continue
             pid = cand["product_id"]
             root = cand.get("root_symbol")
+            c_side = cand["recommended_side"]
+            is_crypto_exec = cand.get("category") not in ("Macro / Index Perp", "Commodities")
             if pid in open_by_pid or (root and root in open_roots):
+                continue
+            if is_crypto_exec and crypto_by_side.get(c_side, 0) >= 4:
+                status_by_pid[pid] = "DIRECTION_CAP"
                 continue
             rotated_from: str | None = None
             if len(open_by_pid) >= max_pos:
@@ -1703,7 +1757,7 @@ class AlgoTraderEngine:
             try:
                 new_pos = await self.open_position(
                     product_id=pid,
-                    side=cand["recommended_side"],
+                    side=c_side,
                     strategy_id=cand["dominant_strategy"],
                     rationale=cand["quant_summary"],
                     spark_conviction=cand["conviction_abs"],
@@ -1712,6 +1766,8 @@ class AlgoTraderEngine:
                 open_by_pid[pid] = new_pos
                 if root:
                     open_roots.add(root)
+                if is_crypto_exec:
+                    crypto_by_side[c_side] = crypto_by_side.get(c_side, 0) + 1
                 report["executed"] += 1
                 if rotated_from:
                     opened_labels.append(

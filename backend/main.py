@@ -469,7 +469,7 @@ async def api_update_config(
 
 @app.post("/api/portfolio/reset")
 async def api_reset_paper_portfolio(user: AuthenticatedUser = Depends(get_current_user)):
-    summary = await algo_trader.reset_account_state(initial_capital=50000.0)
+    summary = await algo_trader.reset_account_state(initial_capital=10000.0)
     return {"ok": True, "portfolio": summary, "trades": []}
 
 

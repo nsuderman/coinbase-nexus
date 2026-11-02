@@ -813,7 +813,7 @@ def get_performance_analytics() -> dict[str, Any]:
         }
 
 
-def reset_paper_account(initial_capital: float = 50000.0) -> dict[str, Any]:
+def reset_paper_account(initial_capital: float = 10000.0) -> dict[str, Any]:
     """Wipe open positions, trade ledger, equity history, and agent cycles for a clean paper start."""
     now = time.time()
     fresh_portfolio = {
@@ -832,6 +832,7 @@ def reset_paper_account(initial_capital: float = 50000.0) -> dict[str, Any]:
         _conn.execute("DELETE FROM trades")
         _conn.execute("DELETE FROM equity_history")
         _conn.execute("DELETE FROM agent_cycles")
+        _conn.execute("DELETE FROM kv_store WHERE key IN ('tp1_banked_ids', 'trimmed_loser_ids', 'scaled_in_ids', 'last_squeeze_ts_by_side')")
         _conn.execute("UPDATE spark_decisions SET executed = 1")
         _conn.execute(
             """

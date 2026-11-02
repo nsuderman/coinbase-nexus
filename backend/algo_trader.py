@@ -149,15 +149,22 @@ class AlgoTraderEngine:
     def _cde_margin_schedule() -> tuple[bool, float, float]:
         """Return (is_intraday, default_perp_leverage, max_portfolio_margin_util) for Coinbase Derivatives Exchange (CDE).
 
-        - Intraday Window (Mon–Fri 07:00–14:45 CT): 4.0x Perp leverage (25% initial margin), 65% max portfolio margin cap
-          (35% free cash buffer ensures that when CDE steps margin up from 25% to 33.3% at 15:00 CT, 65% * 1.33 = 86.5% < 100%).
-        - Overnight / Pre-Settlement / Weekend Window (14:45–07:00 CT & Sat/Sun): 3.0x Perp leverage (33.3% overnight margin),
-          60% max portfolio margin cap (40% free cash buffer).
+        - Intraday Window (Sun 17:00 CT – Fri 14:45 CT, excluding the daily 14:45–17:00 CT settlement window):
+          Full intraday leverage (up to 10x Crypto / 20x Index; 4.0x paper default), 65% max portfolio margin cap.
+        - Daily Settlement / Overnight Margin Window (Mon–Thu 14:45–17:00 CT) & Weekend Window (Fri 14:45 – Sun 17:00 CT):
+          Overnight margin rates apply (3.0x paper default), 60% max portfolio margin cap, with 14:45 CT Auto-Guardian.
         """
         lt = time.localtime()
         mins = lt.tm_hour * 60 + lt.tm_min
-        is_weekday = lt.tm_wday < 5
-        is_intraday = is_weekday and (7 * 60 <= mins < (14 * 60 + 45))
+        wday = lt.tm_wday  # 0=Mon .. 4=Fri, 5=Sat, 6=Sun
+        if wday == 5:  # Saturday: weekend overnight margin all day
+            is_intraday = False
+        elif wday == 6:  # Sunday: intraday margin opens at 17:00 CT (5:00 PM CT)
+            is_intraday = mins >= (17 * 60)
+        elif wday == 4:  # Friday: intraday until 14:45 CT, then weekend overnight margin
+            is_intraday = mins < (14 * 60 + 45)
+        else:  # Mon–Thu: intraday 00:00–14:45 CT and 17:00–24:00 CT (daily overnight window is 15:00–17:00 CT)
+            is_intraday = mins < (14 * 60 + 45) or mins >= (17 * 60)
         if is_intraday:
             return True, 4.0, 0.65
         return False, 3.0, 0.60
@@ -249,15 +256,22 @@ class AlgoTraderEngine:
         eff_avail_cash = round(max(0.0, cash_balance - orders_hold_usd), 2)
         lt_now = time.localtime()
         mins_now = lt_now.tm_hour * 60 + lt_now.tm_min
-        mins_to_ov = (
-            max(0, (15 * 60) - mins_now)
-            if (lt_now.tm_wday < 5 and 7 * 60 <= mins_now < 15 * 60)
-            else 0
+        is_ov_window = (
+            lt_now.tm_wday == 5
+            or (lt_now.tm_wday == 6 and mins_now < 17 * 60)
+            or (lt_now.tm_wday == 4 and mins_now >= 15 * 60)
+            or (lt_now.tm_wday < 4 and 15 * 60 <= mins_now < 17 * 60)
         )
+        if is_ov_window:
+            mins_to_ov = 0
+        elif mins_now < 15 * 60:
+            mins_to_ov = (15 * 60) - mins_now
+        else:
+            mins_to_ov = (24 * 60 - mins_now) + (15 * 60)
         im_m = getattr(self, "live_intraday_measure", {}) or {}
         ov_m = getattr(self, "live_overnight_measure", {}) or {}
         cfm_margin_health = {
-            "active_window": "INTRADAY" if (lt_now.tm_wday < 5 and 7 * 60 <= mins_now < 15 * 60) else "OVERNIGHT",
+            "active_window": "OVERNIGHT" if is_ov_window else "INTRADAY",
             "minutes_to_overnight": mins_to_ov,
             "intraday_level": str(im_m.get("margin_level") or "MARGIN_LEVEL_TYPE_BASE"),
             "intraday_initial_margin": round(float(im_m.get("initial_margin") or eff_margin_used), 2),
@@ -1670,11 +1684,13 @@ class AlgoTraderEngine:
                 or float(ov_measure.get("liquidation_buffer") or 100.0) <= 10.0
             )
             open_now = list_positions()
-            if (ov_crit or im_crit) and len(open_now) > 1:
-                cur_summary = self.get_portfolio_summary()
+            cur_summary = self.get_portfolio_summary()
+            mh_now = cur_summary.get("cfm_margin_health") or {}
+            near_overnight = (not is_intraday_now) or int(mh_now.get("minutes_to_overnight") or 999) <= 60
+            if ((ov_crit and near_overnight) or im_crit) and len(open_now) > 1:
                 spark_pick = await spark_service.evaluate_overnight_derisk_decision(
                     open_now,
-                    cur_summary.get("cfm_margin_health") or {},
+                    mh_now,
                     float(cur_summary.get("total_equity") or 0.0),
                 )
                 if (not is_intraday_now and ov_crit) or im_crit:

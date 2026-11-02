@@ -32,6 +32,7 @@ export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ 
     isLive &&
     positions.length > 0 &&
     mh &&
+    (mh.active_window === 'OVERNIGHT' || mh.minutes_to_overnight <= 60) &&
     (mh.overnight_level === 'MARGIN_LEVEL_TYPE_LIQUIDATION' || mh.overnight_liq_buffer_pct <= 0);
   const sparkPick = mh?.spark_derisk_pick;
   const targetPos = positions.length

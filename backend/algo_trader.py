@@ -740,10 +740,12 @@ class AlgoTraderEngine:
                 self.last_squeeze_ts_by_side[side] = now
                 set_kv("last_squeeze_ts_by_side", self.last_squeeze_ts_by_side)
             if "Recovered Loser-Stub Exit" not in reason:
-                self.last_closed_by_pid[pid] = now
+                # Profitable exits only pause 10m (600s) vs 45m (2700s) for losing stop-outs
+                cd_stamp = (now - 2100.0) if net_pnl > 0 else now
+                self.last_closed_by_pid[pid] = cd_stamp
                 root_sym = INSTRUMENT_MAP.get(pid, {}).get("root_symbol")
                 if root_sym:
-                    self.last_closed_by_root[root_sym] = now
+                    self.last_closed_by_root[root_sym] = cd_stamp
             if "Stop-Loss" in reason and net_pnl < 0:
                 self.last_squeeze_ts_by_side[side] = now
                 set_kv("last_squeeze_ts_by_side", self.last_squeeze_ts_by_side)
@@ -1379,10 +1381,11 @@ class AlgoTraderEngine:
         open_roots = {INSTRUMENT_MAP.get(p["product_id"], {}).get("root_symbol") for p in positions}
         at_capacity = len(positions) >= max_pos
         report["at_capacity"] = at_capacity
+        NON_CRYPTO_CATS = ("Macro / Index Perp", "Commodities", "FX / Macro")
         crypto_by_side: dict[str, int] = {"LONG": 0, "SHORT": 0}
         for p in positions:
             p_cat = INSTRUMENT_MAP.get(p["product_id"], {}).get("category", "")
-            if p_cat not in ("Macro / Index Perp", "Commodities"):
+            if p_cat not in NON_CRYPTO_CATS:
                 crypto_by_side[p["side"]] = crypto_by_side.get(p["side"], 0) + 1
 
         recent_closes = [
@@ -1394,7 +1397,7 @@ class AlgoTraderEngine:
         ]
 
         def _in_cooldown(pid: str, root_sym: str | None) -> bool:
-            eff_cd = max(cooldown_sec, 2700.0)  # Minimum 45m cooldown after a close
+            eff_cd = max(cooldown_sec, 2700.0)  # 45m cooldown after losing close (10m after profitable close)
             if now_ts - self.last_closed_by_pid.get(pid, 0.0) < eff_cd:
                 return True
             if root_sym and now_ts - self.last_closed_by_root.get(root_sym, 0.0) < eff_cd:
@@ -1405,12 +1408,14 @@ class AlgoTraderEngine:
                 t_root = INSTRUMENT_MAP.get(t_pid, {}).get("root_symbol")
                 if t_pid == pid or (root_sym and t_root == root_sym):
                     age = now_ts - float(t.get("created_at") or 0.0)
-                    if age < eff_cd:
+                    t_pnl = float(t.get("realized_pnl") or 0.0)
+                    req_cd = 600.0 if t_pnl > 0 else eff_cd
+                    if age < req_cd:
                         return True
-                    if age < 10800.0:  # 3-hour window
+                    if t_pnl <= 0 and age < 10800.0:  # 3-hour window for losing stop-outs
                         closes_3h += 1
                         if closes_3h >= 2:
-                            return True  # Lock out repeat re-entries after 2 exits in 3 hours
+                            return True  # Lock out repeat re-entries after 2 losing exits in 3 hours
             return False
 
         # 2. Annotate every instrument with the gate that would stop it (decision funnel)
@@ -1432,20 +1437,21 @@ class AlgoTraderEngine:
             side = cand["recommended_side"]
             strat_id = cand["dominant_strategy"]
             is_deriv = cand["contract_type"] == "PERP_FUTURE"
+            c_cat = cand.get("category", "")
+            is_crypto_cand = c_cat not in NON_CRYPTO_CATS
             qvol = float(cand.get("quote_volume_24h") or 0.0)
             spread = float(cand.get("spread_bps") or 25.0)
             has_live_bbo = bool(cand.get("has_live_bbo"))
             has_real_candles = bool(cand.get("has_real_candles"))
+            max_spread_bps = 35.0 if not is_crypto_cand else (12.0 if is_deriv else 10.0)
             illiquid = (
                 not has_live_bbo
                 or not has_real_candles
+                or spread > max_spread_bps
                 or (
-                    (
-                        (qvol < 100_000 and cand.get("category") not in ("Crypto Perp", "Macro / Index Perp"))
-                        or spread > 11.0
-                    )
+                    (qvol < 100_000 and c_cat not in ("Crypto Perp", "Macro / Index Perp", "Commodities"))
                     if is_deriv
-                    else (qvol < 2_500_000 or spread > 10.0)
+                    else (qvol < 500_000 if c_cat == "FX / Macro" else qvol < 2_500_000)
                 )
             )
             cand_hmm = cand.get("hmm_state", "CHOP")
@@ -1453,12 +1459,11 @@ class AlgoTraderEngine:
             cand_er = float(cand.get("efficiency_ratio") or 0.20)
             cand_rsi = float(cand.get("rsi_14") or 50.0)
             cand_z = float(cand.get("z_score") or 0.0)
-            is_crypto_cand = cand.get("category") not in ("Macro / Index Perp", "Commodities")
             # Anti-Chasing Initial Entry Gate: block brand-new entries when a 15m move is already stretched
-            # past |Z| > 1.30σ or RSI > 68 / < 32 (while open winners continue pyramiding up to |Z| <= 2.35σ)
+            # past |Z| > 1.75σ or RSI > 74 / < 26 (aligned with quant_engine.py exhaustion taper)
             exhausted = (
-                (side == "LONG" and (cand_rsi > 68.0 or cand_z > 1.30))
-                or (side == "SHORT" and (cand_rsi < 32.0 or cand_z < -1.30))
+                (side == "LONG" and (cand_rsi > 74.0 or cand_z > 1.75))
+                or (side == "SHORT" and (cand_rsi < 26.0 or cand_z < -1.75))
             )
             in_squeeze_pause = is_crypto_cand and (
                 now_ts - self.last_squeeze_ts_by_side.get(side, 0.0) < 600.0
@@ -1466,11 +1471,11 @@ class AlgoTraderEngine:
             same_side_crypto_cap = is_crypto_cand and (crypto_by_side.get(side, 0) >= 4)
             in_chop = (
                 cand_hmm == "CHOP"
-                or cand_er < 0.26
+                or cand_er < (0.24 if not is_crypto_cand else 0.26)
                 or cand_hmm_conf < 60.0
-                or (macro_hmm == "CHOP" and (cand_hmm_conf < 72.0 or cand_er < 0.26))
+                or (is_crypto_cand and macro_hmm == "CHOP" and (cand_hmm_conf < 72.0 or cand_er < 0.26))
             )
-            idiosyncratic_trend = cand_hmm_conf >= 85.0 and cand_er >= 0.30
+            idiosyncratic_trend = (not is_crypto_cand) or (cand_hmm_conf >= 85.0 and cand_er >= 0.30)
             regime_mismatch = (
                 (side == "LONG" and (cand_hmm != "BULL" or (macro_hmm == "BEAR" and not idiosyncratic_trend)))
                 or (side == "SHORT" and (cand_hmm != "BEAR" or (macro_hmm == "BULL" and not idiosyncratic_trend)))
@@ -1649,21 +1654,21 @@ class AlgoTraderEngine:
                 cur_hmm_conf = float(snap_cur.get("hmm_confidence") or 50.0)
                 cur_rsi = float(snap_cur.get("rsi_14") or 50.0)
                 spark_exhausted = (
-                    (act == "LONG" and (cur_rsi > 68.0 or cur_z > 1.30))
-                    or (act == "SHORT" and (cur_rsi < 32.0 or cur_z < -1.30))
+                    (act == "LONG" and (cur_rsi > 74.0 or cur_z > 1.75))
+                    or (act == "SHORT" and (cur_rsi < 26.0 or cur_z < -1.75))
                 )
-                is_crypto_spk = INSTRUMENT_MAP.get(pid, {}).get("category") not in ("Macro / Index Perp", "Commodities")
+                is_crypto_spk = INSTRUMENT_MAP.get(pid, {}).get("category") not in NON_CRYPTO_CATS
                 spark_squeeze_pause = is_crypto_spk and (
                     now_ts - self.last_squeeze_ts_by_side.get(act, 0.0) < 600.0
                 )
                 spark_dir_cap = is_crypto_spk and (crypto_by_side.get(act, 0) >= 4)
                 spark_in_chop = (
                     cur_hmm == "CHOP"
-                    or cur_er < 0.26
+                    or cur_er < (0.24 if not is_crypto_spk else 0.26)
                     or cur_hmm_conf < 60.0
-                    or (macro_hmm == "CHOP" and (cur_hmm_conf < 72.0 or cur_er < 0.26))
+                    or (is_crypto_spk and macro_hmm == "CHOP" and (cur_hmm_conf < 72.0 or cur_er < 0.26))
                 )
-                spark_idiosyncratic = cur_hmm_conf >= 85.0 and cur_er >= 0.30
+                spark_idiosyncratic = (not is_crypto_spk) or (cur_hmm_conf >= 85.0 and cur_er >= 0.30)
                 spark_regime_mismatch = (
                     (act == "LONG" and (cur_hmm != "BULL" or (macro_hmm == "BEAR" and not spark_idiosyncratic)))
                     or (act == "SHORT" and (cur_hmm != "BEAR" or (macro_hmm == "BULL" and not spark_idiosyncratic)))
@@ -1745,7 +1750,7 @@ class AlgoTraderEngine:
             pid = cand["product_id"]
             root = cand.get("root_symbol")
             c_side = cand["recommended_side"]
-            is_crypto_exec = cand.get("category") not in ("Macro / Index Perp", "Commodities")
+            is_crypto_exec = cand.get("category") not in NON_CRYPTO_CATS
             if pid in open_by_pid or (root and root in open_roots):
                 continue
             if is_crypto_exec and crypto_by_side.get(c_side, 0) >= 4:

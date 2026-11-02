@@ -15,7 +15,7 @@ interface Props {
   variant?: 'compact' | 'large';
 }
 
-type Filter = 'ALL' | 'STARRED' | 'PERP' | 'SPOT';
+type Filter = 'ALL' | 'STARRED' | 'PERP' | 'MACRO' | 'SPOT';
 
 export const MarketSwitcher: React.FC<Props> = ({
   scanner,
@@ -71,12 +71,14 @@ export const MarketSwitcher: React.FC<Props> = ({
         const isStar = inPos || starred.has(m.product_id);
         if (filter === 'STARRED' && !isStar) return false;
         if (filter === 'PERP' && m.contract_type !== 'PERP_FUTURE') return false;
+        if (filter === 'MACRO' && !['Macro / Index Perp', 'Commodities', 'FX / Macro'].includes(m.category || '')) return false;
         if (filter === 'SPOT' && m.contract_type !== 'SPOT') return false;
         if (!q) return true;
         return (
           m.display_name.toLowerCase().includes(q) ||
           m.product_id.toLowerCase().includes(q) ||
-          m.root_symbol.toLowerCase().includes(q)
+          m.root_symbol.toLowerCase().includes(q) ||
+          (m.category || '').toLowerCase().includes(q)
         );
       })
       .sort((a, b) => {
@@ -212,6 +214,7 @@ export const MarketSwitcher: React.FC<Props> = ({
                 { value: 'ALL', label: 'All' },
                 { value: 'STARRED', label: `★ (${posByPid.size + starred.size})` },
                 { value: 'PERP', label: 'Perps' },
+                { value: 'MACRO', label: 'Macro/Cmdty' },
                 { value: 'SPOT', label: 'Spot' },
               ]}
             />

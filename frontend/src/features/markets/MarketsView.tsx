@@ -93,7 +93,7 @@ const SignalMap: React.FC<{
 /* -------------------------------------------------------------------------- */
 
 type SortKey = 'market' | 'price' | 'change' | 'vel' | 'vol' | 'z' | 'rsi' | 'obi' | 'alpha';
-type Filter = 'ALL' | 'PERP' | 'SPOT' | 'GATE';
+type Filter = 'ALL' | 'PERP' | 'MACRO' | 'COMMODITIES' | 'SPOT' | 'GATE';
 
 const COLS: { key: SortKey; label: string; get: (s: InstrumentSnapshot) => number | string; align?: 'right' }[] = [
   { key: 'market', label: 'Market', get: (s) => s.root_symbol },
@@ -123,13 +123,16 @@ export const MarketsView: React.FC<{ nexus: Nexus; onOpenMarket: (pid: string) =
     return nexus.scanner
       .filter((s) => {
         if (filter === 'PERP' && s.contract_type !== 'PERP_FUTURE') return false;
+        if (filter === 'MACRO' && !['Macro / Index Perp', 'FX / Macro'].includes(s.category || '')) return false;
+        if (filter === 'COMMODITIES' && s.category !== 'Commodities') return false;
         if (filter === 'SPOT' && s.contract_type !== 'SPOT') return false;
         if (filter === 'GATE' && s.conviction_abs < gate) return false;
         if (
           q &&
           !s.display_name.toLowerCase().includes(q) &&
           !s.product_id.toLowerCase().includes(q) &&
-          !s.root_symbol.toLowerCase().includes(q)
+          !s.root_symbol.toLowerCase().includes(q) &&
+          !(s.category || '').toLowerCase().includes(q)
         ) {
           return false;
         }
@@ -183,6 +186,8 @@ export const MarketsView: React.FC<{ nexus: Nexus; onOpenMarket: (pid: string) =
               options={[
                 { value: 'ALL', label: 'All' },
                 { value: 'PERP', label: 'Perps' },
+                { value: 'MACRO', label: 'Indices & FX' },
+                { value: 'COMMODITIES', label: 'Commodities' },
                 { value: 'SPOT', label: 'Spot' },
                 { value: 'GATE', label: `≥ ${gate}` },
               ]}

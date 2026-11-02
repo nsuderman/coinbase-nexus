@@ -304,6 +304,7 @@ class CoinbaseMarketHub:
         self._msg_window: deque[float] = deque(maxlen=400)
         self._l2_cursor: int = 0
         self._http_client: httpx.AsyncClient | None = None
+        self._v3_candle_sem: asyncio.Semaphore = asyncio.Semaphore(2)
 
         self._tick_callbacks: list[Callable[[str, dict[str, Any]], Any]] = []
         self._trade_callbacks: list[Callable[[dict[str, Any]], Any]] = []
@@ -503,11 +504,12 @@ class CoinbaseMarketHub:
             else:
                 logger.warning("Batch FUTURE fetch error: %s", r_fut)
 
-            # Build set of active USD spot product_ids first so futures can link to their underlying spot pair
+            # Build set of active USD spot product_ids (plus EURC-USDC FX Spot) first so futures can link to their underlying spot pair
             active_spot_ids: set[str] = set()
             for sp in spot_products:
+                sp_pid = sp.get("product_id", "")
                 if (
-                    sp.get("quote_currency_id") == "USD"
+                    (sp.get("quote_currency_id") == "USD" or sp_pid in ("EURC-USDC", "EURC-USD"))
                     and not sp.get("is_disabled")
                     and not sp.get("trading_disabled")
                     and not sp.get("view_only")
@@ -515,9 +517,12 @@ class CoinbaseMarketHub:
                     and (sp.get("base_currency_id") or "").upper() not in STABLES
                     and float(sp.get("price") or 0.0) > 0
                 ):
-                    active_spot_ids.add(sp["product_id"])
+                    active_spot_ids.add(sp_pid)
 
-            # 1. Register all active Coinbase Perpetuals & Dated Futures
+            COMMODITY_ROOTS = {"GLD", "SIL", "SLVR", "OIL", "PT", "PLAT", "NGS", "CU", "COPR", "PAXG", "XAU", "XAG"}
+            EQUITY_INDEX_ROOTS = {"US5", "TEK", "MC", "MAG7C", "AI", "DEF", "DFNSE", "CHN"}
+
+            # 1. Register all active Coinbase Perpetuals & Dated Futures (Crypto, Equities/Indices, Commodities)
             for p in fut_products:
                 pid = p.get("product_id")
                 if not pid or p.get("is_disabled") or p.get("trading_disabled"):
@@ -530,8 +535,9 @@ class CoinbaseMarketHub:
                 is_perp = "PERP" in dname.upper() or bool(fdetails.get("funding_interval"))
                 qvol = float(p.get("approximate_quote_24h_volume") or 0.0)
                 oi = float(fdetails.get("open_interest") or 0.0)
-                # Include all Perps + any Dated Future with active volume or open interest
-                if not is_perp and qvol < 5000 and oi <= 0 and pid not in INSTRUMENT_MAP:
+                is_non_crypto = bool(fdetails.get("non_crypto"))
+                # Include all Perps, all non-crypto Macro/Commodity futures with live price, and any Dated Future with volume/OI
+                if not is_perp and not is_non_crypto and qvol < 5000 and oi <= 0 and pid not in INSTRUMENT_MAP:
                     continue
 
                 raw_root = (fdetails.get("contract_root_unit") or dname.split()[0] or pid.split("-")[0]).upper()
@@ -541,17 +547,29 @@ class CoinbaseMarketHub:
                 max_lev = round(min(15.0, 1.0 / imr), 1) if imr > 0 else (10.0 if is_perp else 5.0)
 
                 candidate_spot = f"{root_sym}-USD"
-                # 1000PEPE / 1000SHIB or dated futures have different contract scaling vs 1x spot
-                if is_perp and "1000" not in dname and candidate_spot in active_spot_ids:
+                # 1000PEPE / 1000SHIB or non-crypto contracts have different scaling/underlying vs 1x spot
+                if not is_non_crypto and "1000" not in dname and candidate_spot in active_spot_ids:
                     spot_pair = candidate_spot
                 else:
                     spot_pair = pid
 
-                cat = (
-                    "Macro / Index Perp"
-                    if (is_perp and fdetails.get("non_crypto"))
-                    else ("Crypto Perp" if is_perp else "Dated Future")
-                )
+                grp_desc = (fdetails.get("group_description") or "").upper()
+                if (
+                    root_sym in COMMODITY_ROOTS
+                    or any(k in grp_desc for k in ("GOLD", "SILVER", "OIL", "PLATINUM", "NATURAL GAS", "COPPER", "PAXG"))
+                ):
+                    cat = "Commodities"
+                elif (
+                    is_non_crypto
+                    or root_sym in EQUITY_INDEX_ROOTS
+                    or any(k in grp_desc for k in ("INDEX", "TECH100", "US500", "MAG7", "DEFENSE", "CHINA"))
+                ):
+                    cat = "Macro / Index Perp"
+                elif is_perp:
+                    cat = "Crypto Perp"
+                else:
+                    cat = "Dated Future"
+
                 self._register_instrument(
                     {
                         "product_id": pid,
@@ -566,7 +584,7 @@ class CoinbaseMarketHub:
                 )
                 self._apply_product_dict(p)
 
-            # 2. Register all active USD Spot pairs (sorted by 24h quote volume)
+            # 2. Register all active USD Spot & FX pairs (sorted by 24h quote volume)
             valid_spots = [
                 sp
                 for sp in spot_products
@@ -584,16 +602,25 @@ class CoinbaseMarketHub:
             for sp in valid_spots:
                 pid = sp["product_id"]
                 root_sym = (sp.get("base_currency_id") or pid.split("-")[0]).upper()
+                if root_sym in ("EURC", "EUR"):
+                    spot_cat = "FX / Macro"
+                    spot_dname = "EUR / USD FX Spot"
+                elif root_sym in COMMODITY_ROOTS:
+                    spot_cat = "Commodities"
+                    spot_dname = f"{root_sym} / USD Gold Spot"
+                else:
+                    spot_cat = "USD Spot"
+                    spot_dname = f"{root_sym} / USD Spot"
                 self._register_instrument(
                     {
                         "product_id": pid,
-                        "display_name": f"{root_sym} / USD Spot",
+                        "display_name": spot_dname,
                         "root_symbol": root_sym,
                         "spot_pair": pid,
                         "contract_type": "SPOT",
                         "contract_size": 1.0,
                         "max_leverage": 1.0,
-                        "category": "USD Spot",
+                        "category": spot_cat,
                     }
                 )
                 self._apply_product_dict(sp)
@@ -630,7 +657,14 @@ class CoinbaseMarketHub:
                 perp_pids = [
                     pid
                     for pid in ALL_PRODUCT_IDS
-                    if INSTRUMENT_MAP.get(pid, {}).get("category") in ("Crypto Perp", "Macro / Index Perp")
+                    if INSTRUMENT_MAP.get(pid, {}).get("contract_type") == "PERP_FUTURE"
+                    or INSTRUMENT_MAP.get(pid, {}).get("category") in (
+                        "Crypto Perp",
+                        "Macro / Index Perp",
+                        "Commodities",
+                        "FX / Macro",
+                        "Dated Future",
+                    )
                 ]
                 liquid_spot_pids = sorted(
                     [
@@ -806,14 +840,21 @@ class CoinbaseMarketHub:
             gran_name, step_s, bar_cnt = v3_gran_map.get(timeframe, ("ONE_MINUTE", 60, 120))
             try:
                 now_s = int(now)
-                r_v3 = await client.get(
-                    f"{REST_BASE}/api/v3/brokerage/market/products/{pid}/candles",
-                    params={
-                        "start": str(now_s - bar_cnt * step_s),
-                        "end": str(now_s),
-                        "granularity": gran_name,
-                    },
-                )
+                for attempt in range(2):
+                    async with self._v3_candle_sem:
+                        r_v3 = await client.get(
+                            f"{REST_BASE}/api/v3/brokerage/market/products/{pid}/candles",
+                            params={
+                                "start": str(now_s - bar_cnt * step_s),
+                                "end": str(now_s),
+                                "granularity": gran_name,
+                            },
+                        )
+                        await asyncio.sleep(0.08)
+                    if r_v3.status_code == 429 and attempt == 0:
+                        await asyncio.sleep(0.45)
+                        continue
+                    break
                 if r_v3.status_code == 200:
                     raw_v3 = r_v3.json().get("candles", [])
                     bars = [

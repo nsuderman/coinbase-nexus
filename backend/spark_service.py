@@ -203,26 +203,43 @@ class DGXSparkService:
             and float(s.get("efficiency_ratio") or 0.0) >= 0.28
             and float(s.get("hmm_confidence") or 0.0) >= 60.0
             and not (
-                macro_hmm == "CHOP"
+                s.get("category") not in ("Macro / Index Perp", "Commodities", "FX / Macro")
+                and macro_hmm == "CHOP"
                 and (float(s.get("hmm_confidence") or 0.0) < 75.0 or float(s.get("efficiency_ratio") or 0.0) < 0.28)
             )
-            and not (s.get("recommended_side") == "LONG" and (s.get("hmm_state") != "BULL" or macro_hmm == "BEAR"))
-            and not (s.get("recommended_side") == "SHORT" and (s.get("hmm_state") != "BEAR" or macro_hmm == "BULL"))
-            and not (s.get("recommended_side") == "LONG" and (float(s.get("rsi_14") or 50.0) > 66.0 or float(s.get("z_score") or 0.0) > 1.35))
-            and not (s.get("recommended_side") == "SHORT" and (float(s.get("rsi_14") or 50.0) < 34.0 or float(s.get("z_score") or 0.0) < -1.35))
+            and not (
+                s.get("recommended_side") == "LONG"
+                and (
+                    s.get("hmm_state") != "BULL"
+                    or (macro_hmm == "BEAR" and s.get("category") not in ("Macro / Index Perp", "Commodities", "FX / Macro"))
+                )
+            )
+            and not (
+                s.get("recommended_side") == "SHORT"
+                and (
+                    s.get("hmm_state") != "BEAR"
+                    or (macro_hmm == "BULL" and s.get("category") not in ("Macro / Index Perp", "Commodities", "FX / Macro"))
+                )
+            )
+            and not (s.get("recommended_side") == "LONG" and (float(s.get("rsi_14") or 50.0) > 74.0 or float(s.get("z_score") or 0.0) > 1.75))
+            and not (s.get("recommended_side") == "SHORT" and (float(s.get("rsi_14") or 50.0) < 26.0 or float(s.get("z_score") or 0.0) < -1.75))
             and (
                 (
                     s.get("contract_type") in ("PERP_FUTURE", "DATED_FUTURE")
                     and (
                         float(s.get("quote_volume_24h") or 0.0) >= 100_000.0
-                        or s.get("category") in ("Crypto Perp", "Macro / Index Perp")
+                        or s.get("category") in ("Crypto Perp", "Macro / Index Perp", "Commodities")
                     )
-                    and float(s.get("spread_bps") or 25.0) <= 11.0
+                    and float(s.get("spread_bps") or 25.0) <= (
+                        35.0 if s.get("category") in ("Macro / Index Perp", "Commodities") else 12.0
+                    )
                 )
                 or (
                     s.get("contract_type") == "SPOT"
                     and s.get("recommended_side") == "LONG"
-                    and float(s.get("quote_volume_24h") or 0.0) >= 2_500_000.0
+                    and float(s.get("quote_volume_24h") or 0.0) >= (
+                        500_000.0 if s.get("category") == "FX / Macro" else 2_500_000.0
+                    )
                     and float(s.get("spread_bps") or 25.0) <= 10.0
                 )
             )

@@ -400,14 +400,16 @@ class CoinbaseMarketHub:
                 t["open_interest"] = float(fdetails["open_interest"])
             if fdetails.get("index_price"):
                 t["index_price"] = float(fdetails["index_price"])
-            imr = (fdetails.get("intraday_margin_rate") or {}).get("long_margin_rate")
-            if imr and float(imr) > 0:
-                t["max_leverage"] = round(min(15.0, 1.0 / float(imr)), 1)
+            imr_d = fdetails.get("intraday_margin_rate") or {}
+            imr = max(float(imr_d.get("long_margin_rate") or 0.0), float(imr_d.get("short_margin_rate") or 0.0))
+            if imr > 0:
+                t["max_leverage"] = round(min(15.0, 1.0 / imr), 1)
                 if pid in INSTRUMENT_MAP:
                     INSTRUMENT_MAP[pid]["max_leverage"] = t["max_leverage"]
-            omr = (fdetails.get("overnight_margin_rate") or {}).get("long_margin_rate")
-            if omr and float(omr) > 0:
-                t["overnight_max_leverage"] = round(min(10.0, 1.0 / float(omr)), 1)
+            omr_d = fdetails.get("overnight_margin_rate") or {}
+            omr = max(float(omr_d.get("long_margin_rate") or 0.0), float(omr_d.get("short_margin_rate") or 0.0))
+            if omr > 0:
+                t["overnight_max_leverage"] = round(min(10.0, 1.0 / omr), 2)
                 if pid in INSTRUMENT_MAP:
                     INSTRUMENT_MAP[pid]["overnight_max_leverage"] = t["overnight_max_leverage"]
 

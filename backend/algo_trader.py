@@ -753,14 +753,16 @@ class AlgoTraderEngine:
             margin = float(pos["margin_used_usd"])
             notional_exit = exit_price * qty
             is_tp_limit = "Take-Profit" in reason or "Rotation" in reason or "Stub" in reason
-            entry_fee_rate = self._maker_fee_rate(pos["contract_type"])
-            exit_fee_rate = (
-                self._maker_fee_rate(pos["contract_type"])
-                if is_tp_limit
-                else self._taker_fee_rate(pos["contract_type"])
-            )
-            entry_fee = round(entry_price * qty * entry_fee_rate, 2)
-            fee_usd = round(notional_exit * exit_fee_rate, 2)
+            entry_fee = self._position_entry_fee(pos)
+            if self.config.get("trading_mode") == "LIVE" and pos["contract_type"] == "PERP_FUTURE":
+                fee_usd = round(notional_exit * 0.00100 + 0.11 * max(1.0, float(pos.get("contracts") or 1.0)), 2)
+            else:
+                exit_fee_rate = (
+                    self._maker_fee_rate(pos["contract_type"])
+                    if is_tp_limit
+                    else self._taker_fee_rate(pos["contract_type"])
+                )
+                fee_usd = round(notional_exit * exit_fee_rate, 2)
 
             if side == "LONG":
                 gross_pnl = (exit_price - entry_price) * qty
@@ -773,6 +775,16 @@ class AlgoTraderEngine:
 
             venue = "PAPER_SIM"
             if self.config.get("trading_mode") == "LIVE" and settings.coinbase_configured:
+                resting_oids = [
+                    str(o["order_id"])
+                    for o in self.open_orders
+                    if o.get("product_id") == pid and o.get("order_id")
+                ]
+                if resting_oids:
+                    try:
+                        await market_hub.cancel_live_coinbase_orders(resting_oids)
+                    except Exception:
+                        pass
                 close_side = "SELL" if side == "LONG" else "BUY"
                 await market_hub.place_live_coinbase_order(
                     product_id=pid,
@@ -782,8 +794,8 @@ class AlgoTraderEngine:
                         if pos["contract_type"] == "PERP_FUTURE"
                         else qty
                     ),
-                    post_only=is_tp_limit,
-                    limit_price=exit_price if is_tp_limit else None,
+                    post_only=False,
+                    limit_price=None,
                 )
                 venue = "COINBASE_LIVE"
 
@@ -1232,6 +1244,7 @@ class AlgoTraderEngine:
             return self.get_portfolio_summary()
 
         bal = cfm.get("balance_summary") or {}
+        self.live_overnight_measure = dict(bal.get("overnight_margin_window_measure") or {})
         raw_positions = cfm.get("positions") or []
         raw_fills = cfm.get("fills") or []
 
@@ -1608,6 +1621,24 @@ class AlgoTraderEngine:
 
         if self.config.get("trading_mode") == "LIVE":
             await self.sync_live_cfm_positions()
+            is_intraday_now, _, _ = self._cde_margin_schedule()
+            ov_measure = getattr(self, "live_overnight_measure", {}) or {}
+            if (
+                not is_intraday_now
+                and ov_measure.get("margin_level") == "MARGIN_LEVEL_TYPE_LIQUIDATION"
+                and len(list_positions()) > 1
+            ):
+                # Pre-15:00 CT Overnight Margin Step-Up Guardian:
+                # Close the smaller/weaker position at 14:45 CT so Coinbase never forces a liquidation at 15:00 CT.
+                cur_open = sorted(
+                    list_positions(),
+                    key=lambda p: (float(p.get("notional_usd") or 0.0), float(p.get("unrealized_pnl") or 0.0)),
+                )
+                await self.close_position(
+                    cur_open[0]["id"],
+                    reason="Pre-15:00 CT Overnight Margin Step-Up Guardian (preventing Coinbase overnight margin liquidation)",
+                )
+                await self.sync_live_cfm_positions()
 
         # Record equity curve snapshot
         summary = self.get_portfolio_summary()

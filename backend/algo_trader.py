@@ -399,12 +399,11 @@ class AlgoTraderEngine:
                 )
                 continue
 
-            # 2. Continuous Multi-Step Stop-Loss Ratchet (from initial risk reduction -> breakeven -> tight HWM profit lock):
-            #    - HWM >= +0.30% (+1.2% @ 4x): cut initial stop distance in half (trail 1.10% behind HWM -> max -0.80% risk)
-            #    - HWM >= +0.50% (+2.0% @ 4x): lock SL into Breakeven+ (trail 0.45% behind HWM -> locks >= +0.05% profit)
-            #    - HWM >= +0.75% (+3.0% @ 4x): trail 0.42% behind HWM (locks >= +0.33% profit)
-            #    - HWM >= +1.10% (+4.4% @ 4x): trail 0.38% behind HWM (locks >= +0.72% profit)
-            #    - HWM >= +1.60% (+6.4% @ 4x): trail 0.32% behind HWM (locks >= +1.28% profit)
+            # 2. Continuous Multi-Step Stop-Loss Ratchet (fee-aware: live CFM round-trip fee is ~0.23%):
+            #    - HWM >= +0.45%: cut initial -1.65% stop risk in half (trail 1.30% behind HWM -> max -0.85% risk)
+            #    - HWM >= +0.85%: lock SL into Net Profit above round-trip fees (trail 0.52% behind HWM -> locks >= +0.33% gross / +0.10% net)
+            #    - HWM >= +1.20%: trail 0.48% behind HWM (locks >= +0.72% gross / +0.49% net)
+            #    - HWM >= +1.65%: trail 0.40% behind HWM (locks >= +1.25% gross / +1.02% net)
             hwm_move_pct = (
                 ((hwm - entry) / entry) * 100.0
                 if side == "LONG"
@@ -412,16 +411,14 @@ class AlgoTraderEngine:
             ) if entry > 0 else 0.0
 
             trail_pct = 0.0
-            if hwm_move_pct >= 1.60:
-                trail_pct = 0.32 / 100.0
-            elif hwm_move_pct >= 1.10:
-                trail_pct = 0.38 / 100.0
-            elif hwm_move_pct >= 0.75:
-                trail_pct = 0.42 / 100.0
-            elif hwm_move_pct >= 0.50:
-                trail_pct = 0.45 / 100.0
-            elif hwm_move_pct >= 0.30:
-                trail_pct = 1.10 / 100.0
+            if hwm_move_pct >= 1.65:
+                trail_pct = 0.40 / 100.0
+            elif hwm_move_pct >= 1.20:
+                trail_pct = 0.48 / 100.0
+            elif hwm_move_pct >= 0.85:
+                trail_pct = 0.52 / 100.0
+            elif hwm_move_pct >= 0.45:
+                trail_pct = 1.30 / 100.0
 
             if trail_pct > 0.0:
                 if side == "LONG":
@@ -1415,6 +1412,10 @@ class AlgoTraderEngine:
             for ep in existing_list:
                 if ep["product_id"] not in seen_pids:
                     delete_position(ep["id"])
+                    self.last_closed_by_pid[ep["product_id"]] = now
+                    ep_root = INSTRUMENT_MAP.get(ep["product_id"], {}).get("root_symbol")
+                    if ep_root:
+                        self.last_closed_by_root[ep_root] = now
 
             # Parse resting open orders on Coinbase (/api/v3/brokerage/orders/historical/batch?order_status=OPEN)
             raw_orders = cfm.get("open_orders") or []
@@ -1854,7 +1855,7 @@ class AlgoTraderEngine:
                         or (pos["side"] == "SHORT" and alpha >= 0.0)
                         or pos_hmm == "CHOP"
                     )
-                    if raw_move_pct >= 0.03 and stub_notional < (2200.0 * eq_scale_stub):
+                    if raw_move_pct >= 0.32 and stub_notional < (2200.0 * eq_scale_stub):
                         await self.close_position(
                             pos["id"],
                             reason=f"Recovered Loser-Stub Exit ({raw_move_pct:+.2f}% bounce after 60% cut — banking recovery & freeing symbol)",

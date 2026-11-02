@@ -55,6 +55,9 @@ class AlgoTraderEngine:
         self.last_squeeze_ts_by_side: dict[str, float] = dict(get_kv("last_squeeze_ts_by_side") or {})
         self.open_orders: list[dict[str, Any]] = list(get_kv("live_open_orders") or [])
         self.live_entry_fees_by_pid: dict[str, float] = dict(get_kv("live_entry_fees_by_pid") or {})
+        saved_measures = get_kv("live_cfm_margin_measures") or {}
+        self.live_intraday_measure: dict[str, Any] = dict(saved_measures.get("intraday") or {})
+        self.live_overnight_measure: dict[str, Any] = dict(saved_measures.get("overnight") or {})
         self.last_cycle_report: dict[str, Any] | None = None
         self._broadcaster: Callable[[dict[str, Any]], Any] | None = None
         self._lock = asyncio.Lock()
@@ -244,6 +247,29 @@ class AlgoTraderEngine:
         )
         eff_margin_used = round(margin_used + orders_hold_usd, 2)
         eff_avail_cash = round(max(0.0, cash_balance - orders_hold_usd), 2)
+        lt_now = time.localtime()
+        mins_now = lt_now.tm_hour * 60 + lt_now.tm_min
+        mins_to_ov = (
+            max(0, (15 * 60) - mins_now)
+            if (lt_now.tm_wday < 5 and 7 * 60 <= mins_now < 15 * 60)
+            else 0
+        )
+        im_m = getattr(self, "live_intraday_measure", {}) or {}
+        ov_m = getattr(self, "live_overnight_measure", {}) or {}
+        cfm_margin_health = {
+            "active_window": "INTRADAY" if (lt_now.tm_wday < 5 and 7 * 60 <= mins_now < 15 * 60) else "OVERNIGHT",
+            "minutes_to_overnight": mins_to_ov,
+            "intraday_level": str(im_m.get("margin_level") or "MARGIN_LEVEL_TYPE_BASE"),
+            "intraday_initial_margin": round(float(im_m.get("initial_margin") or eff_margin_used), 2),
+            "intraday_maintenance_margin": round(float(im_m.get("maintenance_margin") or (eff_margin_used * 0.72)), 2),
+            "intraday_liq_buffer_pct": round(float(im_m.get("liquidation_buffer") or 100.0), 1),
+            "intraday_buying_power": round(float(im_m.get("futures_buying_power") or eff_avail_cash), 2),
+            "overnight_level": str(ov_m.get("margin_level") or "MARGIN_LEVEL_TYPE_BASE"),
+            "overnight_initial_margin": round(float(ov_m.get("initial_margin") or (eff_margin_used * 2.2)), 2),
+            "overnight_maintenance_margin": round(float(ov_m.get("maintenance_margin") or (eff_margin_used * 1.9)), 2),
+            "overnight_liq_buffer_pct": round(float(ov_m.get("liquidation_buffer") or 100.0), 1),
+            "overnight_buying_power": round(float(ov_m.get("futures_buying_power") or eff_avail_cash), 2),
+        }
         return {
             "initial_capital": initial_cap,
             "total_equity": total_equity,
@@ -255,6 +281,7 @@ class AlgoTraderEngine:
             "cde_margin_regime": "INTRADAY_4X" if is_intraday else "OVERNIGHT_3X",
             "cde_effective_leverage": cde_lev,
             "cde_max_margin_util_pct": round(cde_max_util * 100.0, 1),
+            "cfm_margin_health": cfm_margin_health,
             "gross_notional": gross_notional,
             "net_exposure_usd": round(long_notional - short_notional, 2),
             "long_notional": long_notional,
@@ -1244,7 +1271,12 @@ class AlgoTraderEngine:
             return self.get_portfolio_summary()
 
         bal = cfm.get("balance_summary") or {}
+        self.live_intraday_measure = dict(bal.get("intraday_margin_window_measure") or {})
         self.live_overnight_measure = dict(bal.get("overnight_margin_window_measure") or {})
+        set_kv(
+            "live_cfm_margin_measures",
+            {"intraday": self.live_intraday_measure, "overnight": self.live_overnight_measure},
+        )
         raw_positions = cfm.get("positions") or []
         raw_fills = cfm.get("fills") or []
 

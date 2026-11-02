@@ -151,6 +151,20 @@ export interface PortfolioSummary {
   open_orders?: OpenOrder[];
   trading_mode: 'PAPER' | 'LIVE';
   coinbase_configured: boolean;
+  cfm_margin_health?: {
+    active_window: 'INTRADAY' | 'OVERNIGHT';
+    minutes_to_overnight: number;
+    intraday_level: string;
+    intraday_initial_margin: number;
+    intraday_maintenance_margin: number;
+    intraday_liq_buffer_pct: number;
+    intraday_buying_power: number;
+    overnight_level: string;
+    overnight_initial_margin: number;
+    overnight_maintenance_margin: number;
+    overnight_liq_buffer_pct: number;
+    overnight_buying_power: number;
+  };
   analytics?: {
     db_path: string;
     total_executions: number;

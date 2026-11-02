@@ -26,13 +26,23 @@ export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ 
   const upnl = nexus.portfolio?.gross_unrealized_pnl ?? nexus.portfolio?.unrealized_pnl ?? 0;
   const openFees = nexus.portfolio?.open_entry_fees ?? 0;
   const holdUsd = nexus.portfolio?.open_orders_hold_usd ?? 0;
+  const mh = nexus.portfolio?.cfm_margin_health;
+  const isLive = nexus.portfolio?.trading_mode === 'LIVE';
+  const ovCrit =
+    isLive &&
+    positions.length > 0 &&
+    mh &&
+    (mh.overnight_level === 'MARGIN_LEVEL_TYPE_LIQUIDATION' || mh.overnight_liq_buffer_pct <= 0);
+  const smallestPos = positions.length
+    ? [...positions].sort((a, b) => a.notional_usd - b.notional_usd)[0]
+    : null;
 
   return (
     <Panel
       title={openOrders.length ? `Positions (${positions.length}) · Open Orders (${openOrders.length})` : 'Positions'}
       description={
         positions.length || openOrders.length ? (
-          <span className="inline-flex items-center gap-2">
+          <span className="inline-flex flex-wrap items-center gap-2">
             {positions.length > 0 && (
               <span className={cn('num', upnl >= 0 ? 'text-up' : 'text-down')}>
                 {formatUsd(upnl, { sign: true })} unrealized
@@ -41,6 +51,19 @@ export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ 
                     (−{formatUsd(openFees)} entry fees)
                   </span>
                 )}
+              </span>
+            )}
+            {isLive && mh && positions.length > 0 && (
+              <span className="num text-2xs text-fg-3">
+                · Intraday Buffer{' '}
+                <span className={mh.intraday_liq_buffer_pct > 50 ? 'text-up' : 'text-warn'}>
+                  {mh.intraday_liq_buffer_pct.toFixed(0)}%
+                </span>{' '}
+                ({formatUsd(mh.intraday_maintenance_margin, { decimals: 0 })} maint) · Overnight Buffer{' '}
+                <span className={mh.overnight_liq_buffer_pct > 25 ? 'text-up' : 'text-down font-semibold'}>
+                  {mh.overnight_liq_buffer_pct.toFixed(0)}%
+                </span>{' '}
+                ({formatUsd(mh.overnight_maintenance_margin, { decimals: 0 })} maint)
               </span>
             )}
             {openOrders.length > 0 && (
@@ -60,6 +83,30 @@ export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ 
       }
       flush
     >
+      {ovCrit && mh && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-down/30 bg-down/10 px-4 py-2 text-xs text-fg">
+          <div>
+            <span className="font-semibold text-down">
+              {mh.minutes_to_overnight > 0
+                ? `Overnight margin rates begin in ${mh.minutes_to_overnight}m:`
+                : 'Overnight margin rates active:'}
+            </span>{' '}
+            Overnight maintenance margin ({formatUsd(mh.overnight_maintenance_margin)}) exceeds current account equity (
+            {formatUsd(nexus.portfolio?.total_equity ?? 0)}
+            {`, buffer ${mh.overnight_liq_buffer_pct.toFixed(0)}%`}). Auto-Guardian will de-risk 1 contract at 2:45 PM CT.
+          </div>
+          {smallestPos && (
+            <Button
+              size="xs"
+              variant="secondary"
+              onClick={() => nexus.closePosition(smallestPos.id)}
+              className="border-down/40 text-down hover:bg-down/20"
+            >
+              Trim {smallestPos.display_name} now
+            </Button>
+          )}
+        </div>
+      )}
       {!positions.length && !openOrders.length ? (
         <div className="p-4">
           <Empty

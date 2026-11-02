@@ -635,13 +635,19 @@ class QuantEngine:
             else:
                 regime = "BALANCED_RANGE"
 
-        # Dampen raw alpha when HMM detects sideways CHOP, when 15m RSI/Z-score is stretched,
+        # Dampen raw alpha when HMM detects sideways CHOP, when 15m RSI/Z-score is genuinely overextended,
         # or when short-term 5m/15m velocity + MACD have actively rolled over against a lagging 1h trend
         exhaustion_mult = 1.0
-        if alpha_raw < 0 and (rsi_14 < 34.0 or z_score < -1.35):
-            exhaustion_mult = 0.45
-        elif alpha_raw > 0 and (rsi_14 > 66.0 or z_score > 1.35):
-            exhaustion_mult = 0.45
+        if alpha_raw < 0:
+            if rsi_14 < 22.0 or z_score < -2.25:
+                exhaustion_mult = 0.45
+            elif rsi_14 < 27.0 or z_score < -1.95:
+                exhaustion_mult = 0.72
+        elif alpha_raw > 0:
+            if rsi_14 > 78.0 or z_score > 2.25:
+                exhaustion_mult = 0.45
+            elif rsi_14 > 74.0 or z_score > 1.95:
+                exhaustion_mult = 0.72
         decel_mult = 1.0
         if alpha_raw > 0 and vel_5m < -0.05 and vel_15m < -0.08 and macd_hist_bps < 0.0:
             decel_mult = 0.55

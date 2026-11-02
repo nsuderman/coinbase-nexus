@@ -1107,7 +1107,23 @@ class CoinbaseMarketHub:
                                         continue
                                     price = float(tr.get("price") or 0.0)
                                     size = float(tr.get("size") or 0.0)
-                                    side = (tr.get("side") or "BUY").upper()
+                                    # Coinbase Advanced Trade market_trades reports the resting MAKER side:
+                                    # maker="SELL" means an aggressive TAKER BUY lifted the ask;
+                                    # maker="BUY" means an aggressive TAKER SELL hit the bid.
+                                    maker_side = (tr.get("side") or "SELL").upper()
+                                    tk_ref = self.tickers.get(pid, {})
+                                    b_bid = float(tk_ref.get("best_bid") or 0.0)
+                                    b_ask = float(tk_ref.get("best_ask") or 0.0)
+                                    if b_bid > 0 and b_ask > b_bid and price > 0:
+                                        mid_px = (b_bid + b_ask) * 0.5
+                                        if price > mid_px:
+                                            side = "BUY"
+                                        elif price < mid_px:
+                                            side = "SELL"
+                                        else:
+                                            side = "BUY" if maker_side == "SELL" else "SELL"
+                                    else:
+                                        side = "BUY" if maker_side == "SELL" else "SELL"
                                     meta = INSTRUMENT_MAP[pid]
                                     notional = (
                                         price

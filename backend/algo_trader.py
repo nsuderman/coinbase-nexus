@@ -534,6 +534,9 @@ class AlgoTraderEngine:
             cur_margin_used = sum(float(p["margin_used_usd"]) for p in cur_open_positions) + sum(
                 float(o.get("hold_usd") or 0.0) for o in active_open_orders
             )
+            if self.config.get("trading_mode") == "LIVE" and not is_intraday:
+                ov_init_now = float((getattr(self, "live_overnight_measure", {}) or {}).get("initial_margin") or 0.0)
+                cur_margin_used = max(cur_margin_used, ov_init_now)
             total_eq = max(50.0, float(port.get("initial_capital") or 10000.0) + float(port.get("realized_pnl") or 0.0))
             is_small_account = total_eq < 1500.0
             is_mid_account = 1500.0 <= total_eq < 6000.0
@@ -1655,21 +1658,27 @@ class AlgoTraderEngine:
         if self.config.get("trading_mode") == "LIVE":
             await self.sync_live_cfm_positions()
             is_intraday_now, _, _ = self._cde_margin_schedule()
+            im_measure = getattr(self, "live_intraday_measure", {}) or {}
             ov_measure = getattr(self, "live_overnight_measure", {}) or {}
-            open_now = list_positions()
-            if (
+            im_crit = (
+                im_measure.get("margin_level") == "MARGIN_LEVEL_TYPE_LIQUIDATION"
+                or float(im_measure.get("liquidation_buffer") or 100.0) <= 10.0
+            )
+            ov_crit = (
                 ov_measure.get("margin_level") == "MARGIN_LEVEL_TYPE_LIQUIDATION"
-                and len(open_now) > 1
-            ):
+                or float(ov_measure.get("liquidation_buffer") or 100.0) <= 10.0
+            )
+            open_now = list_positions()
+            if (ov_crit or im_crit) and len(open_now) > 1:
                 cur_summary = self.get_portfolio_summary()
                 spark_pick = await spark_service.evaluate_overnight_derisk_decision(
                     open_now,
                     cur_summary.get("cfm_margin_health") or {},
                     float(cur_summary.get("total_equity") or 0.0),
                 )
-                if not is_intraday_now:
-                    # Pre-15:00 CT Overnight Margin Step-Up Guardian:
-                    # Close the contract selected by DGX Spark at 14:45 CT so Coinbase never forces a liquidation at 15:00 CT.
+                if (not is_intraday_now and ov_crit) or im_crit:
+                    # 24/7 Intraday + Overnight Margin Guardian:
+                    # Close the contract selected by DGX Spark so Coinbase never forces a liquidation.
                     target_pos = None
                     if spark_pick and spark_pick.get("close_product_id"):
                         target_pos = next(
@@ -1687,9 +1696,10 @@ class AlgoTraderEngine:
                         if spark_pick and spark_pick.get("thesis")
                         else ""
                     )
+                    window_lbl = "Intraday" if im_crit else "Pre-15:00 CT Overnight"
                     await self.close_position(
                         target_pos["id"],
-                        reason=f"Pre-15:00 CT Overnight Margin Step-Up Guardian (DGX Spark selected {target_pos['product_id']} to de-risk){spark_note}",
+                        reason=f"{window_lbl} Margin Guardian (DGX Spark selected {target_pos['product_id']} to de-risk){spark_note}",
                     )
                     await self.sync_live_cfm_positions()
             elif len(open_now) <= 1:

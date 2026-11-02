@@ -1459,11 +1459,34 @@ class AlgoTraderEngine:
             cand_er = float(cand.get("efficiency_ratio") or 0.20)
             cand_rsi = float(cand.get("rsi_14") or 50.0)
             cand_z = float(cand.get("z_score") or 0.0)
-            # Anti-Chasing Initial Entry Gate: block brand-new entries when a 15m move is already stretched
-            # past |Z| > 1.75σ or RSI > 74 / < 26 (aligned with quant_engine.py exhaustion taper)
+            cand_vel_1h = float(cand.get("velocity_15m_pct") or 0.0)
+            cand_vel_2h = float(cand.get("velocity_2h_pct") or 0.0)
+            # Multi-Timeframe Alignment + Anti-Chasing Initial Entry Gate:
+            # LONG requires active rising 1h/2h momentum, Price > SMA20 (Z >= +0.05), and RSI 50..70 (not overextended > 1.40σ)
+            # SHORT requires active falling 1h/2h momentum, Price < SMA20 (Z <= -0.05), and RSI 30..50 (not oversold < -1.40σ)
             exhausted = (
-                (side == "LONG" and (cand_rsi > 74.0 or cand_z > 1.75))
-                or (side == "SHORT" and (cand_rsi < 26.0 or cand_z < -1.75))
+                (
+                    side == "LONG"
+                    and (
+                        cand_rsi > 70.0
+                        or cand_rsi < 50.0
+                        or cand_z > 1.40
+                        or cand_z < 0.05
+                        or cand_vel_1h <= 0.02
+                        or cand_vel_2h <= 0.0
+                    )
+                )
+                or (
+                    side == "SHORT"
+                    and (
+                        cand_rsi < 30.0
+                        or cand_rsi > 50.0
+                        or cand_z < -1.40
+                        or cand_z > -0.05
+                        or cand_vel_1h >= -0.02
+                        or cand_vel_2h >= 0.0
+                    )
+                )
             )
             in_squeeze_pause = is_crypto_cand and (
                 now_ts - self.last_squeeze_ts_by_side.get(side, 0.0) < 600.0
@@ -1653,9 +1676,31 @@ class AlgoTraderEngine:
                 cur_er = float(snap_cur.get("efficiency_ratio") or 0.20)
                 cur_hmm_conf = float(snap_cur.get("hmm_confidence") or 50.0)
                 cur_rsi = float(snap_cur.get("rsi_14") or 50.0)
+                cur_vel_1h = float(snap_cur.get("velocity_15m_pct") or 0.0)
+                cur_vel_2h = float(snap_cur.get("velocity_2h_pct") or 0.0)
                 spark_exhausted = (
-                    (act == "LONG" and (cur_rsi > 74.0 or cur_z > 1.75))
-                    or (act == "SHORT" and (cur_rsi < 26.0 or cur_z < -1.75))
+                    (
+                        act == "LONG"
+                        and (
+                            cur_rsi > 70.0
+                            or cur_rsi < 50.0
+                            or cur_z > 1.40
+                            or cur_z < 0.05
+                            or cur_vel_1h <= 0.02
+                            or cur_vel_2h <= 0.0
+                        )
+                    )
+                    or (
+                        act == "SHORT"
+                        and (
+                            cur_rsi < 30.0
+                            or cur_rsi > 50.0
+                            or cur_z < -1.40
+                            or cur_z > -0.05
+                            or cur_vel_1h >= -0.02
+                            or cur_vel_2h >= 0.0
+                        )
+                    )
                 )
                 is_crypto_spk = INSTRUMENT_MAP.get(pid, {}).get("category") not in NON_CRYPTO_CATS
                 spark_squeeze_pause = is_crypto_spk and (

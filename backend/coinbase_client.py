@@ -541,17 +541,25 @@ class CoinbaseMarketHub:
                     continue
 
                 raw_root = (fdetails.get("contract_root_unit") or dname.split()[0] or pid.split("-")[0]).upper()
-                root_sym = raw_root[3:] if raw_root.startswith("CDE") and len(raw_root) > 3 else raw_root
+                base_root = raw_root[3:] if raw_root.startswith("CDE") and len(raw_root) > 3 else raw_root
                 csize = float(fdetails.get("contract_size") or 1.0)
                 imr = float((fdetails.get("intraday_margin_rate") or {}).get("long_margin_rate") or 0.0)
                 max_lev = round(min(15.0, 1.0 / imr), 1) if imr > 0 else (10.0 if is_perp else 5.0)
 
-                candidate_spot = f"{root_sym}-USD"
+                candidate_spot = f"{base_root}-USD"
                 # 1000PEPE / 1000SHIB or non-crypto contracts have different scaling/underlying vs 1x spot
                 if not is_non_crypto and "1000" not in dname and candidate_spot in active_spot_ids:
                     spot_pair = candidate_spot
                 else:
                     spot_pair = pid
+
+                # Unify Gold (PAXG / GLD) and Silver (SIL / SLVR) under canonical root_symbol so we never double-buy the same metal
+                if base_root in ("PAXG", "GLD", "XAU"):
+                    root_sym = "GOLD"
+                elif base_root in ("SIL", "SLVR", "XAG"):
+                    root_sym = "SILVER"
+                else:
+                    root_sym = base_root
 
                 grp_desc = (fdetails.get("group_description") or "").upper()
                 if (
@@ -601,16 +609,17 @@ class CoinbaseMarketHub:
             )
             for sp in valid_spots:
                 pid = sp["product_id"]
-                root_sym = (sp.get("base_currency_id") or pid.split("-")[0]).upper()
-                if root_sym in ("EURC", "EUR"):
+                base_root = (sp.get("base_currency_id") or pid.split("-")[0]).upper()
+                root_sym = "GOLD" if base_root in ("PAXG", "GLD", "XAU") else base_root
+                if base_root in ("EURC", "EUR"):
                     spot_cat = "FX / Macro"
                     spot_dname = "EUR / USD FX Spot"
-                elif root_sym in COMMODITY_ROOTS:
+                elif base_root in COMMODITY_ROOTS:
                     spot_cat = "Commodities"
-                    spot_dname = f"{root_sym} / USD Gold Spot"
+                    spot_dname = f"{base_root} / USD Gold Spot"
                 else:
                     spot_cat = "USD Spot"
-                    spot_dname = f"{root_sym} / USD Spot"
+                    spot_dname = f"{base_root} / USD Spot"
                 self._register_instrument(
                     {
                         "product_id": pid,

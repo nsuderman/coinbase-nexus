@@ -347,15 +347,20 @@ class QuantEngine:
         lows = [c["low"] for c in candles if c["low"] > 0]
         vols = [c["volume"] for c in candles]
 
-        # 1. Swing Velocities: vel_5m = 15m bar impulse (%), vel_15m = 1h (4x15m) impulse (%)
+        # 1. Swing Velocities: vel_5m = 15m bar impulse (%), vel_15m = 1h (4x15m) impulse (%), vel_2h = 2h (8x15m) impulse (%)
         vel_5m = 0.0
         vel_15m = 0.0
+        vel_2h = 0.0
         if len(closes) >= 2 and closes[-2] > 0:
             vel_5m = ((price - closes[-2]) / closes[-2]) * 100.0
         if len(closes) >= 5 and closes[-5] > 0:
             vel_15m = ((price - closes[-5]) / closes[-5]) * 100.0
         else:
             vel_15m = vel_5m * 1.5
+        if len(closes) >= 9 and closes[-9] > 0:
+            vel_2h = ((price - closes[-9]) / closes[-9]) * 100.0
+        else:
+            vel_2h = vel_15m * 1.3
 
         vel_4h = (
             ((price - closes_1h[-5]) / closes_1h[-5]) * 100.0
@@ -524,64 +529,61 @@ class QuantEngine:
         p_bull, p_chop, p_bear = _hmm_forward_step(prior_hmm, drift_norm, er_20, flow_norm)
         self._hmm_posteriors[pid] = (p_bull, p_chop, p_bear)
 
-        if p_bull >= 0.50 and p_bull > p_bear and er_20 >= 0.25 and drift_norm > 0.15:
+        # Require active multi-timeframe alignment (24h/4h + 2h + 1h + 15m) so lagging 24h moves
+        # that have rolled over over the last 1-2 hours are classified as CHOP rather than BULL/BEAR
+        mtf_bull_aligned = vel_15m > 0.02 and vel_2h > 0.0 and ema_trend_bps >= 0.0 and z_score >= 0.0
+        mtf_bear_aligned = vel_15m < -0.02 and vel_2h < 0.0 and ema_trend_bps <= 0.0 and z_score <= 0.0
+
+        if p_bull >= 0.50 and p_bull > p_bear and er_20 >= 0.25 and drift_norm > 0.15 and mtf_bull_aligned:
             hmm_state = "BULL"
             hmm_confidence = round(p_bull * 100.0, 1)
-        elif p_bear >= 0.50 and p_bear > p_bull and er_20 >= 0.25 and drift_norm < -0.15:
+        elif p_bear >= 0.50 and p_bear > p_bull and er_20 >= 0.25 and drift_norm < -0.15 and mtf_bear_aligned:
             hmm_state = "BEAR"
             hmm_confidence = round(p_bear * 100.0, 1)
         else:
             hmm_state = "CHOP"
             hmm_confidence = round(
-                max(p_chop, 0.52 + max(0.0, 0.25 - er_20) * 1.6) * 100.0, 1
+                max(p_chop, 0.65 + max(0.0, 0.25 - er_20) * 1.4) * 100.0, 1
             )
 
-        # 9. Multi-Factor Swing Alpha Scoring (-100 to +100) on 1h Structural Trend + 15m Value Pullback
+        # 9. Multi-Factor Swing Alpha Scoring (-100 to +100) requiring 1h/4h + 15m/1h/2h Trend Alignment
         f_impulse_15m = _clamp(
             vel_5m * 14.0
-            + vel_15m * 11.0
+            + vel_15m * 12.0
+            + vel_2h * 7.5
             + ema_trend_bps * 0.65
             + macd_hist_bps * 1.8
         )
-        hmm_struct_boost = (hmm_confidence * 0.46) * min(1.35, er_20 / 0.28)
+        hmm_struct_boost = (hmm_confidence * 0.36) * min(1.30, er_20 / 0.28)
         if hmm_state == "BULL":
             f_struct_1h = _clamp(
-                ema_trend_1h_bps * 0.85 + vel_4h * 10.5 + vel_12h * 5.0 + hmm_struct_boost
+                ema_trend_1h_bps * 0.80 + vel_4h * 9.5 + vel_12h * 4.5 + hmm_struct_boost
             )
-            f_momentum = _clamp(f_struct_1h * 0.65 + max(-15.0, f_impulse_15m) * 0.35)
+            f_momentum = _clamp(f_struct_1h * 0.50 + f_impulse_15m * 0.50)
         elif hmm_state == "BEAR":
             f_struct_1h = _clamp(
-                ema_trend_1h_bps * 0.85 + vel_4h * 10.5 + vel_12h * 5.0 - hmm_struct_boost
+                ema_trend_1h_bps * 0.80 + vel_4h * 9.5 + vel_12h * 4.5 - hmm_struct_boost
             )
-            f_momentum = _clamp(f_struct_1h * 0.65 + min(15.0, f_impulse_15m) * 0.35)
+            f_momentum = _clamp(f_struct_1h * 0.50 + f_impulse_15m * 0.50)
         else:
             f_momentum = _clamp(
-                vel_5m * 14.0
+                vel_5m * 12.0
                 + vel_15m * 10.0
-                + vel_4h * 6.5
+                + vel_2h * 6.5
+                + vel_4h * 5.0
                 + ema_trend_bps * 0.55
-                + ema_trend_1h_bps * 0.45
+                + ema_trend_1h_bps * 0.35
                 + macd_hist_bps * 1.5
             )
 
         f_obi = _clamp(obi_pct * 1.25)
         f_tape = _clamp(tape_delta_pct * 1.15)
 
-        # Z-Score & Pullback Value Factor:
-        # - In 1h BULL regime: controlled 15m pullbacks/consolidations (-1.20 <= Z <= +1.10, RSI 36..65)
-        #   are rewarded as high-EV institutional pullback entries rather than penalized for negative Z.
-        # - In 1h BEAR regime: controlled 15m bounces/consolidations (-1.10 <= Z <= +1.20, RSI 35..64)
-        #   are rewarded as high-EV institutional short entries rather than penalized for positive Z.
+        # Directional Z-Score & RSI Factor (no counter-trend pullback/bounce boosts):
         abs_z = abs(z_score)
         z_sign = 1.0 if z_score >= 0 else -1.0
-        if hmm_state == "BULL" and -1.25 <= z_score <= 1.35 and 35.0 <= rsi_14 <= 66.0:
-            pullback_sweet_spot = max(0.0, 1.0 - abs(z_score - (-0.25)) / 1.35)
-            f_zscore = _clamp(28.0 + pullback_sweet_spot * 28.0)
-        elif hmm_state == "BEAR" and -1.35 <= z_score <= 1.25 and 34.0 <= rsi_14 <= 65.0:
-            bounce_sweet_spot = max(0.0, 1.0 - abs(z_score - 0.25) / 1.35)
-            f_zscore = _clamp(-(28.0 + bounce_sweet_spot * 28.0))
-        elif abs_z <= 1.5:
-            f_zscore = _clamp(z_score * 22.0 + (rsi_14 - 50.0) * 0.75)
+        if abs_z <= 1.5:
+            f_zscore = _clamp(z_score * 24.0 + (rsi_14 - 50.0) * 0.85)
         elif abs_z <= 2.2:
             taper = (2.2 - abs_z) / 0.7
             f_zscore = _clamp(z_sign * taper * 33.0 + (rsi_14 - 50.0) * 0.4 * taper)
@@ -649,10 +651,10 @@ class QuantEngine:
             elif rsi_14 > 74.0 or z_score > 1.95:
                 exhaustion_mult = 0.72
         decel_mult = 1.0
-        if alpha_raw > 0 and vel_5m < -0.05 and vel_15m < -0.08 and macd_hist_bps < 0.0:
-            decel_mult = 0.55
-        elif alpha_raw < 0 and vel_5m > 0.05 and vel_15m > 0.08 and macd_hist_bps > 0.0:
-            decel_mult = 0.55
+        if alpha_raw > 0 and (vel_15m <= 0.0 or vel_2h <= 0.0 or (vel_5m < -0.05 and macd_hist_bps < 0.0)):
+            decel_mult = 0.45
+        elif alpha_raw < 0 and (vel_15m >= 0.0 or vel_2h >= 0.0 or (vel_5m > 0.05 and macd_hist_bps > 0.0)):
+            decel_mult = 0.45
         chop_dampener = 0.65 if hmm_state == "CHOP" else (1.0 + min(0.22, (er_20 - 0.25) * 0.45))
         vol_mult = 1.0 + min(0.20, (realized_vol_ann / 220.0))
         alpha_score = round(_clamp(alpha_raw * vol_mult * chop_dampener * exhaustion_mult * decel_mult), 1)
@@ -706,6 +708,8 @@ class QuantEngine:
             # Quantitative Indicators
             "velocity_5m_pct": round(vel_5m, 3),
             "velocity_15m_pct": round(vel_15m, 3),
+            "velocity_2h_pct": round(vel_2h, 3),
+            "velocity_4h_pct": round(vel_4h, 3),
             "realized_vol_ann_pct": round(realized_vol_ann, 1),
             "atr_pct": round(atr_pct, 3),
             "z_score": round(z_score, 2),

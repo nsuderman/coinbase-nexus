@@ -221,8 +221,28 @@ class DGXSparkService:
                     or (macro_hmm == "BULL" and s.get("category") not in ("Macro / Index Perp", "Commodities", "FX / Macro"))
                 )
             )
-            and not (s.get("recommended_side") == "LONG" and (float(s.get("rsi_14") or 50.0) > 74.0 or float(s.get("z_score") or 0.0) > 1.75))
-            and not (s.get("recommended_side") == "SHORT" and (float(s.get("rsi_14") or 50.0) < 26.0 or float(s.get("z_score") or 0.0) < -1.75))
+            and not (
+                s.get("recommended_side") == "LONG"
+                and (
+                    float(s.get("rsi_14") or 50.0) > 70.0
+                    or float(s.get("rsi_14") or 50.0) < 50.0
+                    or float(s.get("z_score") or 0.0) > 1.40
+                    or float(s.get("z_score") or 0.0) < 0.05
+                    or float(s.get("velocity_15m_pct") or 0.0) <= 0.02
+                    or float(s.get("velocity_2h_pct") or 0.0) <= 0.0
+                )
+            )
+            and not (
+                s.get("recommended_side") == "SHORT"
+                and (
+                    float(s.get("rsi_14") or 50.0) < 30.0
+                    or float(s.get("rsi_14") or 50.0) > 50.0
+                    or float(s.get("z_score") or 0.0) < -1.40
+                    or float(s.get("z_score") or 0.0) > -0.05
+                    or float(s.get("velocity_15m_pct") or 0.0) >= -0.02
+                    or float(s.get("velocity_2h_pct") or 0.0) >= 0.0
+                )
+            )
             and (
                 (
                     s.get("contract_type") in ("PERP_FUTURE", "DATED_FUTURE")

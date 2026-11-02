@@ -49,9 +49,9 @@ class AlgoTraderEngine:
         self.last_trade_ts: float = 0.0
         self.last_closed_by_pid: dict[str, float] = {}
         self.last_closed_by_root: dict[str, float] = {}
-        self._tp1_banked_ids: set[str] = set()
-        self._trimmed_loser_ids: set[str] = set()
-        self._scaled_in_ids: set[str] = set()
+        self._tp1_banked_ids: set[str] = set(get_kv("tp1_banked_ids") or [])
+        self._trimmed_loser_ids: set[str] = set(get_kv("trimmed_loser_ids") or [])
+        self._scaled_in_ids: set[str] = set(get_kv("scaled_in_ids") or [])
         self.last_cycle_report: dict[str, Any] | None = None
         self._broadcaster: Callable[[dict[str, Any]], Any] | None = None
         self._lock = asyncio.Lock()
@@ -712,14 +712,18 @@ class AlgoTraderEngine:
             }
             insert_trade(trade_rec)
             self.last_trade_ts = now
-            self.last_closed_by_pid[pid] = now
-            root_sym = INSTRUMENT_MAP.get(pid, {}).get("root_symbol")
-            if root_sym:
-                self.last_closed_by_root[root_sym] = now
+            if "Recovered Loser-Stub Exit" not in reason:
+                self.last_closed_by_pid[pid] = now
+                root_sym = INSTRUMENT_MAP.get(pid, {}).get("root_symbol")
+                if root_sym:
+                    self.last_closed_by_root[root_sym] = now
 
             self._tp1_banked_ids.discard(pos_id)
             self._trimmed_loser_ids.discard(pos_id)
             self._scaled_in_ids.discard(pos_id)
+            set_kv("tp1_banked_ids", list(self._tp1_banked_ids))
+            set_kv("trimmed_loser_ids", list(self._trimmed_loser_ids))
+            set_kv("scaled_in_ids", list(self._scaled_in_ids))
 
             ev = self._log_event(
                 "EXECUTION",
@@ -1199,6 +1203,9 @@ class AlgoTraderEngine:
 
                 # A) Front-Loaded 60% Early Loser Risk Cut: if position draws down <= -1.10% and 15m flow weakens (or held >= 20m)
                 already_trimmed = pos["id"] in self._trimmed_loser_ids or (-2.02 < locked_profit_pct < 0.0)
+                if already_trimmed and pos["id"] not in self._trimmed_loser_ids:
+                    self._trimmed_loser_ids.add(pos["id"])
+                    set_kv("trimmed_loser_ids", list(self._trimmed_loser_ids))
                 flow_weakened = (
                     (pos["side"] == "LONG" and alpha < 10.0)
                     or (pos["side"] == "SHORT" and alpha > -10.0)
@@ -1206,6 +1213,7 @@ class AlgoTraderEngine:
                 )
                 if not already_trimmed and raw_move_pct <= -1.10 and flow_weakened:
                     self._trimmed_loser_ids.add(pos["id"])
+                    set_kv("trimmed_loser_ids", list(self._trimmed_loser_ids))
                     tight_sl = (
                         round(max(sl_px, entry_px * 0.9805), 6)
                         if pos["side"] == "LONG"
@@ -1218,6 +1226,33 @@ class AlgoTraderEngine:
                         new_sl=tight_sl,
                     )
                     if trimmed:
+                        report["exits"] += 1
+                        continue
+                elif already_trimmed and hold_age_s >= 3600.0:
+                    # Residual 40% Loser-Stub Management (after >=60m hold):
+                    # 1) If the leftover stub bounced back above breakeven (+0.08% move) and is an undersized <$1,800 stub,
+                    #    close it in profit to bank the recovery and free the symbol for full Cash-Margin sizing.
+                    # 2) If the leftover stub remains underwater (<=-0.35% move) with opposing/chop flow, exit the dead stub.
+                    stub_notional = float(pos.get("notional_usd") or 0.0)
+                    stub_counter_flow = (
+                        (pos["side"] == "LONG" and alpha <= 0.0)
+                        or (pos["side"] == "SHORT" and alpha >= 0.0)
+                        or pos_hmm == "CHOP"
+                    )
+                    if raw_move_pct >= 0.08 and stub_notional < 1800.0:
+                        await self.close_position(
+                            pos["id"],
+                            reason=f"Recovered Loser-Stub Exit ({raw_move_pct:+.2f}% bounce after 60% cut — banking recovery & freeing symbol)",
+                            use_maker_limit=True,
+                        )
+                        report["exits"] += 1
+                        continue
+                    elif raw_move_pct <= -0.35 and stub_counter_flow:
+                        await self.close_position(
+                            pos["id"],
+                            reason=f"Residual Loser-Stub Time-Stop ({raw_move_pct:+.2f}% after {int(hold_age_s // 60)}m hold, Alpha {alpha:+.1f})",
+                            use_maker_limit=True,
+                        )
                         report["exits"] += 1
                         continue
 
@@ -1311,6 +1346,7 @@ class AlgoTraderEngine:
             if str(t.get("action", "")).startswith("CLOSE_")
             and "TP" not in str(t.get("rationale", ""))
             and "Loser Cut" not in str(t.get("rationale", ""))
+            and "Recovered Loser-Stub Exit" not in str(t.get("rationale", ""))
         ]
 
         def _in_cooldown(pid: str, root_sym: str | None) -> bool:

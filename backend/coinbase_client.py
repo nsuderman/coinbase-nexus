@@ -326,6 +326,7 @@ class CoinbaseMarketHub:
                 "contract_type": meta["contract_type"],
                 "contract_size": meta["contract_size"],
                 "max_leverage": meta["max_leverage"],
+                "overnight_max_leverage": meta.get("overnight_max_leverage", min(meta["max_leverage"], 4.0)),
                 "category": meta["category"],
                 "price": 0.0,
                 "best_bid": 0.0,
@@ -476,6 +477,7 @@ class CoinbaseMarketHub:
                 "contract_type": meta["contract_type"],
                 "contract_size": meta["contract_size"],
                 "max_leverage": meta["max_leverage"],
+                "overnight_max_leverage": meta.get("overnight_max_leverage", min(meta["max_leverage"], 4.0)),
                 "category": meta["category"],
                 "price": 0.0,
                 "best_bid": 0.0,
@@ -492,7 +494,7 @@ class CoinbaseMarketHub:
                 "updated_at": time.time(),
             }
         else:
-            for k in ("display_name", "root_symbol", "spot_pair", "contract_type", "contract_size", "max_leverage", "category"):
+            for k in ("display_name", "root_symbol", "spot_pair", "contract_type", "contract_size", "max_leverage", "overnight_max_leverage", "category"):
                 if k in meta:
                     self.tickers[pid][k] = meta[k]
 
@@ -564,7 +566,9 @@ class CoinbaseMarketHub:
                 base_root = raw_root[3:] if raw_root.startswith("CDE") and len(raw_root) > 3 else raw_root
                 csize = float(fdetails.get("contract_size") or 1.0)
                 imr = float((fdetails.get("intraday_margin_rate") or {}).get("long_margin_rate") or 0.0)
-                max_lev = round(min(15.0, 1.0 / imr), 1) if imr > 0 else (10.0 if is_perp else 5.0)
+                omr = float((fdetails.get("overnight_margin_rate") or {}).get("long_margin_rate") or 0.0)
+                max_lev = round(min(20.0, 1.0 / imr), 1) if imr > 0 else (10.0 if is_perp else 5.0)
+                ov_max_lev = round(min(max_lev, 1.0 / omr), 2) if omr > 0 else min(max_lev, 4.0)
 
                 candidate_spot = f"{base_root}-USD"
                 # 1000PEPE / 1000SHIB or non-crypto contracts have different scaling/underlying vs 1x spot
@@ -607,6 +611,7 @@ class CoinbaseMarketHub:
                         "contract_type": "PERP_FUTURE",
                         "contract_size": csize,
                         "max_leverage": max_lev,
+                        "overnight_max_leverage": ov_max_lev,
                         "category": cat,
                     }
                 )

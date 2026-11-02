@@ -544,9 +544,9 @@ class AlgoTraderEngine:
                     req_lev = float(leverage)
                 elif is_live_mode or is_small_account or is_mid_account:
                     # In LIVE Coinbase CFM (and sub-$6,000 accounts), use the contract's actual Coinbase CFM leverage
-                    # (up to 10x intraday / 5x overnight) so 1-lot and multi-lot nano contracts size accurately.
-                    ov_lev = float(tk.get("overnight_max_leverage") or min(max_lev, 5.0))
-                    req_lev = min(max_lev, 10.0 if is_intraday else ov_lev)
+                    # (up to 20x intraday on Equity Index Perps / 10x on Crypto Perps, and exact overnight margin rate).
+                    ov_lev = float(tk.get("overnight_max_leverage") or meta.get("overnight_max_leverage") or min(max_lev, 4.0))
+                    req_lev = max_lev if is_intraday else ov_lev
                 else:
                     req_lev = min(float(self.config.get("default_leverage", 4.0)), sched_perp_lev)
                 eff_lev = max(1.0, min(max_lev, req_lev))

@@ -485,14 +485,24 @@ async def api_update_config(
     else:
         updated = algo_trader.update_config(patch)
     summary = algo_trader.get_portfolio_summary()
+    eq_hist = get_equity_history(500)
+    trades_list = list_trades(60)
     await ws_manager.broadcast(
         {
             "type": "config_updated",
             "algo_config": updated,
             "portfolio": summary,
+            "equity_history": eq_hist,
+            "trades": trades_list,
         }
     )
-    return {"ok": True, "algo_config": updated, "portfolio": summary}
+    return {
+        "ok": True,
+        "algo_config": updated,
+        "portfolio": summary,
+        "equity_history": eq_hist,
+        "trades": trades_list,
+    }
 
 
 @app.post("/api/portfolio/reset")

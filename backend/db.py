@@ -523,8 +523,10 @@ def get_equity_history(
 
         # If the old 1500-point cap trimmed the beginning of the current session,
         # anchor the start of the session at initial_capital just before the first trade.
+        venue = _active_venue()
         first_trade_row = _conn.execute(
-            "SELECT MIN(created_at) AS min_t FROM trades"
+            "SELECT MIN(created_at) AS min_t FROM trades WHERE venue = ?",
+            (venue,),
         ).fetchone()
         min_trade_ts = float(first_trade_row["min_t"] or 0.0) if first_trade_row else 0.0
         if min_trade_ts > 0:

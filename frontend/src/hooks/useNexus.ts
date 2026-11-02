@@ -409,10 +409,17 @@ export function useNexus(enabled: boolean) {
             setAlgoConfig(msg.algo_config);
             if (msg.portfolio) {
               setPortfolio(msg.portfolio);
-              const initCap = Number(msg.portfolio.initial_capital || 10000);
-              setEquityHistory((prev) =>
-                prev.filter((e) => Math.abs(Number(e.total_equity) - initCap) <= initCap * 0.20)
-              );
+              if (Array.isArray(msg.equity_history)) {
+                setEquityHistory(msg.equity_history);
+              } else {
+                const initCap = Number(msg.portfolio.initial_capital || 10000);
+                setEquityHistory((prev) =>
+                  prev.filter((e) => Math.abs(Number(e.total_equity) - initCap) <= initCap * 0.20)
+                );
+              }
+            }
+            if (Array.isArray(msg.trades)) {
+              setTrades(msg.trades);
             }
             break;
 
@@ -590,9 +597,12 @@ export function useNexus(enabled: boolean) {
       setAlgoConfig(data.algo_config);
       if (data.portfolio) {
         setPortfolio(data.portfolio);
-        if ('trading_mode' in patch) {
-          setEquityHistory([]);
-        }
+      }
+      if (Array.isArray(data.equity_history)) {
+        setEquityHistory(data.equity_history);
+      }
+      if (Array.isArray(data.trades)) {
+        setTrades(data.trades);
       }
     }
   }, []);

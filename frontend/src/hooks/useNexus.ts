@@ -407,6 +407,7 @@ export function useNexus(enabled: boolean) {
 
           case 'config_updated':
             setAlgoConfig(msg.algo_config);
+            if (msg.portfolio) setPortfolio(msg.portfolio);
             break;
 
           case 'spark_eval_stream':

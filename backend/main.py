@@ -467,9 +467,19 @@ async def api_update_config(
     if updated.get("trading_mode") == "LIVE" and prev_mode != "LIVE":
         cur_port = algo_trader.get_portfolio_summary()
         if float(cur_port.get("initial_capital") or 10000.0) >= 1500.0:
-            await algo_trader.sync_live_account_balance()
-    await ws_manager.broadcast({"type": "config_updated", "algo_config": updated})
-    return {"ok": True, "algo_config": updated}
+            summary = await algo_trader.sync_live_account_balance()
+            if float(summary.get("initial_capital") or 0.0) < 1500.0:
+                updated = algo_trader.update_config(
+                    {"max_open_positions": 3, "default_notional_usd": 150.0}
+                )
+    await ws_manager.broadcast(
+        {
+            "type": "config_updated",
+            "algo_config": updated,
+            "portfolio": algo_trader.get_portfolio_summary(),
+        }
+    )
+    return {"ok": True, "algo_config": updated, "portfolio": algo_trader.get_portfolio_summary()}
 
 
 @app.post("/api/portfolio/reset")

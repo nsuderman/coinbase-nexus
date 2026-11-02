@@ -26,12 +26,36 @@ export const CoinbaseKeysModal: React.FC<Props> = ({ isOpen, onClose, currentMod
       .then((r) => r.json())
       .then(setStatus)
       .catch(() => {});
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [isOpen, currentMode, onClose]);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
+
+  const handleModeChange = async (nextMode: 'PAPER' | 'LIVE') => {
+    setMode(nextMode);
+    setError('');
+    try {
+      const res = await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trading_mode: nextMode }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        setError(d.detail || 'Failed to switch mode');
+      } else {
+        onSaved();
+      }
+    } catch (err: any) {
+      setError(err.message || 'Network error switching mode');
+    }
+  };
 
   const onUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -137,7 +161,7 @@ export const CoinbaseKeysModal: React.FC<Props> = ({ isOpen, onClose, currentMod
             </div>
             <Segmented<'PAPER' | 'LIVE'>
               value={mode}
-              onChange={setMode}
+              onChange={handleModeChange}
               options={[
                 { value: 'PAPER', label: 'Paper' },
                 { value: 'LIVE', label: 'Live', tone: 'down' },

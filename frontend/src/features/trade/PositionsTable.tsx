@@ -23,7 +23,8 @@ export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ 
   const now = useNow(5000);
   const positions = nexus.portfolio?.positions ?? [];
   const openOrders = nexus.portfolio?.open_orders ?? [];
-  const upnl = nexus.portfolio?.unrealized_pnl ?? 0;
+  const upnl = nexus.portfolio?.gross_unrealized_pnl ?? nexus.portfolio?.unrealized_pnl ?? 0;
+  const openFees = nexus.portfolio?.open_entry_fees ?? 0;
   const holdUsd = nexus.portfolio?.open_orders_hold_usd ?? 0;
 
   return (
@@ -35,6 +36,11 @@ export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ 
             {positions.length > 0 && (
               <span className={cn('num', upnl >= 0 ? 'text-up' : 'text-down')}>
                 {formatUsd(upnl, { sign: true })} unrealized
+                {openFees > 0 && (
+                  <span className="ml-1.5 text-fg-4">
+                    (−{formatUsd(openFees)} entry fees)
+                  </span>
+                )}
               </span>
             )}
             {openOrders.length > 0 && (

@@ -187,11 +187,16 @@ class AlgoTraderEngine:
             mark_px = float(p["mark_price"] or entry_px)
             qty = float(p["base_quantity"])
             e_fee = self._position_entry_fee(p)
-            g_upnl = (mark_px - entry_px) * qty if p["side"] == "LONG" else (entry_px - mark_px) * qty
+            g_upnl = round(
+                (mark_px - entry_px) * qty if p["side"] == "LONG" else (entry_px - mark_px) * qty,
+                2,
+            )
             n_upnl = round(g_upnl - e_fee, 2)
-            p["unrealized_pnl"] = n_upnl
+            p["unrealized_pnl"] = g_upnl
+            p["net_unrealized_pnl"] = n_upnl
+            p["entry_fee_usd"] = e_fee
             p["unrealized_pnl_pct"] = round(
-                (n_upnl / float(p["margin_used_usd"])) * 100.0
+                (g_upnl / float(p["margin_used_usd"])) * 100.0
                 if float(p["margin_used_usd"]) > 0
                 else 0.0,
                 2,
@@ -304,11 +309,11 @@ class AlgoTraderEngine:
                 gross_upnl = (entry - price) * qty
                 hwm = min(float(pos["high_watermark_price"]), price)
 
-            upnl = gross_upnl - entry_fee
+            upnl = round(gross_upnl, 2)
             upnl_pct = (upnl / margin) * 100.0 if margin > 0 else 0.0
             pos["mark_price"] = price
             pos["notional_usd"] = round(price * qty, 2)
-            pos["unrealized_pnl"] = round(upnl, 2)
+            pos["unrealized_pnl"] = upnl
             pos["unrealized_pnl_pct"] = round(upnl_pct, 2)
             pos["high_watermark_price"] = hwm
             pos["updated_at"] = time.time()
@@ -1299,12 +1304,8 @@ class AlgoTraderEngine:
                     2,
                 )
                 eff_lev = round((entry_px * qty) / margin_used, 1) if margin_used > 0 else max_lev
-                entry_fee = (
-                    self.live_entry_fees_by_pid.get(pid)
-                    or round((entry_px * qty) * 0.00095 + 0.11 * contracts, 2)
-                )
                 gross_upnl = ((mark_px - entry_px) if side == "LONG" else (entry_px - mark_px)) * qty
-                upnl = round(gross_upnl - entry_fee, 2)
+                upnl = round(gross_upnl, 2)
                 upnl_pct = round((upnl / margin_used) * 100.0, 2) if margin_used > 0 else 0.0
 
                 prev = existing_by_pid.get(pid)

@@ -1304,6 +1304,10 @@ class AlgoTraderEngine:
                 o_tk = market_hub.tickers.get(opid, {})
                 o_csize = float(o_tk.get("contract_size") or o_meta.get("contract_size") or 1.0)
                 o_mark = float(o_tk.get("price") or l_px or 0.0)
+                # Auto-cancel resting entry limit orders that drifted > 0.35% away from live mark price
+                if o_mark > 0 and l_px > 0 and (abs(l_px - o_mark) / o_mark) > 0.0035:
+                    dup_cancel_ids.append(oid)
+                    continue
                 o_qty = round(b_size * o_csize, 6) if o_meta.get("contract_type") == "PERP_FUTURE" else b_size
                 o_notional = round(l_px * o_qty, 2)
                 o_lev = float(o_tk.get("max_leverage") or o_meta.get("max_leverage") or 4.0)

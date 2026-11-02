@@ -377,8 +377,9 @@ class CoinbaseMarketHub:
         )
         t["high_24h"] = float(data.get("high_24h") or price * 1.015)
         t["low_24h"] = float(data.get("low_24h") or price * 0.985)
-        if data.get("quote_increment"):
-            t["quote_increment"] = float(data["quote_increment"])
+        px_inc = data.get("price_increment") or data.get("quote_increment")
+        if px_inc:
+            t["quote_increment"] = float(px_inc)
             if pid in INSTRUMENT_MAP:
                 INSTRUMENT_MAP[pid]["quote_increment"] = t["quote_increment"]
         if data.get("base_increment"):

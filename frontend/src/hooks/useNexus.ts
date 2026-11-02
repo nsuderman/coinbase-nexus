@@ -313,7 +313,7 @@ export function useNexus(enabled: boolean) {
               const initCap = Number(msg.portfolio.initial_capital || 10000);
               setEquityHistory((prev) => {
                 const validPrev = prev.filter(
-                  (e) => Math.abs(Number(e.total_equity) - initCap) < initCap * 0.85
+                  (e) => Math.abs(Number(e.total_equity) - initCap) <= initCap * 0.20
                 );
                 const lastTs = validPrev.length ? Number(validPrev[validPrev.length - 1].ts) : 0;
                 if (nowTs - lastTs < 4) return validPrev;
@@ -363,7 +363,7 @@ export function useNexus(enabled: boolean) {
               const initCap = Number(msg.portfolio.initial_capital || 10000);
               setEquityHistory((prev) => {
                 const validPrev = prev.filter(
-                  (e) => Math.abs(Number(e.total_equity) - initCap) < initCap * 0.85
+                  (e) => Math.abs(Number(e.total_equity) - initCap) <= initCap * 0.20
                 );
                 const lastTs = validPrev.length ? Number(validPrev[validPrev.length - 1].ts) : 0;
                 if (nowTs - lastTs < 4) return validPrev;
@@ -407,7 +407,13 @@ export function useNexus(enabled: boolean) {
 
           case 'config_updated':
             setAlgoConfig(msg.algo_config);
-            if (msg.portfolio) setPortfolio(msg.portfolio);
+            if (msg.portfolio) {
+              setPortfolio(msg.portfolio);
+              const initCap = Number(msg.portfolio.initial_capital || 10000);
+              setEquityHistory((prev) =>
+                prev.filter((e) => Math.abs(Number(e.total_equity) - initCap) <= initCap * 0.20)
+              );
+            }
             break;
 
           case 'spark_eval_stream':

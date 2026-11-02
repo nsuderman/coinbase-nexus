@@ -495,7 +495,24 @@ def get_equity_history(
                 "SELECT * FROM equity_history ORDER BY ts ASC"
             ).fetchall()
 
-        pts = [dict(r) for r in rows]
+        port_row = _conn.execute(
+            "SELECT value_json FROM kv_store WHERE key = 'portfolio'"
+        ).fetchone()
+        init_cap = 10000.0
+        if port_row:
+            try:
+                init_cap = float(
+                    json.loads(port_row["value_json"]).get("initial_capital")
+                    or 10000.0
+                )
+            except Exception:
+                pass
+
+        pts = [
+            dict(r)
+            for r in rows
+            if abs(float(r["total_equity"]) - init_cap) <= (init_cap * 0.20)
+        ]
 
         # If the old 1500-point cap trimmed the beginning of the current session,
         # anchor the start of the session at initial_capital just before the first trade.
@@ -508,18 +525,6 @@ def get_equity_history(
             if (window_sec is None or anchor_ts >= cutoff) and (
                 not pts or float(pts[0]["ts"]) > min_trade_ts
             ):
-                port_row = _conn.execute(
-                    "SELECT value_json FROM kv_store WHERE key = 'portfolio'"
-                ).fetchone()
-                init_cap = 10000.0
-                if port_row:
-                    try:
-                        init_cap = float(
-                            json.loads(port_row["value_json"]).get("initial_capital")
-                            or 10000.0
-                        )
-                    except Exception:
-                        pass
                 pts.insert(
                     0,
                     {

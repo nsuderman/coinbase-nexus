@@ -1408,18 +1408,19 @@ class AlgoTraderEngine:
             cand_rsi = float(cand.get("rsi_14") or 50.0)
             cand_z = float(cand.get("z_score") or 0.0)
             exhausted = (
-                (side == "LONG" and (cand_rsi > 66.0 or cand_z > 1.35))
-                or (side == "SHORT" and (cand_rsi < 34.0 or cand_z < -1.35))
+                (side == "LONG" and (cand_rsi > 78.0 or cand_z > 2.25))
+                or (side == "SHORT" and (cand_rsi < 22.0 or cand_z < -2.25))
             )
             in_chop = (
                 cand_hmm == "CHOP"
-                or cand_er < 0.28
+                or cand_er < 0.26
                 or cand_hmm_conf < 60.0
-                or (macro_hmm == "CHOP" and (cand_hmm_conf < 75.0 or cand_er < 0.28))
+                or (macro_hmm == "CHOP" and (cand_hmm_conf < 72.0 or cand_er < 0.26))
             )
+            idiosyncratic_trend = cand_hmm_conf >= 85.0 and cand_er >= 0.30
             regime_mismatch = (
-                (side == "LONG" and (cand_hmm != "BULL" or macro_hmm == "BEAR"))
-                or (side == "SHORT" and (cand_hmm != "BEAR" or macro_hmm == "BULL"))
+                (side == "LONG" and (cand_hmm != "BULL" or (macro_hmm == "BEAR" and not idiosyncratic_trend)))
+                or (side == "SHORT" and (cand_hmm != "BEAR" or (macro_hmm == "BULL" and not idiosyncratic_trend)))
                 or exhausted
             )
             if cand["price"] <= 0:
@@ -1591,18 +1592,19 @@ class AlgoTraderEngine:
                 cur_hmm_conf = float(snap_cur.get("hmm_confidence") or 50.0)
                 cur_rsi = float(snap_cur.get("rsi_14") or 50.0)
                 spark_exhausted = (
-                    (act == "LONG" and (cur_rsi > 66.0 or cur_z > 1.35))
-                    or (act == "SHORT" and (cur_rsi < 34.0 or cur_z < -1.35))
+                    (act == "LONG" and (cur_rsi > 78.0 or cur_z > 2.25))
+                    or (act == "SHORT" and (cur_rsi < 22.0 or cur_z < -2.25))
                 )
                 spark_in_chop = (
                     cur_hmm == "CHOP"
-                    or cur_er < 0.28
+                    or cur_er < 0.26
                     or cur_hmm_conf < 60.0
-                    or (macro_hmm == "CHOP" and (cur_hmm_conf < 75.0 or cur_er < 0.28))
+                    or (macro_hmm == "CHOP" and (cur_hmm_conf < 72.0 or cur_er < 0.26))
                 )
+                spark_idiosyncratic = cur_hmm_conf >= 85.0 and cur_er >= 0.30
                 spark_regime_mismatch = (
-                    (act == "LONG" and (cur_hmm != "BULL" or macro_hmm == "BEAR"))
-                    or (act == "SHORT" and (cur_hmm != "BEAR" or macro_hmm == "BULL"))
+                    (act == "LONG" and (cur_hmm != "BULL" or (macro_hmm == "BEAR" and not spark_idiosyncratic)))
+                    or (act == "SHORT" and (cur_hmm != "BEAR" or (macro_hmm == "BULL" and not spark_idiosyncratic)))
                     or spark_exhausted
                 )
                 alpha_conflict = (

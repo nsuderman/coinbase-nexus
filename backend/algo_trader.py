@@ -1544,8 +1544,7 @@ class AlgoTraderEngine:
             self.update_config(
                 {
                     "trading_mode": "LIVE",
-                    "max_open_positions": 3 if live_cap < 1500.0 else 5,
-                    "default_notional_usd": 150.0 if live_cap < 1500.0 else 1500.0,
+                    "default_notional_usd": 150.0 if live_cap < 1500.0 else round(live_cap * 0.25, 2),
                 }
             )
             summary = self.get_portfolio_summary()
@@ -1576,7 +1575,6 @@ class AlgoTraderEngine:
             self.update_config(
                 {
                     "trading_mode": "PAPER",
-                    "max_open_positions": 5,
                     "default_notional_usd": 1500.0,
                 }
             )

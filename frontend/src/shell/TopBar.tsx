@@ -300,21 +300,33 @@ const AutopilotMenu: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
   const cfg = nexus.algoConfig;
   if (!cfg) return <div className="p-3 text-xs text-fg-3">Loading…</div>;
 
-  const field = (key: string, label: string, step = 1) => (
-    <label className="block">
-      <span className="label">{label}</span>
-      <input
-        type="number"
-        step={step}
-        defaultValue={cfg[key]}
-        onBlur={(e) => {
-          const v = Number(e.target.value);
-          if (Number.isFinite(v) && v !== cfg[key]) nexus.updateConfig({ [key]: v });
-        }}
-        className="input num mt-1 h-7 text-xs"
-      />
-    </label>
-  );
+  const field = (key: string, label: string, step = 1) => {
+    const commit = (raw: string) => {
+      const v = Number(raw);
+      if (Number.isFinite(v) && v > 0 && v !== cfg[key]) {
+        nexus.updateConfig({ [key]: v });
+      }
+    };
+    return (
+      <label className="block">
+        <span className="label">{label}</span>
+        <input
+          type="number"
+          step={step}
+          defaultValue={cfg[key]}
+          onChange={(e) => commit(e.target.value)}
+          onBlur={(e) => commit(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              commit((e.target as HTMLInputElement).value);
+              (e.target as HTMLInputElement).blur();
+            }
+          }}
+          className="input num mt-1 h-7 text-xs"
+        />
+      </label>
+    );
+  };
 
   return (
     <div className="p-1.5">

@@ -377,12 +377,22 @@ class CoinbaseMarketHub:
         )
         t["high_24h"] = float(data.get("high_24h") or price * 1.015)
         t["low_24h"] = float(data.get("low_24h") or price * 0.985)
+        if data.get("quote_increment"):
+            t["quote_increment"] = float(data["quote_increment"])
+            if pid in INSTRUMENT_MAP:
+                INSTRUMENT_MAP[pid]["quote_increment"] = t["quote_increment"]
+        if data.get("base_increment"):
+            t["base_increment"] = float(data["base_increment"])
+            if pid in INSTRUMENT_MAP:
+                INSTRUMENT_MAP[pid]["base_increment"] = t["base_increment"]
 
         fdetails = data.get("future_product_details") or {}
         if fdetails:
             self.perp_details[pid] = fdetails
             if fdetails.get("contract_size"):
                 t["contract_size"] = float(fdetails["contract_size"])
+                if pid in INSTRUMENT_MAP:
+                    INSTRUMENT_MAP[pid]["contract_size"] = t["contract_size"]
             if fdetails.get("funding_rate"):
                 t["funding_rate"] = float(fdetails["funding_rate"])
             if fdetails.get("open_interest"):
@@ -392,6 +402,13 @@ class CoinbaseMarketHub:
             imr = (fdetails.get("intraday_margin_rate") or {}).get("long_margin_rate")
             if imr and float(imr) > 0:
                 t["max_leverage"] = round(min(15.0, 1.0 / float(imr)), 1)
+                if pid in INSTRUMENT_MAP:
+                    INSTRUMENT_MAP[pid]["max_leverage"] = t["max_leverage"]
+            omr = (fdetails.get("overnight_margin_rate") or {}).get("long_margin_rate")
+            if omr and float(omr) > 0:
+                t["overnight_max_leverage"] = round(min(10.0, 1.0 / float(omr)), 1)
+                if pid in INSTRUMENT_MAP:
+                    INSTRUMENT_MAP[pid]["overnight_max_leverage"] = t["overnight_max_leverage"]
 
     def _seed_candles_if_empty(self, pid: str) -> None:
         """If REST candle fetch was rate-limited, seed realistic 60m path anchored to live 24h range & price."""
@@ -1278,6 +1295,24 @@ class CoinbaseMarketHub:
                 "error": f"{type(exc).__name__}: {exc}",
             }
 
+    @staticmethod
+    def _format_increment(value: float, increment: float, mode: str = "nearest") -> str:
+        if increment <= 0:
+            return f"{value:.6f}".rstrip("0").rstrip(".")
+        steps = value / increment
+        if mode == "floor":
+            q_steps = math.floor(steps + 1e-9)
+        elif mode == "ceil":
+            q_steps = math.ceil(steps - 1e-9)
+        else:
+            q_steps = round(steps)
+        quantized = q_steps * increment
+        inc_str = f"{increment:.10f}".rstrip("0")
+        decimals = len(inc_str.split(".")[1]) if "." in inc_str and inc_str.split(".")[1] else 0
+        if decimals == 0:
+            return str(int(round(quantized)))
+        return f"{quantized:.{decimals}f}"
+
     async def place_live_coinbase_order(
         self,
         product_id: str,
@@ -1286,27 +1321,37 @@ class CoinbaseMarketHub:
         post_only: bool = True,
         limit_price: float | None = None,
     ) -> dict[str, Any]:
-        """Submit a real order to Coinbase Advanced Trade v3 API (Post-Only Maker Limit by default, Market IOC for emergency stops)."""
+        """Submit a real order to Coinbase Advanced Trade v3 API (Post-Only Maker Limit by default, Market IOC fallback)."""
         path = "/api/v3/brokerage/orders"
-        token = build_cdp_jwt("POST", path)
         meta = INSTRUMENT_MAP.get(product_id, {})
         tk = self.tickers.get(product_id, {})
         side_up = side.upper()
+        base_inc = float(tk.get("base_increment") or meta.get("base_increment") or 0.000001)
+        quote_inc = float(tk.get("quote_increment") or meta.get("quote_increment") or 0.01)
+
         if meta.get("contract_type") == "PERP_FUTURE":
             size_str = str(max(1, int(round(base_size))))
         else:
-            size_str = f"{base_size:.6f}".rstrip("0").rstrip(".")
+            size_str = self._format_increment(base_size, base_inc, mode="floor")
 
-        passive_px = limit_price or (
-            float(tk.get("best_bid") or tk.get("price") or 0.0)
-            if side_up == "BUY"
-            else float(tk.get("best_ask") or tk.get("price") or 0.0)
-        )
+        best_bid = float(tk.get("best_bid") or 0.0)
+        best_ask = float(tk.get("best_ask") or 0.0)
+        mark_px = float(tk.get("price") or limit_price or 0.0)
+
+        if side_up == "BUY":
+            ref_bid = best_bid if best_bid > 0 else mark_px
+            passive_px = min(limit_price, ref_bid) if (limit_price and ref_bid > 0) else (ref_bid or limit_price or 0.0)
+            px_str = self._format_increment(passive_px, quote_inc, mode="floor")
+        else:
+            ref_ask = best_ask if best_ask > 0 else mark_px
+            passive_px = max(limit_price, ref_ask) if (limit_price and ref_ask > 0) else (ref_ask or limit_price or 0.0)
+            px_str = self._format_increment(passive_px, quote_inc, mode="ceil")
+
         if post_only and passive_px > 0:
             order_config: dict[str, Any] = {
                 "limit_limit_gtc": {
                     "base_size": size_str,
-                    "limit_price": f"{passive_px:.6f}".rstrip("0").rstrip("."),
+                    "limit_price": px_str,
                     "post_only": True,
                 }
             }
@@ -1317,13 +1362,14 @@ class CoinbaseMarketHub:
                 }
             }
 
+        client = self._get_http_client()
+        token = build_cdp_jwt("POST", path)
         payload = {
             "client_order_id": secrets.token_hex(12),
             "product_id": product_id,
             "side": side_up,
             "order_configuration": order_config,
         }
-        client = self._get_http_client()
         resp = await client.post(
             f"{REST_BASE}{path}",
             headers={
@@ -1339,6 +1385,27 @@ class CoinbaseMarketHub:
         data = resp.json()
         if not data.get("success", False):
             err = data.get("error_response") or data
+            # If post_only limit price crossed the book due to a micro-tick, fall back to Market IOC
+            if post_only and "POST_ONLY" in str(err).upper():
+                fallback_token = build_cdp_jwt("POST", path)
+                fallback_payload = {
+                    "client_order_id": secrets.token_hex(12),
+                    "product_id": product_id,
+                    "side": side_up,
+                    "order_configuration": {"market_market_ioc": {"base_size": size_str}},
+                }
+                resp2 = await client.post(
+                    f"{REST_BASE}{path}",
+                    headers={
+                        "Authorization": f"Bearer {fallback_token}",
+                        "Content-Type": "application/json",
+                    },
+                    json=fallback_payload,
+                )
+                if resp2.status_code in (200, 201):
+                    data2 = resp2.json()
+                    if data2.get("success", False):
+                        return data2
             raise RuntimeError(f"Coinbase rejected order: {err}")
         return data
 

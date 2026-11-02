@@ -110,9 +110,14 @@ export const CoinbaseKeysModal: React.FC<Props> = ({ isOpen, onClose, currentMod
                     ? `Key saved (${status.masked_key_name}) — ${v?.error || 'not verified'}`
                     : 'No key configured — running in paper mode.'}
                 </div>
-                {v?.balances?.length > 0 && (
+                {(v?.futures_buying_power_usd > 0 || v?.balances?.length > 0) && (
                   <div className="flex flex-wrap gap-1">
-                    {v.balances.slice(0, 8).map((b: any, i: number) => (
+                    {v?.futures_buying_power_usd > 0 && (
+                      <span className="num rounded bg-up/20 px-1.5 py-0.5 text-[10.5px] font-medium text-up">
+                        CFM Futures ${Number(v.futures_buying_power_usd).toFixed(2)}
+                      </span>
+                    )}
+                    {(v?.balances || []).slice(0, 8).map((b: any, i: number) => (
                       <span key={i} className="num rounded bg-black/20 px-1.5 py-0.5 text-[10.5px] text-fg-2">
                         {b.currency} {b.available}
                       </span>

@@ -463,17 +463,26 @@ class AlgoTraderEngine:
                 raise RuntimeError(f"Market price for {product_id} is not available yet.")
 
             is_intraday, sched_perp_lev, max_margin_util = self._cde_margin_schedule()
-            max_lev = float(meta["max_leverage"])
-            req_lev = float(
-                leverage
-                if leverage is not None
-                else (min(float(self.config.get("default_leverage", 4.0)), sched_perp_lev) if meta["contract_type"] == "PERP_FUTURE" else 1.0)
-            )
-            eff_lev = max(1.0, min(max_lev, req_lev)) if meta["contract_type"] == "PERP_FUTURE" else 1.0
+            max_lev = float(tk.get("max_leverage") or meta["max_leverage"] or 1.0)
 
             port = get_kv("portfolio") or {"initial_capital": 10000.0, "cash_balance": 10000.0, "realized_pnl": 0.0}
             cur_margin_used = sum(float(p["margin_used_usd"]) for p in list_positions())
-            total_eq = max(1000.0, float(port.get("initial_capital") or 10000.0) + float(port.get("realized_pnl") or 0.0))
+            total_eq = max(50.0, float(port.get("initial_capital") or 10000.0) + float(port.get("realized_pnl") or 0.0))
+            is_small_account = total_eq < 1500.0
+
+            if meta["contract_type"] == "PERP_FUTURE":
+                if leverage is not None:
+                    req_lev = float(leverage)
+                elif is_small_account:
+                    # On sub-$1,500 accounts (e.g. $283.52 live CFM), use the contract's actual Coinbase CFM leverage
+                    # (up to 10x intraday / 5x overnight) so 1-lot nano contracts ($11-$92 margin) size accurately.
+                    ov_lev = float(tk.get("overnight_max_leverage") or min(max_lev, 5.0))
+                    req_lev = min(max_lev, 10.0 if is_intraday else ov_lev)
+                else:
+                    req_lev = min(float(self.config.get("default_leverage", 4.0)), sched_perp_lev)
+                eff_lev = max(1.0, min(max_lev, req_lev))
+            else:
+                eff_lev = 1.0
 
             base_notional = float(
                 notional_usd or self.config.get("default_notional_usd") or round(total_eq * 0.11, 2)
@@ -482,19 +491,28 @@ class AlgoTraderEngine:
                 conv_score = max(float(spark_conviction or 0.0), float(snap.get("conviction_abs") or 0.0))
                 hmm_conf_val = float(snap.get("hmm_confidence") or 50.0)
                 if meta["contract_type"] == "PERP_FUTURE":
-                    # Size CDE Perpetuals proportionally by % of Equity Cash Margin (4.8% / 6.6% / 8.8% cash deployed per position)
-                    # multiplied by active CDE schedule leverage (4.0x intraday / 3.0x overnight).
-                    # On $10k equity: $480 / $660 / $880 cash margin ($1,920 / $2,640 / $3,520 notional @ 4x Intraday)
-                    if conv_score >= 76.0 and hmm_conf_val >= 80.0:
-                        target_cash_margin = round(total_eq * 0.088, 2)
-                    elif conv_score >= 65.0:
-                        target_cash_margin = round(total_eq * 0.066, 2)
+                    if is_small_account:
+                        # Small-account ($250-$1,500) Cash-Margin tiers: 12% / 16% / 22% of equity per position
+                        if conv_score >= 76.0 and hmm_conf_val >= 80.0:
+                            target_cash_margin = round(total_eq * 0.22, 2)
+                        elif conv_score >= 65.0:
+                            target_cash_margin = round(total_eq * 0.16, 2)
+                        else:
+                            target_cash_margin = round(total_eq * 0.12, 2)
                     else:
-                        target_cash_margin = round(total_eq * 0.048, 2)
+                        # Size CDE Perpetuals proportionally by % of Equity Cash Margin (4.8% / 6.6% / 8.8% cash deployed per position)
+                        # multiplied by active CDE schedule leverage (4.0x intraday / 3.0x overnight).
+                        if conv_score >= 76.0 and hmm_conf_val >= 80.0:
+                            target_cash_margin = round(total_eq * 0.088, 2)
+                        elif conv_score >= 65.0:
+                            target_cash_margin = round(total_eq * 0.066, 2)
+                        else:
+                            target_cash_margin = round(total_eq * 0.048, 2)
                     target_notional = round(target_cash_margin * eff_lev, 2)
                 else:
-                    # Cap Spot-only altcoins at 5.6%–7.0% of equity ($560–$700 on $10k) so higher-fee Spot never outweighs 1.0 bps CDE Perps
-                    if conv_score >= 65.0:
+                    if is_small_account:
+                        target_notional = max(15.0, round(total_eq * (0.14 if conv_score >= 65.0 else 0.11), 2))
+                    elif conv_score >= 65.0:
                         target_notional = round(total_eq * 0.070, 2)
                     else:
                         target_notional = round(total_eq * 0.056, 2)
@@ -504,7 +522,14 @@ class AlgoTraderEngine:
 
             if meta["contract_type"] == "PERP_FUTURE":
                 unit_notional = price * contract_size
+                min_lot_margin = unit_notional / eff_lev
+                if is_small_account and min_lot_margin > (total_eq * 0.38):
+                    raise RuntimeError(
+                        f"1-contract margin (${min_lot_margin:.2f}) on {product_id} exceeds 38% single-position cap (${total_eq * 0.38:.2f}) for ${total_eq:.2f} account."
+                    )
                 contracts = max(1.0, round(target_notional / unit_notional))
+                if is_small_account and ((contracts * unit_notional) / eff_lev) > (total_eq * 0.38):
+                    contracts = max(1.0, float(int((total_eq * 0.38) // min_lot_margin)))
                 base_qty = contracts * contract_size
                 actual_notional = base_qty * price
             else:
@@ -1107,7 +1132,7 @@ class AlgoTraderEngine:
             ev = self._log_event(
                 "SYSTEM",
                 "INFO",
-                f"Paper account reset to ${initial_capital:,.2f} — positions, trades, fees, and equity history cleared.",
+                f"Account state initialized to ${initial_capital:,.2f} — positions, trades, fees, and equity history cleared.",
             )
             summary = self.get_portfolio_summary()
             await self._broadcast(
@@ -1118,6 +1143,18 @@ class AlgoTraderEngine:
                 }
             )
             return summary
+
+    async def sync_live_account_balance(self, fallback_capital: float = 300.0) -> dict[str, Any]:
+        """Query live Coinbase CFM / Spot balances and sync portfolio capital for LIVE execution."""
+        ver = await market_hub.verify_live_credentials()
+        fut_bp = float(ver.get("futures_buying_power_usd") or 0.0)
+        spot_usd = sum(
+            float(b.get("available") or 0.0)
+            for b in (ver.get("balances") or [])
+            if b.get("currency") in ("USD", "USDC")
+        )
+        live_cap = round(fut_bp if fut_bp > 10.0 else (spot_usd if spot_usd > 10.0 else fallback_capital), 2)
+        return await self.reset_account_state(initial_capital=live_cap)
 
     async def run_autonomous_cycle(self) -> None:
         """Evaluate quantitative scanner & DGX Spark decisions to open/manage positions automatically.
@@ -1273,7 +1310,7 @@ class AlgoTraderEngine:
                     #    close it in profit to bank the recovery and free the symbol for full Cash-Margin sizing.
                     # 2) If the leftover stub remains underwater (<=-0.35% move) with opposing/chop flow, exit the dead stub.
                     port_ref = get_kv("portfolio") or {"initial_capital": 10000.0, "realized_pnl": 0.0}
-                    eq_scale_stub = max(0.15, (float(port_ref.get("initial_capital") or 10000.0) + float(port_ref.get("realized_pnl") or 0.0)) / 50000.0)
+                    eq_scale_stub = max(0.005, (float(port_ref.get("initial_capital") or 10000.0) + float(port_ref.get("realized_pnl") or 0.0)) / 50000.0)
                     stub_notional = float(pos.get("notional_usd") or 0.0)
                     stub_counter_flow = (
                         (pos["side"] == "LONG" and alpha <= 0.0)
@@ -1308,7 +1345,7 @@ class AlgoTraderEngine:
                     is_intraday_pyr, _, _ = self._cde_margin_schedule()
                     is_perp_pos = pos.get("contract_type") == "PERP_FUTURE"
                     port_pyr = get_kv("portfolio") or {"initial_capital": 10000.0, "realized_pnl": 0.0}
-                    eq_scale = max(0.15, (float(port_pyr.get("initial_capital") or 10000.0) + float(port_pyr.get("realized_pnl") or 0.0)) / 50000.0)
+                    eq_scale = max(0.005, (float(port_pyr.get("initial_capital") or 10000.0) + float(port_pyr.get("realized_pnl") or 0.0)) / 50000.0)
                     pyr_stage = 0
                     pyr_frac = 0.0
                     pyr_lock = 0.0
@@ -1432,6 +1469,15 @@ class AlgoTraderEngine:
         else:
             candidates.sort(key=lambda s: s["conviction_abs"], reverse=True)
 
+        port_cyc = get_kv("portfolio") or {"initial_capital": 10000.0, "realized_pnl": 0.0}
+        total_eq_cycle = max(
+            50.0,
+            float(port_cyc.get("initial_capital") or 10000.0)
+            + float(port_cyc.get("realized_pnl") or 0.0),
+        )
+        is_small_cyc = total_eq_cycle < 1500.0
+        is_intraday_cyc, sched_lev_cyc, _ = self._cde_margin_schedule()
+
         annotated: list[tuple[dict[str, Any], str]] = []
         for cand in candidates:
             side = cand["recommended_side"]
@@ -1454,6 +1500,17 @@ class AlgoTraderEngine:
                     else (qvol < 500_000 if c_cat == "FX / Macro" else qvol < 2_500_000)
                 )
             )
+            lot_too_large = False
+            if is_deriv and is_small_cyc and cand["price"] > 0:
+                c_meta = INSTRUMENT_MAP.get(cand["product_id"], {})
+                c_tk = market_hub.tickers.get(cand["product_id"], {})
+                c_size = float(c_tk.get("contract_size") or c_meta.get("contract_size") or 1.0)
+                c_max_lev = float(c_tk.get("max_leverage") or c_meta.get("max_leverage") or 1.0)
+                c_ov_lev = float(c_tk.get("overnight_max_leverage") or min(c_max_lev, 5.0))
+                c_eff_lev = max(1.0, min(c_max_lev, 10.0 if is_intraday_cyc else c_ov_lev))
+                min_lot_margin = (cand["price"] * c_size) / c_eff_lev
+                if min_lot_margin > (total_eq_cycle * 0.38):
+                    lot_too_large = True
             cand_hmm = cand.get("hmm_state", "CHOP")
             cand_hmm_conf = float(cand.get("hmm_confidence") or 50.0)
             cand_er = float(cand.get("efficiency_ratio") or 0.20)
@@ -1508,6 +1565,8 @@ class AlgoTraderEngine:
                 status = "NO_PRICE"
             elif illiquid:
                 status = "LOW_LIQUIDITY"
+            elif lot_too_large:
+                status = "LOT_TOO_LARGE"
             elif side == "SHORT" and cand["contract_type"] == "SPOT":
                 status = "SPOT_NO_SHORT"
             elif cand["contract_type"] == "SPOT" and not allow_spot:

@@ -462,14 +462,28 @@ async def api_update_config(
     patch: dict[str, Any],
     user: AuthenticatedUser = Depends(get_current_user),
 ):
+    prev_mode = algo_trader.config.get("trading_mode", "PAPER")
     updated = algo_trader.update_config(patch)
+    if updated.get("trading_mode") == "LIVE" and prev_mode != "LIVE":
+        cur_port = algo_trader.get_portfolio_summary()
+        if float(cur_port.get("initial_capital") or 10000.0) >= 1500.0:
+            await algo_trader.sync_live_account_balance()
     await ws_manager.broadcast({"type": "config_updated", "algo_config": updated})
     return {"ok": True, "algo_config": updated}
 
 
 @app.post("/api/portfolio/reset")
-async def api_reset_paper_portfolio(user: AuthenticatedUser = Depends(get_current_user)):
-    summary = await algo_trader.reset_account_state(initial_capital=10000.0)
+async def api_reset_paper_portfolio(
+    body: dict[str, Any] | None = None,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    req_cap = float((body or {}).get("initial_capital") or 0.0)
+    if req_cap > 0:
+        summary = await algo_trader.reset_account_state(initial_capital=req_cap)
+    elif algo_trader.config.get("trading_mode") == "LIVE":
+        summary = await algo_trader.sync_live_account_balance()
+    else:
+        summary = await algo_trader.reset_account_state(initial_capital=10000.0)
     return {"ok": True, "portfolio": summary, "trades": []}
 
 
@@ -499,6 +513,7 @@ async def api_save_coinbase_credentials(
     body: CoinbaseCredentialsBody,
     user: AuthenticatedUser = Depends(get_current_user),
 ):
+    prev_mode = algo_trader.config.get("trading_mode", "PAPER")
     updates: dict[str, str] = {}
     if body.api_key_name.strip():
         updates["COINBASE_API_KEY_NAME"] = body.api_key_name.strip()
@@ -513,6 +528,10 @@ async def api_save_coinbase_credentials(
         settings.update_env(updates)
 
     verification = await market_hub.verify_live_credentials()
+    if mode == "LIVE" and prev_mode != "LIVE":
+        cur_port = algo_trader.get_portfolio_summary()
+        if float(cur_port.get("initial_capital") or 10000.0) >= 1500.0:
+            await algo_trader.sync_live_account_balance()
     return {
         "ok": True,
         "configured": settings.coinbase_configured,

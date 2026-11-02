@@ -480,10 +480,13 @@ class AlgoTraderEngine:
             max_lev = float(tk.get("max_leverage") or meta["max_leverage"] or 1.0)
 
             port = get_kv("portfolio") or {"initial_capital": 10000.0, "cash_balance": 10000.0, "realized_pnl": 0.0}
+            cur_open_positions = list_positions()
+            if any(p["product_id"] == product_id for p in cur_open_positions):
+                raise RuntimeError(f"Position already open on {product_id}.")
             active_open_orders = self.open_orders if self.config.get("trading_mode") == "LIVE" else []
             if any(o.get("product_id") == product_id for o in active_open_orders):
                 raise RuntimeError(f"Resting limit order already open on {product_id}.")
-            cur_margin_used = sum(float(p["margin_used_usd"]) for p in list_positions()) + sum(
+            cur_margin_used = sum(float(p["margin_used_usd"]) for p in cur_open_positions) + sum(
                 float(o.get("hold_usd") or 0.0) for o in active_open_orders
             )
             total_eq = max(50.0, float(port.get("initial_capital") or 10000.0) + float(port.get("realized_pnl") or 0.0))
@@ -575,7 +578,7 @@ class AlgoTraderEngine:
             venue = "PAPER_SIM"
             if self.config.get("trading_mode") == "LIVE" and settings.coinbase_configured:
                 order_side = "BUY" if side == "LONG" else "SELL"
-                await market_hub.place_live_coinbase_order(
+                live_resp = await market_hub.place_live_coinbase_order(
                     product_id=product_id,
                     side=order_side,
                     base_size=contracts if meta["contract_type"] == "PERP_FUTURE" else base_qty,
@@ -583,6 +586,27 @@ class AlgoTraderEngine:
                     limit_price=price,
                 )
                 venue = "COINBASE_LIVE"
+                placed_oid = str((live_resp.get("success_response") or {}).get("order_id") or "")
+                if placed_oid:
+                    self.open_orders.append(
+                        {
+                            "order_id": placed_oid,
+                            "product_id": product_id,
+                            "display_name": meta["display_name"],
+                            "side": order_side,
+                            "position_side": side,
+                            "contracts": round(contracts, 4),
+                            "base_quantity": round(base_qty, 6),
+                            "limit_price": price,
+                            "mark_price": price,
+                            "notional_usd": round(actual_notional, 2),
+                            "hold_usd": round(margin_required, 2),
+                            "post_only": True,
+                            "completion_pct": 0.0,
+                            "created_time": "",
+                        }
+                    )
+                    set_kv("live_open_orders", self.open_orders)
 
             sl_pct = min(1.65, float(stop_loss_pct or self.config.get("stop_loss_pct") or 1.65)) / 100.0
             tp_pct = float(take_profit_pct or self.config.get("take_profit_pct") or 5.00) / 100.0
@@ -659,9 +683,6 @@ class AlgoTraderEngine:
             }
             insert_trade(trade_rec)
             self.last_trade_ts = now
-            if "Front-Loaded Loser Cut" in reason:
-                self.last_squeeze_ts_by_side[side] = now
-                set_kv("last_squeeze_ts_by_side", self.last_squeeze_ts_by_side)
 
             ev = self._log_event(
                 "EXECUTION",

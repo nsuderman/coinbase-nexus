@@ -388,10 +388,17 @@ def insert_trade(trade: dict[str, Any]) -> None:
         _conn.commit()
 
 
+def _active_venue() -> str:
+    cfg = get_kv("algo_config") or DEFAULT_CONFIG
+    return "COINBASE_LIVE" if str(cfg.get("trading_mode") or "PAPER").upper() == "LIVE" else "PAPER_SIM"
+
+
 def list_trades(limit: int = 80) -> list[dict[str, Any]]:
+    venue = _active_venue()
     with _lock:
         rows = _conn.execute(
-            "SELECT * FROM trades ORDER BY created_at DESC LIMIT ?", (limit,)
+            "SELECT * FROM trades WHERE venue = ? ORDER BY created_at DESC LIMIT ?",
+            (venue, limit),
         ).fetchall()
         return [dict(r) for r in rows]
 
@@ -645,11 +652,13 @@ def agent_cycle_stats() -> dict[str, Any]:
 
 def get_performance_analytics() -> dict[str, Any]:
     """Compute comprehensive SQLite trade performance analytics across strategies and instruments."""
+    venue = _active_venue()
     with _lock:
         all_trades = [
             dict(r)
             for r in _conn.execute(
-                "SELECT * FROM trades ORDER BY created_at DESC"
+                "SELECT * FROM trades WHERE venue = ? ORDER BY created_at DESC",
+                (venue,),
             ).fetchall()
         ]
         open_trades = [t for t in all_trades if t["action"].startswith("OPEN_")]

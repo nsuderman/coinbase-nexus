@@ -493,7 +493,7 @@ class AlgoTraderEngine:
             fee_usd = actual_notional * fee_rate
 
             port = get_kv("portfolio")
-            cur_margin_used = sum(float(p["margin_used_usd"]) for p in positions)
+            cur_margin_used = sum(float(p["margin_used_usd"]) for p in list_positions())
             total_eq = float(port.get("initial_capital") or 50000.0) + float(port.get("realized_pnl") or 0.0)
             max_allowed_margin = total_eq * max_margin_util
             if (cur_margin_used + margin_required) > max_allowed_margin:
@@ -1665,7 +1665,7 @@ class AlgoTraderEngine:
                         report["outcome"] = f"Opened {act} {pid} on DGX Spark signal ({conv:.0f}%)."
                     except Exception as exc:
                         spark_info["status"] = "REJECTED"
-                        logger.debug("Spark auto-exec skipped: %s", exc)
+                        logger.warning("Spark auto-exec skipped: %s", exc)
 
         # 4. Execute all eligible quantitative setups concurrently up to max_positions
         #    (and rotate out stagnant laggards when at capacity if a >=64 conviction setup arrives)
@@ -1725,7 +1725,7 @@ class AlgoTraderEngine:
                     )
             except Exception as exc:
                 status_by_pid[pid] = "REJECTED"
-                logger.debug("Auto trade candidate %s skipped: %s", pid, exc)
+                logger.warning("Auto trade candidate %s skipped: %s", pid, exc)
 
         report["at_capacity"] = len(open_by_pid) >= max_pos
         if opened_labels:

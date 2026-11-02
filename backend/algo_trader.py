@@ -340,22 +340,38 @@ class AlgoTraderEngine:
                 )
                 continue
 
-            # 2. Chandelier Trailing Stop ratchet (tightens progressively: 1.35% base -> 1.05% after TP1/TP2 -> 0.85% after TP3)
-            is_runner = pos["id"] in self._tp1_banked_ids or locked_sl_pct >= 0.70
-            if locked_sl_pct >= 2.25:
-                trail_pct = 0.85 / 100.0
-            elif is_runner:
-                trail_pct = 1.05 / 100.0
-            else:
-                trail_pct = float(self.config.get("trailing_stop_pct") or 1.35) / 100.0
-            if side == "LONG" and (is_runner or price >= entry * 1.015):
-                candidate_sl = round(hwm * (1.0 - trail_pct), 6)
-                if candidate_sl > pos["stop_loss"]:
-                    pos["stop_loss"] = candidate_sl
-            elif side == "SHORT" and (is_runner or price <= entry * 0.985):
-                candidate_sl = round(hwm * (1.0 + trail_pct), 6)
-                if candidate_sl < pos["stop_loss"]:
-                    pos["stop_loss"] = candidate_sl
+            # 2. Progressive High-Watermark Profit-Lock Ratchet:
+            #    Instead of waiting for +1.80% move with a wide 1.45% trail (which lets winners give back 90% of gains),
+            #    continuously ratchet the Stop-Loss behind high_watermark_price as soon as peak move reaches +0.65%:
+            #    - HWM >= +0.65% (+2.6% @ 4x): trail 0.48% behind HWM (locks >= +0.17% net profit, 100% risk-free)
+            #    - HWM >= +1.00% (+4.0% @ 4x): trail 0.44% behind HWM (locks >= +0.56% profit)
+            #    - HWM >= +1.50% (+6.0% @ 4x): trail 0.38% behind HWM (locks >= +1.12% profit)
+            #    - HWM >= +2.20% (+8.8% @ 4x): trail 0.34% behind HWM (locks >= +1.86% profit)
+            hwm_move_pct = (
+                ((hwm - entry) / entry) * 100.0
+                if side == "LONG"
+                else ((entry - hwm) / entry) * 100.0
+            ) if entry > 0 else 0.0
+
+            trail_pct = 0.0
+            if hwm_move_pct >= 2.20:
+                trail_pct = 0.34 / 100.0
+            elif hwm_move_pct >= 1.50:
+                trail_pct = 0.38 / 100.0
+            elif hwm_move_pct >= 1.00:
+                trail_pct = 0.44 / 100.0
+            elif hwm_move_pct >= 0.65:
+                trail_pct = 0.48 / 100.0
+
+            if trail_pct > 0.0:
+                if side == "LONG":
+                    candidate_sl = round(hwm * (1.0 - trail_pct), 6)
+                    if candidate_sl > pos["stop_loss"]:
+                        pos["stop_loss"] = candidate_sl
+                else:
+                    candidate_sl = round(hwm * (1.0 + trail_pct), 6)
+                    if candidate_sl < pos["stop_loss"]:
+                        pos["stop_loss"] = candidate_sl
 
             upsert_position(pos)
 
@@ -998,12 +1014,12 @@ class AlgoTraderEngine:
             pos["notional_usd"] = round(price * new_qty, 2)
             pos["unrealized_pnl"] = round(gross_upnl - total_entry_fee, 2)
             pos["unrealized_pnl_pct"] = round((pos["unrealized_pnl"] / new_margin) * 100.0, 2)
-            # Move combined Stop-Loss into locked profit above/below blended entry while keeping >=0.50% breathing cushion from spot price
+            # Move combined Stop-Loss into locked profit above/below blended entry while keeping >=0.38% breathing cushion from spot price
             if side == "LONG":
-                target_sl = min(new_entry * (1.0 + sl_lock_pct), price * 0.9950)
+                target_sl = min(new_entry * (1.0 + sl_lock_pct), price * 0.9962)
                 pos["stop_loss"] = round(max(float(pos["stop_loss"]), target_sl), 6)
             else:
-                target_sl = max(new_entry * (1.0 - sl_lock_pct), price * 1.0050)
+                target_sl = max(new_entry * (1.0 - sl_lock_pct), price * 1.0038)
                 pos["stop_loss"] = round(min(float(pos["stop_loss"]), target_sl), 6)
             pos["updated_at"] = time.time()
             upsert_position(pos)

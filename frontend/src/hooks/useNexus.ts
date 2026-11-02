@@ -310,9 +310,13 @@ export function useNexus(enabled: boolean) {
             if (msg.portfolio) {
               setPortfolio(msg.portfolio);
               const nowTs = Number(msg.server_ts || Date.now() / 1000);
+              const initCap = Number(msg.portfolio.initial_capital || 10000);
               setEquityHistory((prev) => {
-                const lastTs = prev.length ? Number(prev[prev.length - 1].ts) : 0;
-                if (nowTs - lastTs < 4) return prev;
+                const validPrev = prev.filter(
+                  (e) => Math.abs(Number(e.total_equity) - initCap) < initCap * 0.85
+                );
+                const lastTs = validPrev.length ? Number(validPrev[validPrev.length - 1].ts) : 0;
+                if (nowTs - lastTs < 4) return validPrev;
                 const pt = {
                   ts: nowTs,
                   total_equity: Number(msg.portfolio.total_equity),
@@ -320,9 +324,9 @@ export function useNexus(enabled: boolean) {
                   margin_used: Number(msg.portfolio.margin_used),
                   unrealized_pnl: Number(msg.portfolio.unrealized_pnl),
                   realized_pnl: Number(msg.portfolio.realized_pnl),
-                  btc_price: prev.length ? Number(prev[prev.length - 1].btc_price) : 0,
+                  btc_price: validPrev.length ? Number(validPrev[validPrev.length - 1].btc_price) : 0,
                 };
-                return [...prev.slice(-600), pt];
+                return [...validPrev.slice(-600), pt];
               });
             }
             if (msg.backend_processes) setProcesses(msg.backend_processes);
@@ -356,9 +360,13 @@ export function useNexus(enabled: boolean) {
             if (msg.portfolio) {
               setPortfolio(msg.portfolio);
               const nowTs = Number(msg.server_ts || Date.now() / 1000);
+              const initCap = Number(msg.portfolio.initial_capital || 10000);
               setEquityHistory((prev) => {
-                const lastTs = prev.length ? Number(prev[prev.length - 1].ts) : 0;
-                if (nowTs - lastTs < 4) return prev;
+                const validPrev = prev.filter(
+                  (e) => Math.abs(Number(e.total_equity) - initCap) < initCap * 0.85
+                );
+                const lastTs = validPrev.length ? Number(validPrev[validPrev.length - 1].ts) : 0;
+                if (nowTs - lastTs < 4) return validPrev;
                 const pt = {
                   ts: nowTs,
                   total_equity: Number(msg.portfolio.total_equity),
@@ -366,9 +374,9 @@ export function useNexus(enabled: boolean) {
                   margin_used: Number(msg.portfolio.margin_used),
                   unrealized_pnl: Number(msg.portfolio.unrealized_pnl),
                   realized_pnl: Number(msg.portfolio.realized_pnl),
-                  btc_price: prev.length ? Number(prev[prev.length - 1].btc_price) : 0,
+                  btc_price: validPrev.length ? Number(validPrev[validPrev.length - 1].btc_price) : 0,
                 };
-                return [...prev.slice(-600), pt];
+                return [...validPrev.slice(-600), pt];
               });
             }
             if (msg.trade) {
@@ -551,7 +559,10 @@ export function useNexus(enabled: boolean) {
     const { ok, data } = await postJson('/api/portfolio/reset');
     if (ok) {
       setPortfolio(data.portfolio);
-      toast('Paper account reset to $50,000', 'neutral');
+      setTrades([]);
+      setEquityHistory([]);
+      const cap = Number(data.portfolio?.initial_capital || 10000);
+      toast(`Paper account reset to $${cap.toLocaleString()}`, 'neutral');
     }
   }, [toast]);
 

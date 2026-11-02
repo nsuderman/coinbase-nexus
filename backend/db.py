@@ -511,12 +511,12 @@ def get_equity_history(
                 port_row = _conn.execute(
                     "SELECT value_json FROM kv_store WHERE key = 'portfolio'"
                 ).fetchone()
-                init_cap = 50000.0
+                init_cap = 10000.0
                 if port_row:
                     try:
                         init_cap = float(
                             json.loads(port_row["value_json"]).get("initial_capital")
-                            or 50000.0
+                            or 10000.0
                         )
                     except Exception:
                         pass

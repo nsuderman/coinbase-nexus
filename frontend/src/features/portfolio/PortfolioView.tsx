@@ -247,26 +247,33 @@ export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
     return () => {
       cancelled = true;
     };
-  }, [eqWindow]);
+  }, [eqWindow, p?.initial_capital, nexus.trades.length]);
 
   const equityPoints = useMemo(() => {
-    const base = windowPoints && windowPoints.length ? windowPoints : nexus.equityHistory;
+    const initCap = Number(p?.initial_capital || 10000);
+    const base = (windowPoints && windowPoints.length ? windowPoints : nexus.equityHistory).filter(
+      (e) => Math.abs(Number(e.total_equity) - initCap) < initCap * 0.85
+    );
     const lastBaseTs = base.length ? Number(base[base.length - 1].ts) : 0;
-    const liveTail = nexus.equityHistory.filter((e) => Number(e.ts) > lastBaseTs);
+    const liveTail = nexus.equityHistory.filter(
+      (e) => Number(e.ts) > lastBaseTs && Math.abs(Number(e.total_equity) - initCap) < initCap * 0.85
+    );
     const merged = [...base, ...liveTail];
     const wSec = WINDOW_SEC[eqWindow];
     const nowSec = merged.length ? Number(merged[merged.length - 1].ts) : Date.now() / 1000;
     const filtered = wSec ? merged.filter((e) => Number(e.ts) >= nowSec - wSec) : merged;
     return filtered.map((e) => ({ t: Number(e.ts), v: Number(e.total_equity) }));
-  }, [windowPoints, nexus.equityHistory, eqWindow]);
+  }, [windowPoints, nexus.equityHistory, eqWindow, p?.initial_capital]);
 
   const windowStats = useMemo(() => {
-    if (!equityPoints.length) return { diffUsd: 0, diffPct: 0, spanSec: 0 };
+    if (!equityPoints.length) return { diffUsd: 0, diffPct: 0, spanSec: 0, valSpan: 0 };
     const first = equityPoints[0];
     const last = equityPoints[equityPoints.length - 1];
     const diffUsd = last.v - first.v;
     const diffPct = first.v > 0 ? (diffUsd / first.v) * 100 : 0;
-    return { diffUsd, diffPct, spanSec: Math.max(0, last.t - first.t) };
+    const vals = equityPoints.map((pt) => pt.v);
+    const valSpan = Math.max(...vals) - Math.min(...vals);
+    return { diffUsd, diffPct, spanSec: Math.max(0, last.t - first.t), valSpan };
   }, [equityPoints]);
 
   const ledger = nexus.trades.filter((t) =>
@@ -348,7 +355,24 @@ export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
             points={equityPoints}
             baseline={eqWindow === 'all' ? p.initial_capital : equityPoints[0]?.v ?? p.initial_capital}
             height={260}
-            formatY={(v) => formatUsd(v, { compact: true, decimals: 1 }).replace('$', '')}
+            formatY={(v) => {
+              const hasCents = Math.abs(v - Math.round(v)) > 0.01;
+              if (windowStats.valSpan < 25 || hasCents) {
+                return formatUsd(v, { decimals: 2 });
+              }
+              return formatUsd(v, { decimals: 0 });
+            }}
+            formatHoverY={(v) => formatUsd(v, { decimals: 2 })}
+            formatHoverX={(t) =>
+              new Date(t * 1000).toLocaleString([], {
+                month: 'short',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+                hour12: false,
+              })
+            }
             formatX={(t) => {
               const d = new Date(t * 1000);
               if (windowStats.spanSec <= 1200) {

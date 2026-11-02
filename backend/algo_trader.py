@@ -115,15 +115,17 @@ class AlgoTraderEngine:
         )
         return cur
 
-    @staticmethod
-    def _maker_fee_rate(contract_type: str) -> float:
-        """Post-Only Maker fee rate: 1.0 bps (0.01%) on CDE Perpetuals, 2.5 bps (0.025%) on Spot."""
-        return 0.0001 if contract_type == "PERP_FUTURE" else 0.00025
+    def _maker_fee_rate(self, contract_type: str) -> float:
+        """Maker fee rate: 10.9 bps (0.109% incl. $0.10 CDE venue + $0.01 clearing + 9.5 bps FCM fee) in LIVE CFM, 1.0 bps in Paper."""
+        if contract_type == "PERP_FUTURE":
+            return 0.00109 if self.config.get("trading_mode") == "LIVE" else 0.0001
+        return 0.00025
 
-    @staticmethod
-    def _taker_fee_rate(contract_type: str) -> float:
-        """Market IOC Taker fee rate (emergency stops only): 4.0 bps (0.04%) on CDE Perpetuals, 6.0 bps (0.06%) on Spot."""
-        return 0.0004 if contract_type == "PERP_FUTURE" else 0.0006
+    def _taker_fee_rate(self, contract_type: str) -> float:
+        """Market IOC Taker fee rate: 11.4 bps in LIVE CFM, 4.0 bps in Paper."""
+        if contract_type == "PERP_FUTURE":
+            return 0.00114 if self.config.get("trading_mode") == "LIVE" else 0.0004
+        return 0.0006
 
     @staticmethod
     def _cde_margin_schedule() -> tuple[bool, float, float]:
@@ -1204,7 +1206,10 @@ class AlgoTraderEngine:
                     2,
                 )
                 eff_lev = round((entry_px * qty) / margin_used, 1) if margin_used > 0 else max_lev
-                upnl = float(rp.get("unrealized_pnl") or 0.0)
+                fee_rate = self._maker_fee_rate("PERP_FUTURE")
+                entry_fee = round(entry_px * qty * fee_rate, 2)
+                gross_upnl = ((mark_px - entry_px) if side == "LONG" else (entry_px - mark_px)) * qty
+                upnl = round(gross_upnl - entry_fee, 2)
                 upnl_pct = round((upnl / margin_used) * 100.0, 2) if margin_used > 0 else 0.0
 
                 prev = existing_by_pid.get(pid)

@@ -1156,8 +1156,129 @@ class AlgoTraderEngine:
         live_cap = round(fut_bp if fut_bp > 10.0 else (spot_usd if spot_usd > 10.0 else fallback_capital), 2)
         return await self.reset_account_state(initial_capital=live_cap)
 
+    async def sync_live_cfm_positions(self) -> dict[str, Any]:
+        """Pull real open Coinbase CFM futures contracts and balance into the active LIVE ledger."""
+        cfm = await market_hub.fetch_live_cfm_state()
+        if not cfm.get("ok"):
+            return self.get_portfolio_summary()
+
+        bal = cfm.get("balance_summary") or {}
+        raw_positions = cfm.get("positions") or []
+
+        tot_usd = float((bal.get("total_usd_balance") or {}).get("value") or 0.0)
+        fut_bp = float((bal.get("futures_buying_power") or {}).get("value") or 0.0)
+        daily_rpnl = float((bal.get("daily_realized_pnl") or {}).get("value") or 0.0)
+        total_init_margin = float((bal.get("initial_margin") or {}).get("value") or 0.0)
+        live_cap = round(tot_usd if tot_usd > 10.0 else (fut_bp if fut_bp > 10.0 else 283.52), 2)
+
+        async with self._lock:
+            existing_list = list_positions()
+            existing_by_pid = {p["product_id"]: p for p in existing_list}
+            seen_pids: set[str] = set()
+            now = time.time()
+
+            for rp in raw_positions:
+                pid = str(rp.get("product_id") or "")
+                contracts = float(rp.get("number_of_contracts") or 0.0)
+                if not pid or contracts <= 0:
+                    continue
+                seen_pids.add(pid)
+                side_raw = str(rp.get("side") or "LONG").upper()
+                side = "SHORT" if "SHORT" in side_raw or "SELL" in side_raw else "LONG"
+                entry_px = float(rp.get("avg_entry_price") or rp.get("current_price") or 0.0)
+                mark_px = float(
+                    (market_hub.tickers.get(pid) or {}).get("price")
+                    or rp.get("current_price")
+                    or entry_px
+                )
+                meta = INSTRUMENT_MAP.get(pid, {})
+                tk = market_hub.tickers.get(pid, {})
+                csize = float(tk.get("contract_size") or meta.get("contract_size") or 0.01)
+                max_lev = float(tk.get("max_leverage") or meta.get("max_leverage") or 10.0)
+                qty = round(contracts * csize, 6)
+                notional = round(mark_px * qty, 2)
+                margin_used = round(
+                    total_init_margin / max(1, len(raw_positions))
+                    if total_init_margin > 0
+                    else (entry_px * qty) / max(1.0, max_lev),
+                    2,
+                )
+                eff_lev = round((entry_px * qty) / margin_used, 1) if margin_used > 0 else max_lev
+                upnl = float(rp.get("unrealized_pnl") or 0.0)
+                upnl_pct = round((upnl / margin_used) * 100.0, 2) if margin_used > 0 else 0.0
+
+                prev = existing_by_pid.get(pid)
+                sl_pct = min(1.65, float(self.config.get("stop_loss_pct") or 1.65)) / 100.0
+                tp_pct = float(self.config.get("take_profit_pct") or 5.00) / 100.0
+                default_sl = round(entry_px * (1.0 - sl_pct if side == "LONG" else 1.0 + sl_pct), 6)
+                default_tp = round(entry_px * (1.0 + tp_pct if side == "LONG" else 1.0 - tp_pct), 6)
+
+                snap = quant_engine.snapshots.get(pid, {})
+                pos_obj = {
+                    "id": prev["id"] if prev else f"pos-live-{pid.lower()}",
+                    "product_id": pid,
+                    "display_name": meta.get("display_name") or tk.get("display_name") or pid,
+                    "contract_type": "PERP_FUTURE",
+                    "side": side,
+                    "contracts": contracts,
+                    "base_quantity": qty,
+                    "contract_size": csize,
+                    "entry_price": entry_px,
+                    "mark_price": mark_px,
+                    "notional_usd": notional,
+                    "leverage": eff_lev,
+                    "margin_used_usd": margin_used,
+                    "unrealized_pnl": round(upnl, 2),
+                    "unrealized_pnl_pct": upnl_pct,
+                    "stop_loss": float(prev["stop_loss"]) if (prev and prev.get("side") == side) else default_sl,
+                    "take_profit": float(prev["take_profit"]) if (prev and prev.get("side") == side) else default_tp,
+                    "high_watermark_price": (
+                        max(float(prev["high_watermark_price"]), mark_px)
+                        if (prev and side == "LONG")
+                        else (min(float(prev["high_watermark_price"]), mark_px) if prev else mark_px)
+                    ),
+                    "strategy_id": prev.get("strategy_id") if prev else (snap.get("dominant_strategy") or "COINBASE_CFM_LIVE"),
+                    "alpha_score": float(snap.get("alpha_score") or (prev.get("alpha_score") if prev else 0.0)),
+                    "spark_conviction": float(snap.get("conviction_abs") or (prev.get("spark_conviction") if prev else 70.0)),
+                    "spark_rationale": (
+                        prev.get("spark_rationale")
+                        if prev
+                        else (snap.get("quant_summary") or f"Synced live Coinbase CFM {side} contract ({contracts:g}x @ ${entry_px:,.2f})")
+                    ),
+                    "opened_at": float(prev["opened_at"]) if prev else now,
+                    "updated_at": now,
+                }
+                upsert_position(pos_obj)
+
+            for ep in existing_list:
+                if ep["product_id"] not in seen_pids:
+                    delete_position(ep["id"])
+
+            port = get_kv("portfolio") or {
+                "initial_capital": live_cap,
+                "cash_balance": live_cap,
+                "realized_pnl": daily_rpnl,
+                "total_fees": 0.0,
+                "win_count": 0,
+                "loss_count": 0,
+                "peak_equity": live_cap,
+                "max_drawdown_pct": 0.0,
+            }
+            port["initial_capital"] = live_cap
+            if daily_rpnl != 0.0 and float(port.get("realized_pnl") or 0.0) == 0.0:
+                port["realized_pnl"] = round(daily_rpnl, 2)
+            active_pos = list_positions()
+            used_m = sum(float(p["margin_used_usd"]) for p in active_pos)
+            port["cash_balance"] = round(live_cap + float(port.get("realized_pnl") or 0.0) - used_m, 2)
+            port["peak_equity"] = max(float(port.get("peak_equity") or live_cap), live_cap + float(port.get("realized_pnl") or 0.0))
+            set_kv("portfolio", port)
+            set_kv("live_portfolio_saved", port)
+            set_kv("live_positions_saved", active_pos)
+
+        return self.get_portfolio_summary()
+
     async def switch_trading_mode(self, next_mode: str) -> dict[str, Any]:
-        """Switch cleanly between PAPER ($10,000 sim) and LIVE (Coinbase CFM balance), preserving each ledger."""
+        """Switch cleanly between PAPER ($10,000 sim) and LIVE (Coinbase CFM balance & positions), preserving each ledger."""
         mode = str(next_mode or "PAPER").strip().upper()
         if mode not in ("PAPER", "LIVE"):
             mode = "PAPER"
@@ -1184,25 +1305,17 @@ class AlgoTraderEngine:
                 set_kv("live_positions_saved", cur_positions)
 
         if mode == "LIVE":
-            ver = await market_hub.verify_live_credentials()
-            fut_bp = float(ver.get("futures_buying_power_usd") or 0.0)
-            spot_usd = sum(
-                float(b.get("available") or 0.0)
-                for b in (ver.get("balances") or [])
-                if b.get("currency") in ("USD", "USDC")
-            )
-            live_cap = round(fut_bp if fut_bp > 10.0 else (spot_usd if spot_usd > 10.0 else 283.52), 2)
             saved_live = get_kv("live_portfolio_saved")
             saved_live_pos = get_kv("live_positions_saved") or []
             async with self._lock:
                 for p in cur_positions:
                     delete_position(p["id"])
-                if saved_live and abs(float(saved_live.get("initial_capital") or 0.0) - live_cap) < 25.0:
+                if saved_live:
                     set_kv("portfolio", saved_live)
-                    for lp in saved_live_pos:
-                        upsert_position(lp)
-                else:
-                    reset_paper_account(initial_capital=live_cap)
+                for lp in saved_live_pos:
+                    upsert_position(lp)
+            summary = await self.sync_live_cfm_positions()
+            live_cap = float(summary.get("initial_capital") or 283.52)
             self.update_config(
                 {
                     "trading_mode": "LIVE",
@@ -1210,6 +1323,7 @@ class AlgoTraderEngine:
                     "default_notional_usd": 150.0 if live_cap < 1500.0 else 1500.0,
                 }
             )
+            summary = self.get_portfolio_summary()
         else:
             saved_paper = get_kv("paper_portfolio_saved")
             saved_paper_pos = get_kv("paper_positions_saved") or []
@@ -1221,7 +1335,19 @@ class AlgoTraderEngine:
                     for pp in saved_paper_pos:
                         upsert_position(pp)
                 else:
-                    reset_paper_account(initial_capital=10000.0)
+                    paper_default = {
+                        "initial_capital": 10000.0,
+                        "cash_balance": 10000.0,
+                        "realized_pnl": 0.0,
+                        "total_fees": 0.0,
+                        "win_count": 0,
+                        "loss_count": 0,
+                        "peak_equity": 10000.0,
+                        "max_drawdown_pct": 0.0,
+                        "created_at": time.time(),
+                    }
+                    set_kv("portfolio", paper_default)
+                    set_kv("paper_portfolio_saved", paper_default)
             self.update_config(
                 {
                     "trading_mode": "PAPER",
@@ -1229,12 +1355,12 @@ class AlgoTraderEngine:
                     "default_notional_usd": 1500.0,
                 }
             )
+            summary = self.get_portfolio_summary()
 
-        summary = self.get_portfolio_summary()
         ev = self._log_event(
             "SYSTEM",
             "INFO",
-            f"Switched execution mode to {mode} (Equity: ${summary['total_equity']:,.2f}, Available Cash: ${summary['available_cash']:,.2f}).",
+            f"Switched execution mode to {mode} (Equity: ${summary['total_equity']:,.2f}, Open Positions: {summary['open_positions_count']}).",
         )
         await self._broadcast(
             {
@@ -1256,6 +1382,9 @@ class AlgoTraderEngine:
         prev_cycle_ts = self.last_cycle_report["ts"] if self.last_cycle_report else 0.0
         self.last_algo_cycle_ts = time.time()
         t0 = time.perf_counter()
+
+        if self.config.get("trading_mode") == "LIVE":
+            await self.sync_live_cfm_positions()
 
         # Record equity curve snapshot
         summary = self.get_portfolio_summary()

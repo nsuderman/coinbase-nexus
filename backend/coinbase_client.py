@@ -1280,10 +1280,9 @@ class CoinbaseMarketHub:
                         }
                     )
             balances.sort(key=lambda x: (1 if x["currency"] == "USD" else 0, x["available"]), reverse=True)
-            avail_margin = float((cfm_summary.get("available_margin") or {}).get("value") or 0.0)
             tot_usd = float((cfm_summary.get("total_usd_balance") or {}).get("value") or 0.0)
             fut_bp = float((cfm_summary.get("futures_buying_power") or {}).get("value") or 0.0)
-            cfm_equity = max(avail_margin, tot_usd, fut_bp)
+            cfm_equity = tot_usd if tot_usd > 0 else fut_bp
             return {
                 "ok": True,
                 "configured": True,
@@ -1298,6 +1297,36 @@ class CoinbaseMarketHub:
                 "configured": True,
                 "error": f"{type(exc).__name__}: {exc}",
             }
+
+    async def fetch_live_cfm_state(self) -> dict[str, Any]:
+        """Fetch live Coinbase CFM balance summary and open futures positions."""
+        if not settings.coinbase_configured:
+            return {"ok": False, "positions": [], "balance_summary": {}}
+        try:
+            pos_path = "/api/v3/brokerage/cfm/positions"
+            bal_path = "/api/v3/brokerage/cfm/balance_summary"
+            pos_tok = build_cdp_jwt("GET", pos_path)
+            bal_tok = build_cdp_jwt("GET", bal_path)
+            client = self._get_http_client()
+            r_pos, r_bal = await asyncio.gather(
+                client.get(f"{REST_BASE}{pos_path}", headers={"Authorization": f"Bearer {pos_tok}"}),
+                client.get(f"{REST_BASE}{bal_path}", headers={"Authorization": f"Bearer {bal_tok}"}),
+                return_exceptions=True,
+            )
+            positions = []
+            if not isinstance(r_pos, Exception) and r_pos.status_code == 200:
+                positions = r_pos.json().get("positions") or []
+            bal = {}
+            if not isinstance(r_bal, Exception) and r_bal.status_code == 200:
+                bal = r_bal.json().get("balance_summary") or {}
+            return {
+                "ok": True,
+                "positions": positions,
+                "balance_summary": bal,
+            }
+        except Exception as exc:
+            logger.debug("fetch_live_cfm_state failed: %s", exc)
+            return {"ok": False, "positions": [], "balance_summary": {}}
 
     @staticmethod
     def _format_increment(value: float, increment: float, mode: str = "nearest") -> str:

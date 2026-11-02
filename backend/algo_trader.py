@@ -1239,7 +1239,7 @@ class AlgoTraderEngine:
                         or (pos["side"] == "SHORT" and alpha >= 0.0)
                         or pos_hmm == "CHOP"
                     )
-                    if raw_move_pct >= 0.08 and stub_notional < 1800.0:
+                    if raw_move_pct >= 0.03 and stub_notional < 1800.0:
                         await self.close_position(
                             pos["id"],
                             reason=f"Recovered Loser-Stub Exit ({raw_move_pct:+.2f}% bounce after 60% cut — banking recovery & freeing symbol)",

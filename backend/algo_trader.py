@@ -340,13 +340,12 @@ class AlgoTraderEngine:
                 )
                 continue
 
-            # 2. Progressive High-Watermark Profit-Lock Ratchet:
-            #    Instead of waiting for +1.80% move with a wide 1.45% trail (which lets winners give back 90% of gains),
-            #    continuously ratchet the Stop-Loss behind high_watermark_price as soon as peak move reaches +0.65%:
-            #    - HWM >= +0.65% (+2.6% @ 4x): trail 0.48% behind HWM (locks >= +0.17% net profit, 100% risk-free)
-            #    - HWM >= +1.00% (+4.0% @ 4x): trail 0.44% behind HWM (locks >= +0.56% profit)
-            #    - HWM >= +1.50% (+6.0% @ 4x): trail 0.38% behind HWM (locks >= +1.12% profit)
-            #    - HWM >= +2.20% (+8.8% @ 4x): trail 0.34% behind HWM (locks >= +1.86% profit)
+            # 2. Continuous Multi-Step Stop-Loss Ratchet (from initial risk reduction -> breakeven -> tight HWM profit lock):
+            #    - HWM >= +0.30% (+1.2% @ 4x): cut initial stop distance in half (trail 1.10% behind HWM -> max -0.80% risk)
+            #    - HWM >= +0.50% (+2.0% @ 4x): lock SL into Breakeven+ (trail 0.45% behind HWM -> locks >= +0.05% profit)
+            #    - HWM >= +0.75% (+3.0% @ 4x): trail 0.42% behind HWM (locks >= +0.33% profit)
+            #    - HWM >= +1.10% (+4.4% @ 4x): trail 0.38% behind HWM (locks >= +0.72% profit)
+            #    - HWM >= +1.60% (+6.4% @ 4x): trail 0.32% behind HWM (locks >= +1.28% profit)
             hwm_move_pct = (
                 ((hwm - entry) / entry) * 100.0
                 if side == "LONG"
@@ -354,14 +353,16 @@ class AlgoTraderEngine:
             ) if entry > 0 else 0.0
 
             trail_pct = 0.0
-            if hwm_move_pct >= 2.20:
-                trail_pct = 0.34 / 100.0
-            elif hwm_move_pct >= 1.50:
+            if hwm_move_pct >= 1.60:
+                trail_pct = 0.32 / 100.0
+            elif hwm_move_pct >= 1.10:
                 trail_pct = 0.38 / 100.0
-            elif hwm_move_pct >= 1.00:
-                trail_pct = 0.44 / 100.0
-            elif hwm_move_pct >= 0.65:
-                trail_pct = 0.48 / 100.0
+            elif hwm_move_pct >= 0.75:
+                trail_pct = 0.42 / 100.0
+            elif hwm_move_pct >= 0.50:
+                trail_pct = 0.45 / 100.0
+            elif hwm_move_pct >= 0.30:
+                trail_pct = 1.10 / 100.0
 
             if trail_pct > 0.0:
                 if side == "LONG":
@@ -539,7 +540,7 @@ class AlgoTraderEngine:
                 )
                 venue = "COINBASE_LIVE"
 
-            sl_pct = float(stop_loss_pct or self.config.get("stop_loss_pct") or 2.20) / 100.0
+            sl_pct = min(1.65, float(stop_loss_pct or self.config.get("stop_loss_pct") or 1.65)) / 100.0
             tp_pct = float(take_profit_pct or self.config.get("take_profit_pct") or 5.00) / 100.0
 
             if side == "LONG":
@@ -1237,8 +1238,8 @@ class AlgoTraderEngine:
                 ) if (entry_px > 0 and sl_px > 0) else -10.0
                 hold_age_s = now_ts - float(pos.get("opened_at") or 0.0)
 
-                # A) Front-Loaded 60% Early Loser Risk Cut: if position draws down <= -1.10% and 15m flow weakens (or held >= 20m)
-                already_trimmed = pos["id"] in self._trimmed_loser_ids or (-2.02 < locked_profit_pct < 0.0)
+                # A) Front-Loaded 60% Early Loser Risk Cut: if position draws down <= -0.85% and 15m flow weakens (or held >= 20m)
+                already_trimmed = pos["id"] in self._trimmed_loser_ids or (-1.50 < locked_profit_pct < 0.0)
                 if already_trimmed and pos["id"] not in self._trimmed_loser_ids:
                     self._trimmed_loser_ids.add(pos["id"])
                     set_kv("trimmed_loser_ids", list(self._trimmed_loser_ids))
@@ -1247,13 +1248,13 @@ class AlgoTraderEngine:
                     or (pos["side"] == "SHORT" and alpha > -10.0)
                     or hold_age_s >= 1200.0
                 )
-                if not already_trimmed and raw_move_pct <= -1.10 and flow_weakened:
+                if not already_trimmed and raw_move_pct <= -0.85 and flow_weakened:
                     self._trimmed_loser_ids.add(pos["id"])
                     set_kv("trimmed_loser_ids", list(self._trimmed_loser_ids))
                     tight_sl = (
-                        round(max(sl_px, entry_px * 0.9805), 6)
+                        round(max(sl_px, entry_px * 0.9865), 6)
                         if pos["side"] == "LONG"
-                        else round(min(sl_px, entry_px * 1.0195), 6)
+                        else round(min(sl_px, entry_px * 1.0135), 6)
                     )
                     trimmed = await self.scale_out_position(
                         pos["id"],

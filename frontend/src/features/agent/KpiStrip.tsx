@@ -8,7 +8,11 @@ import { Stat } from '../../ui/primitives';
 export const KpiStrip: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
   const now = useNow(5000);
   const p = nexus.portfolio;
-  const equity = nexus.equityHistory.map((e) => Number(e.total_equity)).slice(-120);
+  const initCap = Number(p?.initial_capital || 10000);
+  const equity = nexus.equityHistory
+    .map((e) => Number(e.total_equity))
+    .filter((v) => Math.abs(v - initCap) < initCap * 0.85)
+    .slice(-120);
   const net = p ? p.total_return_usd : 0;
   const gross = p?.gross_pnl ?? net + (p?.total_fees ?? 0);
   const last = nexus.decisions[0];

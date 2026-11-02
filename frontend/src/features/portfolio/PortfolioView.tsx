@@ -234,6 +234,7 @@ export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
   const [windowPoints, setWindowPoints] = useState<{ ts: number; total_equity: number }[] | null>(null);
   const a = p?.analytics;
 
+  const firstHistTs = nexus.equityHistory[0]?.ts ?? 0;
   useEffect(() => {
     let cancelled = false;
     fetch(`/api/portfolio/equity?window=${eqWindow}&limit=400`, { credentials: 'include' })
@@ -247,7 +248,7 @@ export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
     return () => {
       cancelled = true;
     };
-  }, [eqWindow, p?.initial_capital, nexus.trades.length]);
+  }, [eqWindow, p?.initial_capital, nexus.trades.length, firstHistTs]);
 
   const equityPoints = useMemo(() => {
     const initCap = Number(p?.initial_capital || 10000);

@@ -54,6 +54,7 @@ class AlgoTraderEngine:
         self._scaled_in_ids: set[str] = set(get_kv("scaled_in_ids") or [])
         self.last_squeeze_ts_by_side: dict[str, float] = dict(get_kv("last_squeeze_ts_by_side") or {})
         self.open_orders: list[dict[str, Any]] = list(get_kv("live_open_orders") or [])
+        self.live_entry_fees_by_pid: dict[str, float] = dict(get_kv("live_entry_fees_by_pid") or {})
         self.last_cycle_report: dict[str, Any] | None = None
         self._broadcaster: Callable[[dict[str, Any]], Any] | None = None
         self._lock = asyncio.Lock()
@@ -117,16 +118,29 @@ class AlgoTraderEngine:
         return cur
 
     def _maker_fee_rate(self, contract_type: str) -> float:
-        """Maker fee rate: 10.9 bps (0.109% incl. $0.10 CDE venue + $0.01 clearing + 9.5 bps FCM fee) in LIVE CFM, 1.0 bps in Paper."""
+        """Maker fee rate: 9.5 bps client commission in LIVE CFM (+ $0.11/lot venue+clearing), 1.0 bps in Paper."""
         if contract_type == "PERP_FUTURE":
-            return 0.00109 if self.config.get("trading_mode") == "LIVE" else 0.0001
+            return 0.00095 if self.config.get("trading_mode") == "LIVE" else 0.0001
         return 0.00025
 
     def _taker_fee_rate(self, contract_type: str) -> float:
-        """Market IOC Taker fee rate: 11.4 bps in LIVE CFM, 4.0 bps in Paper."""
+        """Market IOC Taker fee rate: 10.0 bps client commission in LIVE CFM (+ $0.11/lot venue+clearing), 4.0 bps in Paper."""
         if contract_type == "PERP_FUTURE":
-            return 0.00114 if self.config.get("trading_mode") == "LIVE" else 0.0004
+            return 0.00100 if self.config.get("trading_mode") == "LIVE" else 0.0004
         return 0.0006
+
+    def _position_entry_fee(self, pos: dict[str, Any]) -> float:
+        """Return exact live Coinbase CFM fill commission when in LIVE mode, or modeled fee in PAPER mode."""
+        pid = str(pos.get("product_id") or "")
+        notional = float(pos.get("entry_price") or 0.0) * float(pos.get("base_quantity") or 0.0)
+        contracts = max(1.0, float(pos.get("contracts") or 1.0))
+        if self.config.get("trading_mode") == "LIVE":
+            if pid in self.live_entry_fees_by_pid and self.live_entry_fees_by_pid[pid] > 0:
+                return round(float(self.live_entry_fees_by_pid[pid]), 2)
+            if pos.get("contract_type") == "PERP_FUTURE":
+                # Coinbase CFM commission: 9.5 bps client commission + $0.10 venue + $0.01 clearing per contract
+                return round(notional * 0.00095 + 0.11 * contracts, 2)
+        return round(notional * self._maker_fee_rate(str(pos.get("contract_type") or "PERP_FUTURE")), 2)
 
     @staticmethod
     def _cde_margin_schedule() -> tuple[bool, float, float]:
@@ -172,8 +186,7 @@ class AlgoTraderEngine:
             entry_px = float(p["entry_price"])
             mark_px = float(p["mark_price"] or entry_px)
             qty = float(p["base_quantity"])
-            fee_rate = self._maker_fee_rate(p["contract_type"])
-            e_fee = round(entry_px * qty * fee_rate, 2)
+            e_fee = self._position_entry_fee(p)
             g_upnl = (mark_px - entry_px) * qty if p["side"] == "LONG" else (entry_px - mark_px) * qty
             n_upnl = round(g_upnl - e_fee, 2)
             p["unrealized_pnl"] = n_upnl
@@ -282,8 +295,7 @@ class AlgoTraderEngine:
             side = pos["side"]
             qty = float(pos["base_quantity"])
             margin = float(pos["margin_used_usd"])
-            fee_rate = self._maker_fee_rate(pos["contract_type"])
-            entry_fee = round(entry * qty * fee_rate, 2)
+            entry_fee = self._position_entry_fee(pos)
 
             if side == "LONG":
                 gross_upnl = (price - entry) * qty
@@ -1204,6 +1216,7 @@ class AlgoTraderEngine:
 
         bal = cfm.get("balance_summary") or {}
         raw_positions = cfm.get("positions") or []
+        raw_fills = cfm.get("fills") or []
 
         tot_usd = float((bal.get("total_usd_balance") or {}).get("value") or 0.0)
         fut_bp = float((bal.get("futures_buying_power") or {}).get("value") or 0.0)
@@ -1216,6 +1229,48 @@ class AlgoTraderEngine:
             existing_by_pid = {p["product_id"]: p for p in existing_list}
             seen_pids: set[str] = set()
             now = time.time()
+
+            # Extract exact live commissions from Coinbase's /api/v3/brokerage/orders/historical/fills
+            today_prefix = time.strftime("%Y-%m-%d", time.gmtime())
+            today_fut_fills = [
+                f
+                for f in raw_fills
+                if f.get("product_type") == "FUTURE"
+                and str(f.get("trade_time") or "").startswith(today_prefix)
+            ]
+            new_live_fees_by_pid: dict[str, float] = {}
+            for rp in raw_positions:
+                pid_f = str(rp.get("product_id") or "")
+                contracts_f = float(rp.get("number_of_contracts") or 0.0)
+                if not pid_f or contracts_f <= 0:
+                    continue
+                side_raw_f = str(rp.get("side") or "LONG").upper()
+                side_f = "SHORT" if "SHORT" in side_raw_f or "SELL" in side_raw_f else "LONG"
+                entry_fill_side = "SELL" if side_f == "SHORT" else "BUY"
+                rem_lots = contracts_f
+                acc_fee = 0.0
+                for fl in raw_fills:
+                    if str(fl.get("product_id") or "") != pid_f:
+                        continue
+                    if str(fl.get("side") or "").upper() != entry_fill_side:
+                        continue
+                    f_sz = float(fl.get("size") or 0.0)
+                    f_comm = float(
+                        (fl.get("commission_detail_total") or {}).get("total_commission")
+                        or fl.get("commission")
+                        or 0.0
+                    )
+                    if f_sz <= 0 or f_comm <= 0:
+                        continue
+                    take_sz = min(rem_lots, f_sz)
+                    acc_fee += f_comm * (take_sz / f_sz)
+                    rem_lots -= take_sz
+                    if rem_lots <= 1e-6:
+                        break
+                if acc_fee > 0:
+                    new_live_fees_by_pid[pid_f] = round(acc_fee, 2)
+            self.live_entry_fees_by_pid = new_live_fees_by_pid
+            set_kv("live_entry_fees_by_pid", self.live_entry_fees_by_pid)
 
             for rp in raw_positions:
                 pid = str(rp.get("product_id") or "")
@@ -1244,8 +1299,10 @@ class AlgoTraderEngine:
                     2,
                 )
                 eff_lev = round((entry_px * qty) / margin_used, 1) if margin_used > 0 else max_lev
-                fee_rate = self._maker_fee_rate("PERP_FUTURE")
-                entry_fee = round(entry_px * qty * fee_rate, 2)
+                entry_fee = (
+                    self.live_entry_fees_by_pid.get(pid)
+                    or round((entry_px * qty) * 0.00095 + 0.11 * contracts, 2)
+                )
                 gross_upnl = ((mark_px - entry_px) if side == "LONG" else (entry_px - mark_px)) * qty
                 upnl = round(gross_upnl - entry_fee, 2)
                 upnl_pct = round((upnl / margin_used) * 100.0, 2) if margin_used > 0 else 0.0
@@ -1375,11 +1432,29 @@ class AlgoTraderEngine:
                 "max_drawdown_pct": 0.0,
             }
             port["initial_capital"] = live_cap
-            if daily_rpnl != 0.0 and float(port.get("realized_pnl") or 0.0) == 0.0:
+            live_open_fees = round(sum(self.live_entry_fees_by_pid.get(p, 0.0) for p in seen_pids), 2)
+            live_today_fees = round(
+                sum(
+                    float(
+                        (fl.get("commission_detail_total") or {}).get("total_commission")
+                        or fl.get("commission")
+                        or 0.0
+                    )
+                    for fl in today_fut_fills
+                ),
+                2,
+            )
+            if live_today_fees > 0:
+                live_closed_fees = round(max(0.0, live_today_fees - live_open_fees), 2)
+                port["total_fees"] = live_today_fees
+                port["realized_pnl"] = round(daily_rpnl - live_closed_fees, 2)
+            elif daily_rpnl != 0.0 and float(port.get("realized_pnl") or 0.0) == 0.0:
                 port["realized_pnl"] = round(daily_rpnl, 2)
             active_pos = list_positions()
             used_m = sum(float(p["margin_used_usd"]) for p in active_pos)
-            port["cash_balance"] = round(live_cap + float(port.get("realized_pnl") or 0.0) - used_m, 2)
+            port["cash_balance"] = round(
+                live_cap + float(port.get("realized_pnl") or 0.0) - used_m - live_open_fees, 2
+            )
             port["peak_equity"] = max(float(port.get("peak_equity") or live_cap), live_cap + float(port.get("realized_pnl") or 0.0))
             set_kv("portfolio", port)
             set_kv("live_portfolio_saved", port)

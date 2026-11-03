@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Repeat, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import type { Nexus } from '../../hooks/useNexus';
 import { useNow } from '../../hooks/useNow';
 import { cn } from '../../lib/cn';
@@ -22,6 +22,8 @@ const bracketProgress = (side: string, entry: number, mark: number, sl: number, 
 export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ nexus, compact }) => {
   const now = useNow(5000);
   const [confirmFlatten, setConfirmFlatten] = useState(false);
+  const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null);
+  const [confirmCancelOrderId, setConfirmCancelOrderId] = useState<string | null>(null);
   const positions = nexus.portfolio?.positions ?? [];
   const openOrders = nexus.portfolio?.open_orders ?? [];
   const upnl = nexus.portfolio?.gross_unrealized_pnl ?? nexus.portfolio?.unrealized_pnl ?? 0;
@@ -225,15 +227,34 @@ export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ 
                       </td>
                     )}
                     <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
-                      <div className="flex justify-end gap-0.5">
-                        <IconButton
-                          label="Cancel resting limit order"
-                          size="sm"
-                          onClick={() => nexus.cancelOrder(o.order_id)}
-                          className="hover:text-down"
-                        >
-                          <X />
-                        </IconButton>
+                      <div className="flex justify-end gap-1">
+                        {confirmCancelOrderId === o.order_id ? (
+                          <>
+                            <Button
+                              size="xs"
+                              variant="secondary"
+                              onClick={() => {
+                                setConfirmCancelOrderId(null);
+                                nexus.cancelOrder(o.order_id);
+                              }}
+                              className="border-down/50 bg-down/15 text-down hover:bg-down/25"
+                            >
+                              Confirm cancel
+                            </Button>
+                            <Button size="xs" variant="ghost" onClick={() => setConfirmCancelOrderId(null)}>
+                              Keep
+                            </Button>
+                          </>
+                        ) : (
+                          <IconButton
+                            label="Cancel resting limit order"
+                            size="sm"
+                            onClick={() => setConfirmCancelOrderId(o.order_id)}
+                            className="hover:text-down"
+                          >
+                            <X />
+                          </IconButton>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -305,18 +326,34 @@ export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ 
                       </td>
                     )}
                     <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
-                      <div className="flex justify-end gap-0.5">
-                        <IconButton label="Flip side" size="sm" onClick={() => nexus.reversePosition(p.id)}>
-                          <Repeat />
-                        </IconButton>
-                        <IconButton
-                          label="Close position"
-                          size="sm"
-                          onClick={() => nexus.closePosition(p.id)}
-                          className="hover:text-down"
-                        >
-                          <X />
-                        </IconButton>
+                      <div className="flex justify-end gap-1">
+                        {confirmCloseId === p.id ? (
+                          <>
+                            <Button
+                              size="xs"
+                              variant="secondary"
+                              onClick={() => {
+                                setConfirmCloseId(null);
+                                nexus.closePosition(p.id);
+                              }}
+                              className="border-down/50 bg-down/15 text-down hover:bg-down/25"
+                            >
+                              Confirm close
+                            </Button>
+                            <Button size="xs" variant="ghost" onClick={() => setConfirmCloseId(null)}>
+                              Cancel
+                            </Button>
+                          </>
+                        ) : (
+                          <IconButton
+                            label="Close position"
+                            size="sm"
+                            onClick={() => setConfirmCloseId(p.id)}
+                            className="hover:text-down"
+                          >
+                            <X />
+                          </IconButton>
+                        )}
                       </div>
                     </td>
                   </tr>

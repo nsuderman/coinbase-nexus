@@ -277,6 +277,23 @@ export const PositionsTable: React.FC<{
                 const tp1Prog = bracketProgress(p.side, tp1Px, p.mark_price, p.stop_loss, p.take_profit).entry;
                 const slLocked =
                   p.side === 'LONG' ? p.stop_loss > p.entry_price : p.stop_loss < p.entry_price;
+                const posOpenTrades = nexus.trades.filter(
+                  (t) =>
+                    t.product_id === p.product_id &&
+                    t.action.startsWith('OPEN_') &&
+                    t.created_at >= p.opened_at - 120
+                );
+                const pyramidTrades = posOpenTrades.filter((t) =>
+                  t.rationale?.includes('Pyramid Add-On')
+                );
+                const initTrade = posOpenTrades.find(
+                  (t) => !t.rationale?.includes('Pyramid Add-On')
+                );
+                const pyramidContracts = pyramidTrades.reduce(
+                  (sum, t) => sum + (t.contracts || 0),
+                  0
+                );
+                const lastPyramidPx = pyramidTrades[0]?.price;
                 return (
                   <tr
                     key={p.id}
@@ -287,21 +304,47 @@ export const PositionsTable: React.FC<{
                       <div className="flex items-center gap-2.5">
                         <CoinMark symbol={nexus.scanner.find((s) => s.product_id === p.product_id)?.root_symbol || root} size={22} />
                         <div>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-sm font-medium text-fg">{p.display_name}</span>
                             <Badge tone={p.side === 'LONG' ? 'up' : 'down'}>
                               {p.side === 'LONG' ? 'Long' : 'Short'} {p.leverage}x
                             </Badge>
+                            {pyramidContracts > 0 && (
+                              <Badge
+                                tone="accent"
+                                className="cursor-help"
+                              >
+                                <span
+                                  title={
+                                    initTrade && lastPyramidPx
+                                      ? `Initial ${initTrade.contracts}x @ ${formatPrice(initTrade.price)} + Pyramid +${pyramidContracts}x @ ${formatPrice(lastPyramidPx)} → Avg ${formatPrice(p.entry_price)}`
+                                      : `Averaged up +${pyramidContracts}x @ ${lastPyramidPx ? formatPrice(lastPyramidPx) : ''}`
+                                  }
+                                >
+                                  Pyramided +{pyramidContracts}x
+                                </span>
+                              </Badge>
+                            )}
                             {slLocked && (
                               <Badge tone="up">TP1 Banked · Runner</Badge>
                             )}
                           </div>
-                          <div className="text-2xs text-fg-4">{timeAgo(p.opened_at, now)}</div>
+                          <div className="text-2xs text-fg-4">
+                            {timeAgo(p.opened_at, now)}
+                            {pyramidContracts > 0 && initTrade && lastPyramidPx && (
+                              <span className="ml-1.5 text-accent/90">
+                                · {initTrade.contracts}x @ {formatPrice(initTrade.price)} + {pyramidContracts}x @ {formatPrice(lastPyramidPx)}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
                     </td>
                     <td className="num px-3 py-2.5 text-right">
-                      <div className="text-fg">{formatUsd(p.notional_usd, { decimals: 0 })}</div>
+                      <div className="text-fg">
+                        {p.contracts ? `${p.contracts}x · ` : ''}
+                        {formatUsd(p.notional_usd, { decimals: 0 })}
+                      </div>
                       <div className="text-2xs text-fg-4">{formatUsd(p.margin_used_usd, { decimals: 0 })} margin</div>
                     </td>
                     <td className="num px-3 py-2.5 text-right">

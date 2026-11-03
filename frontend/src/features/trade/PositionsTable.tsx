@@ -29,6 +29,7 @@ export const PositionsTable: React.FC<{
   const [confirmFlatten, setConfirmFlatten] = useState(false);
   const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null);
   const [confirmCancelOrderId, setConfirmCancelOrderId] = useState<string | null>(null);
+  const [coolOnCancel, setCoolOnCancel] = useState(true);
   const positions = nexus.portfolio?.positions ?? [];
   const openOrders = nexus.portfolio?.open_orders ?? [];
   const upnl = nexus.portfolio?.gross_unrealized_pnl ?? nexus.portfolio?.unrealized_pnl ?? 0;
@@ -234,40 +235,42 @@ export const PositionsTable: React.FC<{
                     <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
                       <div className="flex justify-end gap-1">
                         {confirmCancelOrderId === o.order_id ? (
-                          <>
-                            <Button
-                              size="xs"
-                              variant="secondary"
-                              onClick={() => {
-                                setConfirmCancelOrderId(null);
-                                nexus.cancelOrder(o.order_id, true);
-                              }}
-                              className="border-amber-400/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
-                              title="Cancel order and block algo from re-ordering this ticker for 2 hours"
+                          <div className="flex items-center gap-2">
+                            <label
+                              className="inline-flex cursor-pointer select-none items-center gap-1 text-2xs text-fg-2"
+                              title="When checked, blocks the algo from re-ordering this ticker for 2 hours"
                             >
-                              Cancel & Cool 2h
-                            </Button>
+                              <input
+                                type="checkbox"
+                                checked={coolOnCancel}
+                                onChange={(e) => setCoolOnCancel(e.target.checked)}
+                                className="h-3 w-3 rounded border-line bg-bg-2 accent-amber-400"
+                              />
+                              <span>Cool 2h</span>
+                            </label>
                             <Button
                               size="xs"
                               variant="secondary"
                               onClick={() => {
                                 setConfirmCancelOrderId(null);
-                                nexus.cancelOrder(o.order_id, false);
+                                nexus.cancelOrder(o.order_id, coolOnCancel);
                               }}
                               className="border-down/50 bg-down/15 text-down hover:bg-down/25"
-                              title="Cancel resting order without blocking future algo signals"
                             >
-                              Cancel only
+                              Confirm cancel
                             </Button>
                             <Button size="xs" variant="ghost" onClick={() => setConfirmCancelOrderId(null)}>
                               Keep
                             </Button>
-                          </>
+                          </div>
                         ) : (
                           <IconButton
                             label="Cancel resting limit order"
                             size="sm"
-                            onClick={() => setConfirmCancelOrderId(o.order_id)}
+                            onClick={() => {
+                              setCoolOnCancel(true);
+                              setConfirmCancelOrderId(o.order_id);
+                            }}
                             className="hover:text-down"
                           >
                             <X />
@@ -417,39 +420,42 @@ export const PositionsTable: React.FC<{
                     <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
                       <div className="flex justify-end gap-1">
                         {confirmCloseId === p.id ? (
-                          <>
-                            <Button
-                              size="xs"
-                              variant="secondary"
-                              onClick={() => {
-                                setConfirmCloseId(null);
-                                nexus.closePosition(p.id, true);
-                              }}
-                              className="border-amber-400/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
-                              title="Close position and block algo from re-entering this ticker for 2 hours"
+                          <div className="flex items-center gap-2">
+                            <label
+                              className="inline-flex cursor-pointer select-none items-center gap-1 text-2xs text-fg-2"
+                              title="When checked, blocks the algo from re-entering this ticker for 2 hours"
                             >
-                              Close & Cool 2h
-                            </Button>
+                              <input
+                                type="checkbox"
+                                checked={coolOnCancel}
+                                onChange={(e) => setCoolOnCancel(e.target.checked)}
+                                className="h-3 w-3 rounded border-line bg-bg-2 accent-amber-400"
+                              />
+                              <span>Cool 2h</span>
+                            </label>
                             <Button
                               size="xs"
                               variant="secondary"
                               onClick={() => {
                                 setConfirmCloseId(null);
-                                nexus.closePosition(p.id, false);
+                                nexus.closePosition(p.id, coolOnCancel);
                               }}
                               className="border-down/50 bg-down/15 text-down hover:bg-down/25"
                             >
-                              Close only
+                              Confirm close
                             </Button>
                             <Button size="xs" variant="ghost" onClick={() => setConfirmCloseId(null)}>
                               Cancel
                             </Button>
-                          </>
+                          </div>
                         ) : (
                           <IconButton
                             label="Close position"
                             size="sm"
-                            onClick={() => setConfirmCloseId(p.id)}
+                            onClick={() => {
+                              setCoolOnCancel(true);
+                              setConfirmCloseId(p.id);
+                            }}
                             className="hover:text-down"
                           >
                             <X />

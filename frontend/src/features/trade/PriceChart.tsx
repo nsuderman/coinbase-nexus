@@ -88,41 +88,17 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
     setPanOffset(0);
   };
 
-  // Non-passive wheel listener on the SVG so wheel zoom / trackpad pan doesn't scroll the page
-  useEffect(() => {
-    const svg = svgRef.current;
-    if (!svg || !totalBars) return;
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      const rect = svg.getBoundingClientRect();
-      const plotW = Math.max(200, width - 72);
-      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / plotW));
-
-      // Horizontal trackpad two-finger swipe or Shift+Wheel pans left/right
-      if (Math.abs(e.deltaX) > Math.abs(e.deltaY) * 0.8 || e.shiftKey) {
-        const rawDelta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-        const stepBars = Math.max(1, Math.round((Math.abs(rawDelta) / 28) * Math.max(1, activeCount / 45)));
-        panByBars(rawDelta < 0 ? stepBars : -stepBars);
-      } else if (Math.abs(e.deltaY) > 0) {
-        // Vertical scroll zooms in (deltaY < 0) or zooms out (deltaY > 0) anchored at cursor
-        zoomBy(e.deltaY > 0 ? 1.16 : 0.86, ratio);
-      }
-    };
-    svg.addEventListener('wheel', onWheel, { passive: false });
-    return () => svg.removeEventListener('wheel', onWheel);
-  }, [totalBars, width, activeCount, clampedOffset, maxOffset]);
-
   const isCustomView = clampedOffset > 0 || (visibleCount !== null && visibleCount !== defaultVisible);
 
   const toolbar = (
     <div className="flex flex-wrap items-center gap-1.5">
-      <div className="flex items-center rounded-md border border-line bg-bg-2 p-0.5">
+      <div className="flex items-center gap-0.5 rounded-md border border-line bg-bg-2 p-0.5">
         <button
           type="button"
-          title="Slide back into history (older candles)"
+          title="Pan left (older candles)"
           disabled={clampedOffset >= maxOffset}
           onClick={() => panByBars(Math.max(5, Math.round(activeCount * 0.25)))}
-          className="flex h-6 w-6 items-center justify-center rounded text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg disabled:opacity-30"
+          className="flex h-6 items-center gap-0.5 rounded px-1.5 text-[11px] font-medium text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg disabled:opacity-30"
         >
           <ChevronLeft className="h-3.5 w-3.5" />
         </button>
@@ -131,9 +107,10 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
           title="Zoom out (show more candles)"
           disabled={activeCount >= totalBars}
           onClick={() => zoomBy(1.25)}
-          className="flex h-6 w-6 items-center justify-center rounded text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg disabled:opacity-30"
+          className="flex h-6 items-center gap-0.5 rounded px-1.5 text-[11px] font-medium text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg disabled:opacity-30"
         >
           <ZoomOut className="h-3.5 w-3.5" />
+          <span>−</span>
         </button>
         <span className="num px-1.5 text-[10px] text-fg-3" title="Visible candles / total loaded">
           {activeCount}/{totalBars || 0}
@@ -143,28 +120,29 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
           title="Zoom in (fewer, wider candles)"
           disabled={activeCount <= 18}
           onClick={() => zoomBy(0.78)}
-          className="flex h-6 w-6 items-center justify-center rounded text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg disabled:opacity-30"
+          className="flex h-6 items-center gap-0.5 rounded px-1.5 text-[11px] font-medium text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg disabled:opacity-30"
         >
           <ZoomIn className="h-3.5 w-3.5" />
+          <span>+</span>
         </button>
         <button
           type="button"
-          title="Slide forward toward live candle"
+          title="Pan right (newer candles)"
           disabled={clampedOffset <= 0}
           onClick={() => panByBars(-Math.max(5, Math.round(activeCount * 0.25)))}
-          className="flex h-6 w-6 items-center justify-center rounded text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg disabled:opacity-30"
+          className="flex h-6 items-center gap-0.5 rounded px-1.5 text-[11px] font-medium text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg disabled:opacity-30"
         >
           <ChevronRight className="h-3.5 w-3.5" />
         </button>
         {isCustomView && (
           <button
             type="button"
-            title="Reset zoom and snap back to live candle (or double-click chart)"
+            title="Reset zoom and snap back to live candle"
             onClick={resetView}
             className="ml-0.5 flex h-6 items-center gap-1 rounded bg-accent/15 px-1.5 text-[10px] font-medium text-accent transition-colors hover:bg-accent/25"
           >
             <RotateCcw className="h-3 w-3" />
-            <span>{clampedOffset > 0 ? `−${clampedOffset}b · Live` : 'Reset'}</span>
+            <span>Reset</span>
           </button>
         )}
       </div>

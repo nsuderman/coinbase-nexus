@@ -666,10 +666,12 @@ class QuantEngine:
             decel_mult = 0.45
         chop_dampener = 0.65 if hmm_state == "CHOP" else (1.0 + min(0.22, (er_20 - 0.25) * 0.45))
         vol_mult = 1.0 + min(0.20, (realized_vol_ann / 220.0))
-        if relative_volume < 0.45:
-            rvol_mult = 0.55
-        elif relative_volume < 0.65:
-            rvol_mult = 0.78
+        if relative_volume < 0.55:
+            rvol_mult = 0.50
+        elif relative_volume < 0.75:
+            rvol_mult = 0.72
+        elif relative_volume >= 2.00:
+            rvol_mult = 1.15
         elif relative_volume >= 1.35:
             rvol_mult = 1.08
         else:

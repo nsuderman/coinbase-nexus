@@ -1190,13 +1190,15 @@ class AlgoTraderEngine:
             venue = "PAPER_SIM"
             if self.config.get("trading_mode") == "LIVE" and settings.coinbase_configured:
                 order_side = "BUY" if side == "LONG" else "SELL"
-                await market_hub.place_live_coinbase_order(
+                live_res = await market_hub.place_live_coinbase_order(
                     product_id=pid,
                     side=order_side,
                     base_size=add_contracts if pos["contract_type"] == "PERP_FUTURE" else add_qty,
-                    post_only=True,
+                    post_only=False,
                     limit_price=price,
                 )
+                if not live_res.get("success"):
+                    return None
                 venue = "COINBASE_LIVE"
 
             new_qty = round(old_qty + add_qty, 6)
@@ -1214,12 +1216,12 @@ class AlgoTraderEngine:
             pos["notional_usd"] = round(price * new_qty, 2)
             pos["unrealized_pnl"] = round(gross_upnl - total_entry_fee, 2)
             pos["unrealized_pnl_pct"] = round((pos["unrealized_pnl"] / new_margin) * 100.0, 2)
-            # Move combined Stop-Loss into locked profit above/below blended entry while keeping >=0.38% breathing cushion from spot price
+            # Move combined Stop-Loss into locked profit above/below blended entry while keeping >=0.65% breathing cushion from spot price
             if side == "LONG":
-                target_sl = min(new_entry * (1.0 + sl_lock_pct), price * 0.9962)
+                target_sl = min(new_entry * (1.0 + sl_lock_pct), price * 0.9935)
                 pos["stop_loss"] = round(max(float(pos["stop_loss"]), target_sl), 6)
             else:
-                target_sl = max(new_entry * (1.0 - sl_lock_pct), price * 1.0038)
+                target_sl = max(new_entry * (1.0 - sl_lock_pct), price * 1.0065)
                 pos["stop_loss"] = round(min(float(pos["stop_loss"]), target_sl), 6)
             pos["updated_at"] = time.time()
             upsert_position(pos)
@@ -1945,52 +1947,58 @@ class AlgoTraderEngine:
                         report["exits"] += 1
                         continue
 
-                # B) Tapering 3-Stage Winner Pyramid (with >=0.50% stop breathing cushion):
-                #    - Stage 1 (@ +0.85% move): +60% size + lock SL at +0.25% (Guaranteed Net Profit above fees)
-                #    - Stage 2 (@ +1.45% move above new entry): +45% size + lock SL at +0.65% (Guaranteed Profit)
-                #    - Stage 3 (@ +2.05% move above new entry): +35% size + lock SL at +1.10% (Deep Profit Lock)
-
-                trend_aligned = (
-                    (pos["side"] == "LONG" and pos_hmm != "BEAR" and alpha >= 0.0)
-                    or (pos["side"] == "SHORT" and pos_hmm != "BULL" and alpha <= 0.0)
+                # B) Aziz Non-Conflicting 2-Stage Winner Pyramid (with >=0.65% stop breathing cushion):
+                #    - Stage 1 (Early Confirmation @ +0.42%..+0.62% BEFORE TP1): +40% size on high-RVOL trend confirmation
+                #    - Stage 2 (House-Money Runner Pyramid @ +1.35% AFTER 50% TP1 banked): +45% size + lock SL at +0.45% above new entry
+                pos_rvol = float(snap.get("rvol") or 1.0)
+                strict_trend_aligned = (
+                    (pos["side"] == "LONG" and pos_hmm == "BULL" and alpha >= 45.0)
+                    or (pos["side"] == "SHORT" and pos_hmm == "BEAR" and alpha <= -45.0)
                 )
-                if trend_aligned and abs(pos_z) <= 2.35:
-                    is_intraday_pyr, _, _ = self._cde_margin_schedule()
-                    is_perp_pos = pos.get("contract_type") == "PERP_FUTURE"
-                    port_pyr = get_kv("portfolio") or {"initial_capital": 10000.0, "realized_pnl": 0.0}
-                    eq_scale = max(0.005, (float(port_pyr.get("initial_capital") or 10000.0) + float(port_pyr.get("realized_pnl") or 0.0)) / 50000.0)
+                if strict_trend_aligned and abs(pos_z) <= 1.95:
                     pyr_stage = 0
                     pyr_frac = 0.0
                     pyr_lock = 0.0
                     pyr_min_notional = 0.0
-                    if locked_profit_pct < 0.01 and raw_move_pct >= 0.85:
+                    already_scaled_in = pos["id"] in self._scaled_in_ids
+                    already_scaled_out = (pos["id"] in self._scaled_out_ids) or (locked_profit_pct >= 0.25)
+
+                    if (
+                        not already_scaled_in
+                        and not already_scaled_out
+                        and 0.42 <= raw_move_pct <= 0.62
+                        and pos_hmm_conf >= 70.0
+                        and pos_rvol >= 1.15
+                        and abs(pos_z) <= 1.80
+                    ):
                         pyr_stage = 1
-                        pyr_frac = 0.60
-                        pyr_lock = 0.0025
-                        pyr_min_notional = round(((10000.0 if is_intraday_pyr else 7500.0) if is_perp_pos else 4500.0) * eq_scale, 2)
-                    elif 0.01 <= locked_profit_pct < 0.55 and raw_move_pct >= 1.45:
+                        pyr_frac = 0.40
+                        pyr_lock = -0.0020
+                    elif (
+                        already_scaled_out
+                        and locked_profit_pct < 0.42
+                        and raw_move_pct >= 1.35
+                        and pos_hmm_conf >= 75.0
+                        and pos_rvol >= 1.15
+                        and abs(alpha) >= 48.0
+                    ):
                         pyr_stage = 2
                         pyr_frac = 0.45
-                        pyr_lock = 0.0065
-                        pyr_min_notional = round(((13500.0 if is_intraday_pyr else 10000.0) if is_perp_pos else 0.0) * eq_scale, 2)
-                    elif 0.55 <= locked_profit_pct < 1.00 and raw_move_pct >= 2.05:
-                        pyr_stage = 3
-                        pyr_frac = 0.35
-                        pyr_lock = 0.0110
+                        pyr_lock = 0.0045
 
                     if pyr_stage > 0:
-                        self._scaled_in_ids.add(pos["id"])
                         scaled = await self.scale_in_position(
                             pos["id"],
                             fraction=pyr_frac,
                             sl_lock_pct=pyr_lock,
                             min_target_notional=pyr_min_notional,
                             reason=(
-                                f"Stage-{pyr_stage} Pyramid Add-On (+{int(pyr_frac * 100)}% on +{raw_move_pct:.2f}% winner, "
-                                f"Alpha {alpha:+.1f}, {pos_hmm} {pos_hmm_conf:.0f}%) — SL locked at +{pyr_lock * 100:.2f}%"
+                                f"Aziz Stage-{pyr_stage} Pyramid Add-On (+{int(pyr_frac * 100)}% on +{raw_move_pct:.2f}% winner, "
+                                f"RVOL {pos_rvol:.2f}x, Alpha {alpha:+.1f}, {pos_hmm} {pos_hmm_conf:.0f}%)"
                             ),
                         )
                         if scaled:
+                            self._scaled_in_ids.add(pos["id"])
                             report["executed"] += 1
 
                 hold_age_s = now_ts - float(pos.get("opened_at") or 0.0)

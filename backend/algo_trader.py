@@ -2159,15 +2159,23 @@ class AlgoTraderEngine:
             cand_vel_1h = float(cand.get("velocity_15m_pct") or 0.0)
             cand_vel_2h = float(cand.get("velocity_2h_pct") or 0.0)
             # Multi-Timeframe Alignment + Anti-Chasing Initial Entry Gate:
-            # LONG requires active rising 1h/2h momentum, Price > SMA20 (Z >= +0.05), and RSI 50..70 (not overextended > 1.40σ)
-            # SHORT requires active falling 1h/2h momentum, Price < SMA20 (Z <= -0.05), and RSI 30..50 (not oversold < -1.40σ)
+            # Standard low-RVOL entries cap at Z <= 1.55 / RSI <= 73; High-RVOL Breakout Ignition (RVOL >= 1.35x,
+            # HMM >= 75%, ER >= 0.28) allows Z up to 2.55 / RSI up to 88.5 so morning volume breakouts aren't blocked.
+            is_rvol_breakout_ignition = (
+                rvol >= 1.35
+                and cand_hmm_conf >= 75.0
+                and cand_er >= 0.28
+            )
+            max_entry_z = 2.55 if is_rvol_breakout_ignition else 1.55
+            max_entry_rsi = 88.5 if is_rvol_breakout_ignition else 73.0
+            min_entry_rsi = 11.5 if is_rvol_breakout_ignition else 27.0
             exhausted = (
                 (
                     side == "LONG"
                     and (
-                        cand_rsi > 70.0
+                        cand_rsi > max_entry_rsi
                         or cand_rsi < 50.0
-                        or cand_z > 1.40
+                        or cand_z > max_entry_z
                         or cand_z < 0.05
                         or cand_vel_1h <= 0.02
                         or cand_vel_2h <= 0.0
@@ -2176,9 +2184,9 @@ class AlgoTraderEngine:
                 or (
                     side == "SHORT"
                     and (
-                        cand_rsi < 30.0
+                        cand_rsi < min_entry_rsi
                         or cand_rsi > 50.0
-                        or cand_z < -1.40
+                        or cand_z < -max_entry_z
                         or cand_z > -0.05
                         or cand_vel_1h >= -0.02
                         or cand_vel_2h >= 0.0

@@ -588,29 +588,49 @@ class QuantEngine:
         f_obi = _clamp(obi_pct * 1.25)
         f_tape = _clamp(tape_delta_pct * 1.15)
 
-        # Directional Z-Score & RSI Factor (no counter-trend pullback/bounce boosts):
+        # Directional Z-Score & RSI Factor (supports High-RVOL Breakout Ignition after quiet overnight ranges):
         abs_z = abs(z_score)
         z_sign = 1.0 if z_score >= 0 else -1.0
+        is_high_rvol_breakout = (
+            hmm_state in ("BULL", "BEAR")
+            and hmm_confidence >= 75.0
+            and er_20 >= 0.28
+            and relative_volume >= 1.35
+        )
+        z_taper_ceil = 2.65 if is_high_rvol_breakout else 2.20
         if abs_z <= 1.5:
             f_zscore = _clamp(z_score * 24.0 + (rsi_14 - 50.0) * 0.85)
-        elif abs_z <= 2.2:
-            taper = (2.2 - abs_z) / 0.7
-            f_zscore = _clamp(z_sign * taper * 33.0 + (rsi_14 - 50.0) * 0.4 * taper)
+        elif abs_z <= z_taper_ceil:
+            taper = (z_taper_ceil - abs_z) / max(0.3, z_taper_ceil - 1.5)
+            base_boost = 28.0 if is_high_rvol_breakout else 0.0
+            f_zscore = _clamp(
+                z_sign * (base_boost + taper * 22.0) + (rsi_14 - 50.0) * 0.35 * taper
+            )
         else:
-            rev_mag = (abs_z - 2.2) * 48.0
+            rev_mag = (abs_z - z_taper_ceil) * 48.0
             f_zscore = _clamp(-z_sign * rev_mag + (50.0 - rsi_14) * 1.1)
 
         f_volatility = _clamp((realized_vol_ann - 25.0) * 1.2, 0.0, 100.0)
 
         # Basis/Funding factor: negative funding + slight discount supports squeeze LONG;
-        # overheated positive funding + high premium supports SHORT
-        f_basis = _clamp(-basis_bps * 1.8 - funding_bps_hr * 25.0)
+        # overheated positive funding + high premium supports SHORT (only for true 2030 perpetuals, not dated monthly futures)
+        is_true_perp = "DEC30" in pid
+        f_basis = _clamp(-basis_bps * 1.8 - funding_bps_hr * 25.0) if is_true_perp else 0.0
 
         # Determine regime & strategy fit (only trigger ZSCORE_STAT_ARB on true exhaustion
-        # when orderflow is not aggressively opposing the mean reversion)
+        # when orderflow is not aggressively opposing the mean reversion and not in a high-RVOL breakout)
         flow_impulse = f_obi * 0.55 + f_tape * 0.45
-        is_overbought_rev = z_score >= 2.35 and rsi_14 >= 72.0 and flow_impulse <= 25.0
-        is_oversold_rev = z_score <= -2.35 and rsi_14 <= 28.0 and flow_impulse >= -25.0
+        rev_z_thresh = 2.70 if is_high_rvol_breakout else 2.35
+        is_overbought_rev = (
+            z_score >= rev_z_thresh
+            and rsi_14 >= (88.5 if is_high_rvol_breakout else 72.0)
+            and flow_impulse <= 25.0
+        )
+        is_oversold_rev = (
+            z_score <= -rev_z_thresh
+            and rsi_14 <= (11.5 if is_high_rvol_breakout else 28.0)
+            and flow_impulse >= -25.0
+        )
         if is_overbought_rev or is_oversold_rev:
             dominant_strategy = "ZSCORE_STAT_ARB"
             regime = (
@@ -622,7 +642,7 @@ class QuantEngine:
                 + f_tape * 0.16
                 + f_basis * 0.12
             )
-        elif abs(basis_bps) >= 18.0 and meta["contract_type"] == "PERP_FUTURE":
+        elif abs(basis_bps) >= 18.0 and meta["contract_type"] == "PERP_FUTURE" and is_true_perp:
             dominant_strategy = "BASIS_FUNDING_CARRY"
             regime = "PERP_PREMIUM_DISLOCATION" if basis_bps > 0 else "PERP_DISCOUNT_SQUEEZE"
             alpha_raw = (
@@ -646,19 +666,29 @@ class QuantEngine:
             else:
                 regime = "BALANCED_RANGE"
 
-        # Dampen raw alpha when HMM detects sideways CHOP, when 15m RSI/Z-score is genuinely overextended,
-        # or when short-term 5m/15m velocity + MACD have actively rolled over against a lagging 1h trend
+        # Dampen raw alpha when HMM detects sideways CHOP, when 15m RSI/Z-score is genuinely overextended
+        # (unless confirmed by High-RVOL Breakout Ignition), or when short-term velocity rolls over
         exhaustion_mult = 1.0
-        if alpha_raw < 0:
-            if rsi_14 < 22.0 or z_score < -2.25:
-                exhaustion_mult = 0.45
-            elif rsi_14 < 27.0 or z_score < -1.95:
-                exhaustion_mult = 0.72
-        elif alpha_raw > 0:
-            if rsi_14 > 78.0 or z_score > 2.25:
-                exhaustion_mult = 0.45
-            elif rsi_14 > 74.0 or z_score > 1.95:
-                exhaustion_mult = 0.72
+        if is_high_rvol_breakout:
+            if (alpha_raw < 0 and (rsi_14 < 11.0 or z_score < -2.65)) or (
+                alpha_raw > 0 and (rsi_14 > 89.0 or z_score > 2.65)
+            ):
+                exhaustion_mult = 0.55
+            elif (alpha_raw < 0 and (rsi_14 < 15.0 or z_score < -2.45)) or (
+                alpha_raw > 0 and (rsi_14 > 85.0 or z_score > 2.45)
+            ):
+                exhaustion_mult = 0.85
+        else:
+            if alpha_raw < 0:
+                if rsi_14 < 22.0 or z_score < -2.25:
+                    exhaustion_mult = 0.45
+                elif rsi_14 < 27.0 or z_score < -1.95:
+                    exhaustion_mult = 0.72
+            elif alpha_raw > 0:
+                if rsi_14 > 78.0 or z_score > 2.25:
+                    exhaustion_mult = 0.45
+                elif rsi_14 > 74.0 or z_score > 1.95:
+                    exhaustion_mult = 0.72
         decel_mult = 1.0
         if alpha_raw > 0 and (vel_15m <= 0.0 or vel_2h <= 0.0 or (vel_5m < -0.05 and macd_hist_bps < 0.0)):
             decel_mult = 0.45
@@ -722,6 +752,7 @@ class QuantEngine:
             "volume_24h": round(tk["volume_24h"], 2),
             "quote_volume_24h": round(tk["quote_volume_24h"], 0),
             "relative_volume": relative_volume,
+            "rvol": relative_volume,
             "high_24h": tk["high_24h"],
             "low_24h": tk["low_24h"],
             "range_24h_pct": round(range_24h_pct, 2),

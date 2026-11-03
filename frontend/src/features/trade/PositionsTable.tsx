@@ -268,10 +268,10 @@ export const PositionsTable: React.FC<{
               {positions.map((p) => {
                 const prog = bracketProgress(p.side, p.entry_price, p.mark_price, p.stop_loss, p.take_profit);
                 const root = p.product_id.split('-')[0];
-                const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT'].some((k) =>
+                const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT', 'ugi'].some((k) =>
                   p.product_id.startsWith(k)
                 );
-                const tp1Pct = isMacro ? 0.0072 : 0.0095;
+                const tp1Pct = isMacro ? 0.0062 : 0.0075;
                 const tp1Px =
                   p.side === 'LONG' ? p.entry_price * (1 + tp1Pct) : p.entry_price * (1 - tp1Pct);
                 const tp1Prog = bracketProgress(p.side, tp1Px, p.mark_price, p.stop_loss, p.take_profit).entry;
@@ -317,7 +317,7 @@ export const PositionsTable: React.FC<{
                         />
                         {!slLocked && (
                           <span
-                            className="absolute top-1/2 h-2.5 w-0.5 -translate-y-1/2 bg-amber-400"
+                            className="absolute top-1/2 h-2.5 w-0.5 -translate-y-1/2 bg-cyan-400"
                             style={{ left: `${tp1Prog}%` }}
                             title={`TP1 (50% Scale-Out): ${formatPrice(tp1Px)}`}
                           />
@@ -333,7 +333,7 @@ export const PositionsTable: React.FC<{
                           {slLocked ? '🔒 ' : ''}{formatPrice(p.stop_loss)}
                         </span>
                         {!slLocked && (
-                          <span className="text-amber-300/90" title="TP1 (50% Scale-Out)">
+                          <span className="text-cyan-300/90" title="TP1 (50% Scale-Out)">
                             {formatPrice(tp1Px)}
                           </span>
                         )}

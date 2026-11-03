@@ -11,6 +11,7 @@ import { niceTicks, useMeasuredWidth } from '../../ui/charts';
 const C = {
   up: '#2ebd85',
   down: '#f05262',
+  tp1: '#22d3ee',
   grid: 'rgba(255,255,255,0.045)',
   axis: '#70707b',
   ema9: '#5c8dff',
@@ -442,7 +443,7 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
             const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT', 'ugi'].some((k) =>
               pos.product_id.startsWith(k)
             );
-            const tp1Pct = isMacro ? 0.0072 : 0.0095;
+            const tp1Pct = isMacro ? 0.0062 : 0.0075;
             const tp1Px = pos.side === 'LONG' ? pos.entry_price * (1 + tp1Pct) : pos.entry_price * (1 - tp1Pct);
             const slLocked =
               pos.side === 'LONG' ? pos.stop_loss > pos.entry_price : pos.stop_loss < pos.entry_price;
@@ -455,7 +456,7 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
                   {slLocked ? '🔒 Locked SL' : 'Stop'} <strong className="font-semibold">{formatPrice(pos.stop_loss)}</strong>
                 </span>
                 {!slLocked && (
-                  <span className="text-amber-300">
+                  <span className="text-cyan-300">
                     TP1 (50%) <strong className="font-semibold">{formatPrice(tp1Px)}</strong>
                   </span>
                 )}
@@ -620,16 +621,16 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
           </>
         )}
         {ind.vwap && (
-          <path d={g.path((c) => c.vwap)} fill="none" stroke={C.vwap} strokeWidth="1.2" strokeDasharray="4 3" />
+          <path d={g.path((c) => c.vwap)} fill="none" stroke={C.vwap} strokeWidth="1.35" strokeOpacity="0.9" />
         )}
 
         {/* position levels */}
         {pos &&
           (() => {
-            const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT'].some((k) =>
+            const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT', 'ugi'].some((k) =>
               pos.product_id.startsWith(k)
             );
-            const tp1Pct = isMacro ? 0.0072 : 0.0095;
+            const tp1Pct = isMacro ? 0.0062 : 0.0075;
             const tp1Px =
               pos.side === 'LONG'
                 ? pos.entry_price * (1 + tp1Pct)
@@ -641,7 +642,7 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
             const levels: [string, number, string][] = [
               ['Entry', pos.entry_price, '#a4a4af'],
               [slLocked ? 'Locked Profit SL' : 'Stop', pos.stop_loss, slLocked ? '#2ebd85' : C.down],
-              ...(slLocked ? [] : ([['TP1 (50% Out)', tp1Px, '#f0aa3c']] as [string, number, string][])),
+              ...(slLocked ? [] : ([['TP1 (50% Out)', tp1Px, C.tp1]] as [string, number, string][])),
               ['TP2 (Runner)', pos.take_profit, C.up],
             ];
             return levels;

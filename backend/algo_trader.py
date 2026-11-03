@@ -414,6 +414,11 @@ class AlgoTraderEngine:
                 tp_sl_lock = 0.0020
                 runner_tp_mult = 0.030 if is_macro_p else 0.045
 
+            # If full Take-Profit target is already reached on this tick, let full close_position handle 100% exit
+            cur_tp_val = float(pos.get("take_profit") or 0.0)
+            if cur_tp_val > 0 and ((side == "LONG" and price >= cur_tp_val) or (side == "SHORT" and price <= cur_tp_val)):
+                tp_stage = 0
+
             if tp_stage > 0:
                 if not hasattr(self, "_in_flight_pos_ids"):
                     self._in_flight_pos_ids = set()

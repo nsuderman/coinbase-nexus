@@ -615,7 +615,10 @@ class AlgoTraderEngine:
                             target_cash_margin = round(total_eq * 0.066, 2)
                         else:
                             target_cash_margin = round(total_eq * 0.048, 2)
-                    target_notional = round(target_cash_margin * eff_lev, 2)
+                    # Standardize target notional across all contracts using default_leverage (4.0x intraday / 3.0x overnight)
+                    # rather than raw 10x-20x exchange leverage so Index Perps and Crypto Perps have uniform dollar exposure.
+                    sizing_lev = min(eff_lev, float(self.config.get("default_leverage") or 4.0), sched_perp_lev)
+                    target_notional = round(target_cash_margin * sizing_lev, 2)
                 else:
                     if is_small_account:
                         target_notional = max(15.0, round(total_eq * (0.14 if conv_score >= 65.0 else 0.11), 2))
@@ -637,8 +640,13 @@ class AlgoTraderEngine:
                         f"1-contract margin (${min_lot_margin:.2f}) on {product_id} exceeds 38% single-position cap (${total_eq * 0.38:.2f}) for ${total_eq:.2f} account."
                     )
                 contracts = max(1.0, round(target_notional / unit_notional))
-                if (is_small_account or is_mid_account) and ((contracts * unit_notional) / eff_lev) > (total_eq * 0.38):
-                    contracts = max(1.0, float(int((total_eq * 0.38) // min_lot_margin)))
+                if (is_small_account or is_mid_account) and (
+                    ((contracts * unit_notional) / eff_lev) > (total_eq * 0.38)
+                    or (contracts * unit_notional) > (total_eq * 0.85)
+                ):
+                    max_by_notional = max(1, int((total_eq * 0.85) // unit_notional))
+                    max_by_margin = max(1, int((total_eq * 0.38) // min_lot_margin))
+                    contracts = float(min(contracts, max_by_notional, max_by_margin))
                 base_qty = contracts * contract_size
                 actual_notional = base_qty * price
             else:

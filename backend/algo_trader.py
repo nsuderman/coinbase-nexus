@@ -388,28 +388,28 @@ class AlgoTraderEngine:
                 float(p_meta.get("max_leverage") or 5.0) >= 12.0
                 or str(p_meta.get("root_symbol") or "") in {"CHN", "TEK", "US5", "AIP", "DEF", "MC", "GOL", "PAU", "SLR", "COP", "CL", "NGS", "PLT", "PLD"}
             )
-            tp1_trig = 0.72 if is_macro_p else 0.95
-            tp2_trig = 1.45 if is_macro_p else 1.85
-            tp3_trig = 2.40 if is_macro_p else 3.20
+            tp1_trig = 0.62 if is_macro_p else 0.75
+            tp2_trig = 1.35 if is_macro_p else 1.65
+            tp3_trig = 2.20 if is_macro_p else 2.85
 
             tp_stage = 0
             tp_frac = 0.0
             tp_sl_lock = 0.0
             runner_tp_mult = 0.045
-            if raw_move_pct >= tp3_trig and locked_sl_pct < (1.60 if is_macro_p else 2.10):
+            if raw_move_pct >= tp3_trig and locked_sl_pct < (1.50 if is_macro_p else 1.95):
                 tp_stage = 3
                 tp_frac = 0.50
-                tp_sl_lock = 0.0175 if is_macro_p else 0.0230
+                tp_sl_lock = 0.0165 if is_macro_p else 0.0215
                 runner_tp_mult = 0.060 if is_macro_p else 0.085
-            elif raw_move_pct >= tp2_trig and locked_sl_pct < (0.75 if is_macro_p else 0.95):
+            elif raw_move_pct >= tp2_trig and locked_sl_pct < (0.70 if is_macro_p else 0.85):
                 tp_stage = 2
                 tp_frac = 0.50
-                tp_sl_lock = 0.0085 if is_macro_p else 0.0105
+                tp_sl_lock = 0.0080 if is_macro_p else 0.0095
                 runner_tp_mult = 0.045 if is_macro_p else 0.065
-            elif raw_move_pct >= tp1_trig and locked_sl_pct < 0.24:
+            elif raw_move_pct >= tp1_trig and locked_sl_pct < 0.22:
                 tp_stage = 1
                 tp_frac = 0.50
-                tp_sl_lock = 0.0030
+                tp_sl_lock = 0.0025
                 runner_tp_mult = 0.030 if is_macro_p else 0.045
 
             if tp_stage > 0:
@@ -1956,40 +1956,24 @@ class AlgoTraderEngine:
                         report["exits"] += 1
                         continue
 
-                # B) Aziz Non-Conflicting 2-Stage Winner Pyramid (with >=0.65% stop breathing cushion):
-                #    - Stage 1 (Early Confirmation @ +0.42%..+0.62% BEFORE TP1): +40% size on high-RVOL trend confirmation
-                #    - Stage 2 (House-Money Runner Pyramid @ +1.35% AFTER 50% TP1 banked): +45% size + lock SL at +0.45% above new entry
+                # B) Aziz House-Money Runner Pyramid (ONLY after 50% TP1 profit is already banked in cash):
+                #    Never pyramid at +0.50% before TP1 is banked (prevents raising cost basis at local 15m tops).
                 pos_rvol = float(snap.get("relative_volume") or snap.get("rvol") or 1.0)
                 strict_trend_aligned = (
-                    (pos["side"] == "LONG" and pos_hmm == "BULL" and alpha >= 45.0)
-                    or (pos["side"] == "SHORT" and pos_hmm == "BEAR" and alpha <= -45.0)
+                    (pos["side"] == "LONG" and pos_hmm == "BULL" and alpha >= 48.0)
+                    or (pos["side"] == "SHORT" and pos_hmm == "BEAR" and alpha <= -48.0)
                 )
-                if strict_trend_aligned and abs(pos_z) <= 1.95:
+                if strict_trend_aligned and abs(pos_z) <= 1.75:
                     pyr_stage = 0
                     pyr_frac = 0.0
                     pyr_lock = 0.0
                     pyr_min_notional = 0.0
-                    already_scaled_in = (
-                        pos["id"] in self._scaled_in_ids
-                        or float(pos.get("notional_usd") or 0.0) >= 2100.0
-                    )
-                    already_scaled_out = (pos["id"] in self._tp1_banked_ids) or (locked_profit_pct >= 0.25)
+                    already_scaled_out = (pos["id"] in self._tp1_banked_ids) or (locked_profit_pct >= 0.22)
 
                     if (
-                        not already_scaled_in
-                        and not already_scaled_out
-                        and 0.42 <= raw_move_pct <= 0.62
-                        and pos_hmm_conf >= 70.0
-                        and pos_rvol >= 1.15
-                        and abs(pos_z) <= 1.80
-                    ):
-                        pyr_stage = 1
-                        pyr_frac = 0.40
-                        pyr_lock = -0.0095
-                    elif (
                         already_scaled_out
                         and locked_profit_pct < 0.42
-                        and raw_move_pct >= 1.35
+                        and raw_move_pct >= 1.25
                         and pos_hmm_conf >= 75.0
                         and pos_rvol >= 1.15
                         and abs(alpha) >= 48.0
@@ -2164,29 +2148,33 @@ class AlgoTraderEngine:
             cand_z = float(cand.get("z_score") or 0.0)
             cand_vel_1h = float(cand.get("velocity_15m_pct") or 0.0)
             cand_vel_2h = float(cand.get("velocity_2h_pct") or 0.0)
-            # Multi-Timeframe Alignment + Aziz Anti-Chasing VWAP Gate:
-            # Never chase moves that are already extended > 0.95% from VWAP or > 2.40% over 2h (like ZEC at +4.05%, RSI 83.6).
+            # Multi-Timeframe Alignment + Aziz EMA9 Value-Zone & VWAP Gate:
+            # Enter near 15m EMA9 (within 0.35%–0.45% of EMA9, Z <= 1.20–1.40, RSI <= 65–68) and never buy at Upper/Lower Bollinger spikes.
             cand_vwap_dev = abs(float(cand.get("vwap_dev_pct") or 0.0))
+            cand_ema9_dist = abs(float(cand.get("ema9_dist_pct") or 0.0))
             is_rvol_breakout_ignition = (
                 rvol >= 1.35
                 and cand_hmm_conf >= 75.0
                 and cand_er >= 0.28
                 and cand_vwap_dev <= 0.95
+                and cand_ema9_dist <= 0.45
                 and abs(cand_vel_2h) <= 2.40
             )
-            max_entry_z = 2.10 if is_rvol_breakout_ignition else 1.60
-            max_entry_rsi = 76.0 if is_rvol_breakout_ignition else 71.0
-            min_entry_rsi = 24.0 if is_rvol_breakout_ignition else 29.0
+            max_ema9_dist = 0.45 if is_rvol_breakout_ignition else 0.35
+            max_entry_z = 1.40 if is_rvol_breakout_ignition else 1.20
+            max_entry_rsi = 68.0 if is_rvol_breakout_ignition else 65.0
+            min_entry_rsi = 32.0 if is_rvol_breakout_ignition else 35.0
             exhausted = (
-                cand_vwap_dev > 1.05
-                or abs(cand_vel_2h) > 2.50
+                cand_vwap_dev > 0.95
+                or cand_ema9_dist > max_ema9_dist
+                or abs(cand_vel_2h) > 2.40
                 or (
                     side == "LONG"
                     and (
                         cand_rsi > max_entry_rsi
                         or cand_rsi < 50.0
                         or cand_z > max_entry_z
-                        or cand_z < 0.05
+                        or cand_z < 0.02
                         or cand_vel_1h <= 0.02
                         or cand_vel_2h <= 0.0
                     )
@@ -2197,7 +2185,7 @@ class AlgoTraderEngine:
                         cand_rsi < min_entry_rsi
                         or cand_rsi > 50.0
                         or cand_z < -max_entry_z
-                        or cand_z > -0.05
+                        or cand_z > -0.02
                         or cand_vel_1h >= -0.02
                         or cand_vel_2h >= 0.0
                     )

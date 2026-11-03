@@ -468,6 +468,7 @@ class QuantEngine:
         ema9 = ema9_list[-1] if ema9_list else price
         ema21 = ema21_list[-1] if ema21_list else price
         ema_trend_bps = ((ema9 - ema21) / ema21) * 10000.0 if ema21 > 0 else 0.0
+        ema9_dist_pct = ((price - ema9) / ema9) * 100.0 if ema9 > 0 else 0.0
 
         ema12_list = _ema_series(closes, 12)
         ema26_list = _ema_series(closes, 26)
@@ -605,7 +606,9 @@ class QuantEngine:
         f_obi = _clamp(obi_pct * 1.25)
         f_tape = _clamp(tape_delta_pct * 1.15)
 
-        # Directional Z-Score & RSI Factor (supports High-RVOL Breakout Ignition after quiet overnight ranges):
+        # Directional Z-Score & Aziz EMA9 Value-Zone Factor:
+        # Reward pullbacks / consolidations near 15m EMA9 (Z in [0.05..1.25], within 0.35% of EMA9)
+        # instead of peaking at the Upper/Lower Bollinger Band (Z = 1.5..1.8) right before mean reversion.
         abs_z = abs(z_score)
         z_sign = 1.0 if z_score >= 0 else -1.0
         is_high_rvol_breakout = (
@@ -614,16 +617,36 @@ class QuantEngine:
             and er_20 >= 0.28
             and relative_volume >= 1.35
             and abs(vwap_dev_pct) <= 0.95
+            and abs(ema9_dist_pct) <= 0.42
             and abs(vel_2h) <= 2.40
         )
-        z_taper_ceil = 2.30 if is_high_rvol_breakout else 2.05
-        if abs_z <= 1.5:
-            f_zscore = _clamp(z_score * 24.0 + (rsi_14 - 50.0) * 0.85)
+        in_bull_ema9_value_zone = (
+            hmm_state == "BULL"
+            and -0.18 <= ema9_dist_pct <= 0.35
+            and 0.0 <= z_score <= 1.25
+            and 50.0 <= rsi_14 <= 66.5
+        )
+        in_bear_ema9_value_zone = (
+            hmm_state == "BEAR"
+            and -0.35 <= ema9_dist_pct <= 0.18
+            and -1.25 <= z_score <= 0.0
+            and 33.5 <= rsi_14 <= 50.0
+        )
+        z_taper_ceil = 2.05 if is_high_rvol_breakout else 1.75
+        if in_bull_ema9_value_zone:
+            f_zscore = _clamp(28.0 + (1.25 - abs_z) * 12.0 + (rsi_14 - 50.0) * 0.70)
+        elif in_bear_ema9_value_zone:
+            f_zscore = _clamp(-(28.0 + (1.25 - abs_z) * 12.0) + (rsi_14 - 50.0) * 0.70)
+        elif abs_z <= 1.25:
+            raw_fz = z_score * 20.0 + (rsi_14 - 50.0) * 0.75
+            if abs(ema9_dist_pct) > 0.42:
+                raw_fz *= 0.45
+            f_zscore = _clamp(raw_fz)
         elif abs_z <= z_taper_ceil:
-            taper = (z_taper_ceil - abs_z) / max(0.3, z_taper_ceil - 1.5)
-            base_boost = 20.0 if is_high_rvol_breakout else 0.0
+            taper = (z_taper_ceil - abs_z) / max(0.3, z_taper_ceil - 1.25)
+            base_boost = 10.0 if is_high_rvol_breakout else 0.0
             f_zscore = _clamp(
-                z_sign * (base_boost + taper * 22.0) + (rsi_14 - 50.0) * 0.35 * taper
+                z_sign * (base_boost + taper * 12.0) + (rsi_14 - 50.0) * 0.25 * taper
             )
         else:
             rev_mag = (abs_z - z_taper_ceil) * 48.0
@@ -709,9 +732,19 @@ class QuantEngine:
                 elif rsi_14 > 74.0 or z_score > 1.95:
                     exhaustion_mult = 0.72
         decel_mult = 1.0
-        if alpha_raw > 0 and (vel_15m <= 0.0 or vel_2h <= 0.0 or (vel_5m < -0.05 and macd_hist_bps < 0.0)):
+        bull_ema_pullback_ok = hmm_state == "BULL" and price >= ema21 and vel_5m >= -0.40
+        bear_ema_pullback_ok = hmm_state == "BEAR" and price <= ema21 and vel_5m <= 0.40
+        if alpha_raw > 0 and (
+            vel_15m <= 0.0
+            or vel_2h <= 0.0
+            or (not bull_ema_pullback_ok and vel_5m < -0.05 and macd_hist_bps < 0.0)
+        ):
             decel_mult = 0.45
-        elif alpha_raw < 0 and (vel_15m >= 0.0 or vel_2h >= 0.0 or (vel_5m > 0.05 and macd_hist_bps > 0.0)):
+        elif alpha_raw < 0 and (
+            vel_15m >= 0.0
+            or vel_2h >= 0.0
+            or (not bear_ema_pullback_ok and vel_5m > 0.05 and macd_hist_bps > 0.0)
+        ):
             decel_mult = 0.45
         chop_dampener = 0.65 if hmm_state == "CHOP" else (1.0 + min(0.22, (er_20 - 0.25) * 0.45))
         vol_mult = 1.0 + min(0.20, (realized_vol_ann / 220.0))
@@ -788,6 +821,7 @@ class QuantEngine:
             "vwap_dev_pct": round(vwap_dev_pct, 3),
             "ema_9": round(ema9, 4),
             "ema_21": round(ema21, 4),
+            "ema9_dist_pct": round(ema9_dist_pct, 3),
             "ema_trend_bps": round(ema_trend_bps, 1),
             "macd_hist_bps": round(macd_hist_bps, 2),
             "bb_upper": round(bb_upper, 4),

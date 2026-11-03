@@ -2166,9 +2166,9 @@ class AlgoTraderEngine:
                 and cand_hmm_conf >= 75.0
                 and cand_er >= 0.28
             )
-            max_entry_z = 2.55 if is_rvol_breakout_ignition else 1.55
-            max_entry_rsi = 88.5 if is_rvol_breakout_ignition else 73.0
-            min_entry_rsi = 11.5 if is_rvol_breakout_ignition else 27.0
+            max_entry_z = 2.85 if is_rvol_breakout_ignition else 1.85
+            max_entry_rsi = 89.0 if is_rvol_breakout_ignition else 75.0
+            min_entry_rsi = 11.0 if is_rvol_breakout_ignition else 25.0
             exhausted = (
                 (
                     side == "LONG"

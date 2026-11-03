@@ -20,14 +20,21 @@ def _ema_series(values: list[float], period: int) -> list[float]:
 
 
 def _compute_rsi(closes: list[float], period: int = 14) -> float:
+    """Institutional Wilder's exponentially smoothed RSI(14)."""
     if len(closes) < 3:
         return 50.0
     deltas = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
-    window = deltas[-period:] if len(deltas) >= period else deltas
-    gains = [d if d > 0 else 0.0 for d in window]
-    losses = [-d if d < 0 else 0.0 for d in window]
-    avg_gain = sum(gains) / len(window)
-    avg_loss = sum(losses) / len(window)
+    if len(deltas) <= period:
+        gains = [max(0.0, d) for d in deltas]
+        losses = [max(0.0, -d) for d in deltas]
+        avg_gain = sum(gains) / len(deltas)
+        avg_loss = sum(losses) / len(deltas)
+    else:
+        avg_gain = sum(max(0.0, d) for d in deltas[:period]) / period
+        avg_loss = sum(max(0.0, -d) for d in deltas[:period]) / period
+        for d in deltas[period:]:
+            avg_gain = (avg_gain * (period - 1.0) + max(0.0, d)) / period
+            avg_loss = (avg_loss * (period - 1.0) + max(0.0, -d)) / period
     if avg_loss == 0:
         return 75.0 if avg_gain > 0 else 50.0
     rs = avg_gain / avg_loss
@@ -597,12 +604,12 @@ class QuantEngine:
             and er_20 >= 0.28
             and relative_volume >= 1.35
         )
-        z_taper_ceil = 2.65 if is_high_rvol_breakout else 2.20
+        z_taper_ceil = 2.90 if is_high_rvol_breakout else 2.25
         if abs_z <= 1.5:
             f_zscore = _clamp(z_score * 24.0 + (rsi_14 - 50.0) * 0.85)
         elif abs_z <= z_taper_ceil:
             taper = (z_taper_ceil - abs_z) / max(0.3, z_taper_ceil - 1.5)
-            base_boost = 28.0 if is_high_rvol_breakout else 0.0
+            base_boost = 30.0 if is_high_rvol_breakout else 0.0
             f_zscore = _clamp(
                 z_sign * (base_boost + taper * 22.0) + (rsi_14 - 50.0) * 0.35 * taper
             )
@@ -620,15 +627,15 @@ class QuantEngine:
         # Determine regime & strategy fit (only trigger ZSCORE_STAT_ARB on true exhaustion
         # when orderflow is not aggressively opposing the mean reversion and not in a high-RVOL breakout)
         flow_impulse = f_obi * 0.55 + f_tape * 0.45
-        rev_z_thresh = 2.70 if is_high_rvol_breakout else 2.35
+        rev_z_thresh = 2.95 if is_high_rvol_breakout else 2.35
         is_overbought_rev = (
             z_score >= rev_z_thresh
-            and rsi_14 >= (88.5 if is_high_rvol_breakout else 72.0)
+            and rsi_14 >= (89.5 if is_high_rvol_breakout else 74.0)
             and flow_impulse <= 25.0
         )
         is_oversold_rev = (
             z_score <= -rev_z_thresh
-            and rsi_14 <= (11.5 if is_high_rvol_breakout else 28.0)
+            and rsi_14 <= (10.5 if is_high_rvol_breakout else 26.0)
             and flow_impulse >= -25.0
         )
         if is_overbought_rev or is_oversold_rev:
@@ -670,12 +677,12 @@ class QuantEngine:
         # (unless confirmed by High-RVOL Breakout Ignition), or when short-term velocity rolls over
         exhaustion_mult = 1.0
         if is_high_rvol_breakout:
-            if (alpha_raw < 0 and (rsi_14 < 11.0 or z_score < -2.65)) or (
-                alpha_raw > 0 and (rsi_14 > 89.0 or z_score > 2.65)
+            if (alpha_raw < 0 and (rsi_14 < 10.5 or z_score < -2.90)) or (
+                alpha_raw > 0 and (rsi_14 > 89.5 or z_score > 2.90)
             ):
                 exhaustion_mult = 0.55
-            elif (alpha_raw < 0 and (rsi_14 < 15.0 or z_score < -2.45)) or (
-                alpha_raw > 0 and (rsi_14 > 85.0 or z_score > 2.45)
+            elif (alpha_raw < 0 and (rsi_14 < 14.0 or z_score < -2.65)) or (
+                alpha_raw > 0 and (rsi_14 > 86.0 or z_score > 2.65)
             ):
                 exhaustion_mult = 0.85
         else:

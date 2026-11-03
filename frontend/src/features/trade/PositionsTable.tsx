@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Repeat, X } from 'lucide-react';
 import type { Nexus } from '../../hooks/useNexus';
 import { useNow } from '../../hooks/useNow';
@@ -21,6 +21,7 @@ const bracketProgress = (side: string, entry: number, mark: number, sl: number, 
 
 export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ nexus, compact }) => {
   const now = useNow(5000);
+  const [confirmFlatten, setConfirmFlatten] = useState(false);
   const positions = nexus.portfolio?.positions ?? [];
   const openOrders = nexus.portfolio?.open_orders ?? [];
   const upnl = nexus.portfolio?.gross_unrealized_pnl ?? nexus.portfolio?.unrealized_pnl ?? 0;
@@ -80,9 +81,33 @@ export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ 
       }
       actions={
         positions.length ? (
-          <Button size="xs" variant="ghost" onClick={nexus.flattenAll} className="text-down hover:text-down">
-            Close all
-          </Button>
+          confirmFlatten ? (
+            <div className="flex items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="secondary"
+                onClick={() => {
+                  setConfirmFlatten(false);
+                  nexus.flattenAll();
+                }}
+                className="border-down/50 bg-down/15 text-down hover:bg-down/25"
+              >
+                Confirm close all ({positions.length})
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => setConfirmFlatten(false)}>
+                Cancel
+              </Button>
+            </div>
+          ) : (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => setConfirmFlatten(true)}
+              className="text-down hover:text-down"
+            >
+              Close all
+            </Button>
+          )
         ) : null
       }
       flush

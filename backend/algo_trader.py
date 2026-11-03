@@ -751,13 +751,13 @@ class AlgoTraderEngine:
                 "opened_at": now,
                 "updated_at": now,
             }
-            upsert_position(pos)
-
-            port["cash_balance"] = round(
-                float(port["cash_balance"]) - margin_required - fee_usd, 2
-            )
-            port["total_fees"] = round(float(port.get("total_fees") or 0.0) + fee_usd, 2)
-            set_kv("portfolio", port)
+            if not (venue == "COINBASE_LIVE" and use_post_only):
+                upsert_position(pos)
+                port["cash_balance"] = round(
+                    float(port["cash_balance"]) - margin_required - fee_usd, 2
+                )
+                port["total_fees"] = round(float(port.get("total_fees") or 0.0) + fee_usd, 2)
+                set_kv("portfolio", port)
 
             trade_rec = {
                 "id": f"trd-{int(now * 1000)}-{secrets.token_hex(3)}",

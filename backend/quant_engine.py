@@ -520,10 +520,20 @@ class QuantEngine:
         funding_bps_hr = funding_rate * 10000.0
         funding_apr_pct = funding_rate * 24.0 * 365.0 * 100.0
 
-        # 8. 3-State Gaussian HMM Regime Filter on 1h Structural Candles (24h window) + 15m Confirmation
-        er_1h = _compute_efficiency_ratio(closes_1h, 24)
-        er_15m = _compute_efficiency_ratio(closes, 20)
-        er_20 = er_1h * 0.70 + er_15m * 0.30 if len(candles_1h) >= 12 else er_15m
+        # 8. 3-State Gaussian HMM Regime Filter on Multi-Horizon Structural Candles (6h/12h/24h 1h + 2h/3.5h/5h 15m)
+        # Taking max across (6h, 12h, 24h) and (2h, 3.5h, 5h) prevents a clean 2h–12h morning trend reversal
+        # from being misclassified as CHOP just because price returned near yesterday's 24h-ago level.
+        er_1h = max(
+            _compute_efficiency_ratio(closes_1h, 6),
+            _compute_efficiency_ratio(closes_1h, 12),
+            _compute_efficiency_ratio(closes_1h, 24),
+        )
+        er_15m = max(
+            _compute_efficiency_ratio(closes, 8),
+            _compute_efficiency_ratio(closes, 14),
+            _compute_efficiency_ratio(closes, 20),
+        )
+        er_20 = er_1h * 0.55 + er_15m * 0.45 if len(candles_1h) >= 6 else er_15m
 
         ema9_1h_list = _ema_series(closes_1h, 9)
         ema21_1h_list = _ema_series(closes_1h, 21)

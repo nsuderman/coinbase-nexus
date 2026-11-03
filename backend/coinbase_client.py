@@ -547,7 +547,7 @@ class CoinbaseMarketHub:
             # 1. Register all active Coinbase Perpetuals & Dated Futures (Crypto, Equities/Indices, Commodities)
             for p in fut_products:
                 pid = p.get("product_id")
-                if not pid or p.get("is_disabled") or p.get("trading_disabled"):
+                if not pid or p.get("is_disabled") or p.get("trading_disabled") or p.get("view_only") or p.get("cancel_only"):
                     continue
                 price = float(p.get("price") or p.get("mid_market_price") or 0.0)
                 if price <= 0:

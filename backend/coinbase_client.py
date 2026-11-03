@@ -756,25 +756,64 @@ class CoinbaseMarketHub:
                 cur["volume"] = round(cur["volume"] + c["volume"], 4)
         return [buckets[k] for k in sorted(buckets.keys())]
 
+    def _ensure_live_bucket(
+        self,
+        pid: str,
+        series: list[dict[str, float]],
+        timeframe: str,
+        now_ts: float | None = None,
+    ) -> list[dict[str, float]]:
+        """Ensure the current wall-clock candle bucket is present and anchored to live price."""
+        if not series:
+            return series
+        out = [dict(c) for c in series]
+        live_px = float(self.tickers.get(pid, {}).get("price") or 0.0)
+        if live_px <= 0:
+            live_px = float(out[-1]["close"])
+        bucket_map = {
+            "1m": 60,
+            "5m": 300,
+            "15m": 900,
+            "1h": 3600,
+            "1d": 86400,
+            "1w": 604800,
+        }
+        b_sec = bucket_map.get(timeframe, 60)
+        cur_bucket = (int(now_ts or time.time()) // b_sec) * b_sec
+        last_time = int(out[-1]["time"])
+        if last_time < cur_bucket:
+            prev_close = float(out[-1]["close"])
+            out.append(
+                {
+                    "time": cur_bucket,
+                    "open": prev_close,
+                    "high": max(prev_close, live_px),
+                    "low": min(prev_close, live_px),
+                    "close": live_px,
+                    "volume": 0.0,
+                }
+            )
+            if len(out) > 300:
+                out = out[-300:]
+        else:
+            out[-1]["close"] = live_px
+            out[-1]["high"] = max(float(out[-1]["high"]), live_px)
+            out[-1]["low"] = min(float(out[-1]["low"]), live_px)
+        return out
+
     async def fetch_timeframe_candles(
         self, product_id: str, timeframe: str = "1m"
     ) -> list[dict[str, float]]:
         """Fetch real Coinbase candles for 1m, 5m, 15m, 1h, 1d, or 1w timeframe."""
         pid = product_id if product_id in INSTRUMENT_MAP else "BIP-20DEC30-CDE"
-        if timeframe == "1m" and pid in self._real_1m_loaded and len(self.candles_1m.get(pid, [])) >= 180:
-            return list(self.candles_1m[pid])
-
         now = time.time()
+        if timeframe == "1m" and pid in self._real_1m_loaded and len(self.candles_1m.get(pid, [])) >= 180:
+            return self._ensure_live_bucket(pid, list(self.candles_1m[pid]), timeframe, now)
+
         ttl = 60.0 if timeframe in ("1d", "1w") else 15.0
         cached = self._tf_cache.get((pid, timeframe))
         if cached and now - cached[0] < ttl and cached[1]:
-            series = [dict(c) for c in cached[1]]
-            live_px = float(self.tickers[pid].get("price") or 0.0)
-            if live_px > 0 and series:
-                series[-1]["close"] = live_px
-                series[-1]["high"] = max(series[-1]["high"], live_px)
-                series[-1]["low"] = min(series[-1]["low"], live_px)
-            return series
+            return self._ensure_live_bucket(pid, cached[1], timeframe, now)
 
         meta = INSTRUMENT_MAP[pid]
         gran_map = {
@@ -911,6 +950,7 @@ class CoinbaseMarketHub:
                 logger.debug("fetch_timeframe_candles(%s, %s) v3 error: %s", pid, timeframe, exc)
 
         if result:
+            result = self._ensure_live_bucket(pid, result, timeframe, now)
             self._tf_cache[(pid, timeframe)] = (now, result)
             if timeframe == "1m":
                 dq = self.candles_1m[pid]
@@ -934,7 +974,7 @@ class CoinbaseMarketHub:
                 self._real_1m_loaded.add(pid)
             return result
 
-        return list(self.candles_1m.get(pid, []))
+        return self._ensure_live_bucket(pid, list(self.candles_1m.get(pid, [])), timeframe, now)
 
     async def refresh_l2_books(self, batch_size: int = 6) -> None:
         """Poll L2 orderbooks concurrently for priority instruments using persistent HTTP keep-alive."""

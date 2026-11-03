@@ -37,6 +37,18 @@ export interface StreamState {
 
 const HISTORY = 60;
 const push = (arr: number[], v: number) => [...arr.slice(-(HISTORY - 1)), v];
+const getBucketSec = (tf: Timeframe): number =>
+  tf === '1m'
+    ? 60
+    : tf === '5m'
+    ? 300
+    : tf === '15m'
+    ? 900
+    : tf === '1h'
+    ? 3600
+    : tf === '1d'
+    ? 86400
+    : 604800;
 
 interface PendingTick {
   price: number;
@@ -162,13 +174,29 @@ export function useNexus(enabled: boolean) {
         if (sel) {
           setChartData((prev) => {
             if (!prev || prev.product_id !== selectedRef.current) return prev;
-            const candles = prev.candles.slice();
+            const bSec = getBucketSec(timeframeRef.current);
+            const curBucket = Math.floor(Date.now() / 1000 / bSec) * bSec;
+            let candles = prev.candles.slice();
             if (candles.length) {
-              const last = { ...candles[candles.length - 1] };
-              last.close = sel.price;
-              last.high = Math.max(last.high, sel.price);
-              last.low = Math.min(last.low, sel.price);
-              candles[candles.length - 1] = last;
+              const last = candles[candles.length - 1];
+              if (last.time < curBucket) {
+                candles.push({
+                  ...last,
+                  time: curBucket,
+                  open: last.close,
+                  high: Math.max(last.close, sel.price),
+                  low: Math.min(last.close, sel.price),
+                  close: sel.price,
+                  volume: 0,
+                });
+                if (candles.length > 300) candles = candles.slice(-300);
+              } else {
+                const updated = { ...last };
+                updated.close = sel.price;
+                updated.high = Math.max(updated.high, sel.price);
+                updated.low = Math.min(updated.low, sel.price);
+                candles[candles.length - 1] = updated;
+              }
             }
             return {
               ...prev,
@@ -192,18 +220,50 @@ export function useNexus(enabled: boolean) {
       }
     }, 250);
 
+    let tickSec = 0;
     const rate = setInterval(() => {
       const n = msgCount.current;
       msgCount.current = 0;
       setMsgRate(n);
       setMsgRateHistory((h) => push(h, n));
+
+      // Roll over to a new live candle bar immediately when the timeframe boundary hits 00:00
+      const bSec = getBucketSec(timeframeRef.current);
+      const nowSec = Math.floor(Date.now() / 1000);
+      const curBucket = Math.floor(nowSec / bSec) * bSec;
+      let rolledOver = false;
+      setChartData((prev) => {
+        if (!prev || prev.product_id !== selectedRef.current || !prev.candles.length) return prev;
+        const last = prev.candles[prev.candles.length - 1];
+        if (last.time >= curBucket) return prev;
+        rolledOver = true;
+        const px = prev.snapshot?.price || last.close;
+        const nextCandles = [
+          ...prev.candles,
+          {
+            ...last,
+            time: curBucket,
+            open: last.close,
+            high: Math.max(last.close, px),
+            low: Math.min(last.close, px),
+            close: px,
+            volume: 0,
+          },
+        ].slice(-300);
+        return { ...prev, candles: nextCandles };
+      });
+
+      tickSec += 1;
+      if (rolledOver || (timeframeRef.current !== '1m' && tickSec % 15 === 0)) {
+        fetchChart(selectedRef.current, timeframeRef.current);
+      }
     }, 1000);
 
     return () => {
       clearInterval(flush);
       clearInterval(rate);
     };
-  }, [enabled, pulse]);
+  }, [enabled, pulse, fetchChart]);
 
   // ------------------------------------------------------------- websocket
   useEffect(() => {

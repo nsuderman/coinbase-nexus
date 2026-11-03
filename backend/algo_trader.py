@@ -49,8 +49,12 @@ class AlgoTraderEngine:
         self.risk_checks_count: int = 0
         self.last_risk_check_ts: float = time.time()
         self.last_trade_ts: float = 0.0
-        self.last_closed_by_pid: dict[str, float] = {}
-        self.last_closed_by_root: dict[str, float] = {}
+        self.last_closed_by_pid: dict[str, float] = {
+            k: float(v) for k, v in (get_kv("last_closed_by_pid") or {}).items()
+        }
+        self.last_closed_by_root: dict[str, float] = {
+            k: float(v) for k, v in (get_kv("last_closed_by_root") or {}).items()
+        }
         self._tp1_banked_ids: set[str] = set(get_kv("tp1_banked_ids") or [])
         self._trimmed_loser_ids: set[str] = set(get_kv("trimmed_loser_ids") or [])
         self._scaled_in_ids: set[str] = set(get_kv("scaled_in_ids") or [])
@@ -962,12 +966,17 @@ class AlgoTraderEngine:
                 self.last_squeeze_ts_by_side[side] = now
                 set_kv("last_squeeze_ts_by_side", self.last_squeeze_ts_by_side)
             if "Recovered Loser-Stub Exit" not in reason:
-                # Profitable exits only pause 10m (600s) vs 45m (2700s) for losing stop-outs
-                cd_stamp = (now - 2100.0) if net_pnl > 0 else now
+                # Manual close locks out re-entry for 2 hours (now + 3600s); profitable exits pause 10m vs 60m for losses
+                if "Manual" in reason:
+                    cd_stamp = now + 3600.0
+                else:
+                    cd_stamp = (now - 2100.0) if net_pnl > 0 else now
                 self.last_closed_by_pid[pid] = cd_stamp
                 root_sym = INSTRUMENT_MAP.get(pid, {}).get("root_symbol")
                 if root_sym:
                     self.last_closed_by_root[root_sym] = cd_stamp
+                set_kv("last_closed_by_pid", self.last_closed_by_pid)
+                set_kv("last_closed_by_root", self.last_closed_by_root)
             if "Stop-Loss" in reason and net_pnl < 0:
                 self.last_squeeze_ts_by_side[side] = now
                 set_kv("last_squeeze_ts_by_side", self.last_squeeze_ts_by_side)
@@ -1719,15 +1728,36 @@ class AlgoTraderEngine:
         return self.get_portfolio_summary()
 
     async def cancel_open_order(self, order_id: str) -> dict[str, Any]:
-        """Cancel a resting open limit order on Coinbase and refresh the LIVE ledger."""
+        """Cancel a resting open limit order on Coinbase, apply a 2-hour veto cooldown, and refresh the LIVE ledger."""
+        target_order = next((o for o in self.open_orders if o.get("order_id") == order_id), None)
+        opid = str((target_order or {}).get("product_id") or "")
         await market_hub.cancel_live_coinbase_orders([order_id])
         self.open_orders = [o for o in self.open_orders if o.get("order_id") != order_id]
         set_kv("live_open_orders", self.open_orders)
+        now = time.time()
+        if opid:
+            # Apply a 2-hour manual veto cooldown (now + 3600s against 3600s eff_cd = 7200s total) so algo won't re-order
+            self.last_closed_by_pid[opid] = now + 3600.0
+            o_root = INSTRUMENT_MAP.get(opid, {}).get("root_symbol")
+            if o_root:
+                self.last_closed_by_root[o_root] = now + 3600.0
+            set_kv("last_closed_by_pid", self.last_closed_by_pid)
+            set_kv("last_closed_by_root", self.last_closed_by_root)
+            try:
+                from backend.db import get_conn
+                with get_conn() as c_del:
+                    c_del.execute(
+                        "DELETE FROM trades WHERE id = (SELECT id FROM trades WHERE product_id = ? AND action LIKE 'OPEN_%' AND created_at >= ? ORDER BY created_at DESC LIMIT 1)",
+                        (opid, now - 600.0),
+                    )
+            except Exception:
+                pass
         summary = await self.sync_live_cfm_positions()
+        disp = (target_order or {}).get("display_name") or opid or order_id[:8]
         ev = self._log_event(
             "EXECUTION",
             "INFO",
-            f"Canceled resting limit order {order_id[:8]}… on Coinbase.",
+            f"Canceled resting limit order on {disp} ({order_id[:8]}…) — 2h algo re-entry cooldown applied.",
         )
         await self._broadcast(
             {

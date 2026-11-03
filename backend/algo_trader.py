@@ -1621,12 +1621,53 @@ class AlgoTraderEngine:
                 "peak_equity": live_cap,
                 "max_drawdown_pct": 0.0,
             }
-            prev_init = float(port.get("initial_capital") or 0.0)
-            if abs(live_cap - prev_init) >= 50.0 and prev_init > 0:
-                shift_live_equity_history_for_deposit(prev_init, live_cap)
-                port["peak_equity"] = live_cap + float(port.get("realized_pnl") or 0.0)
+            # Automatic Coinbase Champions Cup Kickoff Reset at Nov 4, 2026 00:00 UTC (Nov 3, 2026 6:00 PM CT)
+            champions_cup_start_ts = 1793750400.0
+            if now >= champions_cup_start_ts and not get_kv("champions_cup_2026_reset_done"):
+                set_kv("champions_cup_2026_reset_done", True)
+                set_kv("champions_cup_start_equity", live_cap)
+                port["initial_capital"] = live_cap
+                port["realized_pnl"] = 0.0
+                port["total_fees"] = 0.0
+                port["win_count"] = 0
+                port["loss_count"] = 0
+                port["peak_equity"] = live_cap
                 port["max_drawdown_pct"] = 0.0
-            port["initial_capital"] = live_cap
+                port["created_at"] = now
+                try:
+                    from backend.db import get_conn
+                    with get_conn() as c_rst:
+                        c_rst.execute(
+                            "DELETE FROM trades WHERE created_at < ? AND action LIKE 'CLOSE_%'",
+                            (champions_cup_start_ts,),
+                        )
+                        if seen_pids:
+                            placeholders = ",".join("?" for _ in seen_pids)
+                            c_rst.execute(
+                                f"DELETE FROM trades WHERE created_at < ? AND product_id NOT IN ({placeholders})",
+                                (champions_cup_start_ts, *seen_pids),
+                            )
+                        else:
+                            c_rst.execute("DELETE FROM trades WHERE created_at < ?", (champions_cup_start_ts,))
+                        c_rst.execute("DELETE FROM equity_history WHERE ts < ?", (champions_cup_start_ts,))
+                except Exception:
+                    pass
+                self._log_event(
+                    "SYSTEM",
+                    "SUCCESS",
+                    f"🏆 Coinbase Champions Cup Kickoff (00:00 UTC) — Baseline equity locked at ${live_cap:,.2f} (0.00% Return, 0W/0L, 0.0% Max DD).",
+                )
+
+            comp_start_eq = float(get_kv("champions_cup_start_equity") or 0.0)
+            prev_init = float(port.get("initial_capital") or 0.0)
+            if comp_start_eq > 10.0 and now >= champions_cup_start_ts:
+                port["initial_capital"] = comp_start_eq
+            else:
+                if abs(live_cap - prev_init) >= 50.0 and prev_init > 0:
+                    shift_live_equity_history_for_deposit(prev_init, live_cap)
+                    port["peak_equity"] = live_cap + float(port.get("realized_pnl") or 0.0)
+                    port["max_drawdown_pct"] = 0.0
+                port["initial_capital"] = live_cap
             if self.config.get("trading_mode") == "LIVE" and live_cap >= 1500.0 and (
                 int(self.config.get("max_open_positions") or 3) < 5
                 or float(self.config.get("default_notional_usd") or 0.0) < 400.0
@@ -1649,18 +1690,23 @@ class AlgoTraderEngine:
                 ),
                 2,
             )
-            if live_today_fees > 0:
-                live_closed_fees = round(max(0.0, live_today_fees - live_open_fees), 2)
+            live_closed_fees = round(max(0.0, live_today_fees - live_open_fees), 2)
+            if comp_start_eq > 10.0 and now >= champions_cup_start_ts:
+                settled_delta = round(live_cap - comp_start_eq, 2)
+                port["total_fees"] = live_today_fees
+                port["realized_pnl"] = round(settled_delta + daily_rpnl - live_closed_fees, 2)
+            elif live_today_fees > 0:
                 port["total_fees"] = live_today_fees
                 port["realized_pnl"] = round(daily_rpnl - live_closed_fees, 2)
             elif daily_rpnl != 0.0 and float(port.get("realized_pnl") or 0.0) == 0.0:
                 port["realized_pnl"] = round(daily_rpnl, 2)
             active_pos = list_positions()
             used_m = sum(float(p["margin_used_usd"]) for p in active_pos)
+            base_cap_for_cash = float(port["initial_capital"])
             port["cash_balance"] = round(
-                live_cap + float(port.get("realized_pnl") or 0.0) - used_m - live_open_fees, 2
+                base_cap_for_cash + float(port.get("realized_pnl") or 0.0) - used_m - live_open_fees, 2
             )
-            port["peak_equity"] = max(float(port.get("peak_equity") or live_cap), live_cap + float(port.get("realized_pnl") or 0.0))
+            port["peak_equity"] = max(float(port.get("peak_equity") or base_cap_for_cash), base_cap_for_cash + float(port.get("realized_pnl") or 0.0))
             set_kv("portfolio", port)
             set_kv("live_portfolio_saved", port)
             set_kv("live_positions_saved", active_pos)

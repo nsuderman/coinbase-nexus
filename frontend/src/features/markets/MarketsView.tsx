@@ -92,7 +92,7 @@ const SignalMap: React.FC<{
 /* Scanner table                                                               */
 /* -------------------------------------------------------------------------- */
 
-type SortKey = 'market' | 'price' | 'change' | 'vel' | 'vol' | 'z' | 'rsi' | 'obi' | 'alpha';
+type SortKey = 'market' | 'price' | 'change' | 'vel' | 'rvol' | 'vol' | 'z' | 'rsi' | 'obi' | 'alpha';
 type Filter = 'ALL' | 'PERP' | 'MACRO' | 'COMMODITIES' | 'SPOT' | 'GATE';
 
 const COLS: { key: SortKey; label: string; get: (s: InstrumentSnapshot) => number | string; align?: 'right' }[] = [
@@ -100,6 +100,7 @@ const COLS: { key: SortKey; label: string; get: (s: InstrumentSnapshot) => numbe
   { key: 'price', label: 'Price', get: (s) => s.price, align: 'right' },
   { key: 'change', label: '24h', get: (s) => s.change_24h_pct, align: 'right' },
   { key: 'vel', label: '5m', get: (s) => s.velocity_5m_pct, align: 'right' },
+  { key: 'rvol', label: 'RVOL', get: (s) => s.rvol ?? 1, align: 'right' },
   { key: 'vol', label: 'Volatility', get: (s) => s.realized_vol_ann_pct, align: 'right' },
   { key: 'z', label: 'Z-score', get: (s) => s.z_score, align: 'right' },
   { key: 'rsi', label: 'RSI', get: (s) => s.rsi_14, align: 'right' },
@@ -255,6 +256,18 @@ export const MarketsView: React.FC<{ nexus: Nexus; onOpenMarket: (pid: string) =
                     </td>
                     <td className={cn('num px-3 py-2.5 text-right', s.velocity_5m_pct >= 0 ? 'text-up' : 'text-down')}>
                       {formatPct(s.velocity_5m_pct)}
+                    </td>
+                    <td
+                      className={cn(
+                        'num px-3 py-2.5 text-right font-medium',
+                        (s.rvol ?? 1) >= 1.5
+                          ? 'text-up'
+                          : (s.rvol ?? 1) >= 0.75
+                          ? 'text-amber-300'
+                          : 'text-fg-3'
+                      )}
+                    >
+                      {(s.rvol ?? 1).toFixed(2)}x
                     </td>
                     <td className="num px-3 py-2.5 text-right text-fg-2">{s.realized_vol_ann_pct.toFixed(1)}%</td>
                     <td className={cn('num px-3 py-2.5 text-right', Math.abs(s.z_score) >= 2 ? 'text-fg' : 'text-fg-2')}>

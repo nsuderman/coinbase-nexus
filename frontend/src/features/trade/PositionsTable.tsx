@@ -263,6 +263,15 @@ export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ 
               {positions.map((p) => {
                 const prog = bracketProgress(p.side, p.entry_price, p.mark_price, p.stop_loss, p.take_profit);
                 const root = p.product_id.split('-')[0];
+                const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT'].some((k) =>
+                  p.product_id.startsWith(k)
+                );
+                const tp1Pct = isMacro ? 0.0072 : 0.0095;
+                const tp1Px =
+                  p.side === 'LONG' ? p.entry_price * (1 + tp1Pct) : p.entry_price * (1 - tp1Pct);
+                const tp1Prog = bracketProgress(p.side, tp1Px, p.mark_price, p.stop_loss, p.take_profit).entry;
+                const slLocked =
+                  p.side === 'LONG' ? p.stop_loss > p.entry_price : p.stop_loss < p.entry_price;
                 return (
                   <tr
                     key={p.id}
@@ -278,6 +287,9 @@ export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ 
                             <Badge tone={p.side === 'LONG' ? 'up' : 'down'}>
                               {p.side === 'LONG' ? 'Long' : 'Short'} {p.leverage}x
                             </Badge>
+                            {slLocked && (
+                              <Badge tone="up">TP1 Banked · Runner</Badge>
+                            )}
                           </div>
                           <div className="text-2xs text-fg-4">{timeAgo(p.opened_at, now)}</div>
                         </div>
@@ -292,21 +304,37 @@ export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ 
                       <div className="text-fg">{formatPrice(p.mark_price)}</div>
                     </td>
                     <td className="px-3 py-2.5">
-                      <div className="relative h-1.5 w-36 rounded-full bg-gradient-to-r from-down/40 via-white/10 to-up/40">
+                      <div className="relative h-1.5 w-40 rounded-full bg-gradient-to-r from-down/40 via-white/10 to-up/40">
                         <span
                           className="absolute top-1/2 h-2.5 w-px -translate-y-1/2 bg-fg-3"
                           style={{ left: `${prog.entry}%` }}
-                          title="Entry"
+                          title={`Entry ${formatPrice(p.entry_price)}`}
                         />
+                        {!slLocked && (
+                          <span
+                            className="absolute top-1/2 h-2.5 w-0.5 -translate-y-1/2 bg-amber-400"
+                            style={{ left: `${tp1Prog}%` }}
+                            title={`TP1 (50% Scale-Out): ${formatPrice(tp1Px)}`}
+                          />
+                        )}
                         <span
                           className="absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-panel bg-fg"
                           style={{ left: `${prog.mark}%` }}
                           title="Mark"
                         />
                       </div>
-                      <div className="num mt-1 flex w-36 justify-between text-[10px] text-fg-4">
-                        <span>{formatPrice(p.stop_loss)}</span>
-                        <span>{formatPrice(p.take_profit)}</span>
+                      <div className="num mt-1 flex w-40 justify-between text-[10px] text-fg-4">
+                        <span className={slLocked ? 'font-semibold text-up' : ''} title={slLocked ? 'Profit-Locked Stop' : 'Stop-Loss'}>
+                          {slLocked ? '🔒 ' : ''}{formatPrice(p.stop_loss)}
+                        </span>
+                        {!slLocked && (
+                          <span className="text-amber-300/90" title="TP1 (50% Scale-Out)">
+                            {formatPrice(tp1Px)}
+                          </span>
+                        )}
+                        <span className="text-up/90" title="TP2 (Runner Target)">
+                          {formatPrice(p.take_profit)}
+                        </span>
                       </div>
                     </td>
                     <td className="num px-3 py-2.5 text-right">

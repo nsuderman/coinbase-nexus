@@ -33,7 +33,7 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
   const [style, setStyle] = useState<'candles' | 'line'>('candles');
   const [ind, setInd] = useState<Record<Indicator, boolean>>({
     ema: true,
-    vwap: false,
+    vwap: true,
     bb: true,
     rsi: true,
   });
@@ -415,19 +415,48 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
             </>
           )}
           {ind.vwap && <span style={{ color: C.vwap }}>VWAP {formatPriceBare(insp.vwap)}</span>}
-          {pos && (
-            <span className="inline-flex flex-wrap items-center gap-2 border-l border-line pl-2.5">
-              <span className="text-fg-2">
-                Entry <strong className="font-semibold text-fg">{formatPrice(pos.entry_price)}</strong>
-              </span>
-              <span className="text-down">
-                Stop <strong className="font-semibold">{formatPrice(pos.stop_loss)}</strong>
-              </span>
-              <span className="text-up">
-                Target <strong className="font-semibold">{formatPrice(pos.take_profit)}</strong>
-              </span>
+          {chartData.snapshot.rvol !== undefined && (
+            <span
+              className={cn(
+                'rounded px-1.5 py-0.5 text-[10px] font-semibold',
+                (chartData.snapshot.rvol ?? 1) >= 1.5
+                  ? 'bg-up/15 text-up'
+                  : (chartData.snapshot.rvol ?? 1) >= 0.75
+                  ? 'bg-amber-500/15 text-amber-300'
+                  : 'bg-white/5 text-fg-3'
+              )}
+              title="Aziz Relative Volume vs 20-period baseline"
+            >
+              RVOL {(chartData.snapshot.rvol ?? 1).toFixed(2)}x
             </span>
           )}
+          {pos && (() => {
+            const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT', 'ugi'].some((k) =>
+              pos.product_id.startsWith(k)
+            );
+            const tp1Pct = isMacro ? 0.0072 : 0.0095;
+            const tp1Px = pos.side === 'LONG' ? pos.entry_price * (1 + tp1Pct) : pos.entry_price * (1 - tp1Pct);
+            const slLocked =
+              pos.side === 'LONG' ? pos.stop_loss > pos.entry_price : pos.stop_loss < pos.entry_price;
+            return (
+              <span className="inline-flex flex-wrap items-center gap-2 border-l border-line pl-2.5">
+                <span className="text-fg-2">
+                  Entry <strong className="font-semibold text-fg">{formatPrice(pos.entry_price)}</strong>
+                </span>
+                <span className={slLocked ? 'text-up' : 'text-down'}>
+                  {slLocked ? '🔒 Locked SL' : 'Stop'} <strong className="font-semibold">{formatPrice(pos.stop_loss)}</strong>
+                </span>
+                {!slLocked && (
+                  <span className="text-amber-300">
+                    TP1 (50%) <strong className="font-semibold">{formatPrice(tp1Px)}</strong>
+                  </span>
+                )}
+                <span className="text-up">
+                  TP2 (Runner) <strong className="font-semibold">{formatPrice(pos.take_profit)}</strong>
+                </span>
+              </span>
+            );
+          })()}
         </div>
         {toolbar}
       </header>
@@ -588,13 +617,27 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
 
         {/* position levels */}
         {pos &&
-          (
-            [
+          (() => {
+            const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT'].some((k) =>
+              pos.product_id.startsWith(k)
+            );
+            const tp1Pct = isMacro ? 0.0072 : 0.0095;
+            const tp1Px =
+              pos.side === 'LONG'
+                ? pos.entry_price * (1 + tp1Pct)
+                : pos.entry_price * (1 - tp1Pct);
+            const slLocked =
+              pos.side === 'LONG'
+                ? pos.stop_loss > pos.entry_price
+                : pos.stop_loss < pos.entry_price;
+            const levels: [string, number, string][] = [
               ['Entry', pos.entry_price, '#a4a4af'],
-              ['Stop', pos.stop_loss, C.down],
-              ['Target', pos.take_profit, C.up],
-            ] as [string, number, string][]
-          )
+              [slLocked ? 'Locked Profit SL' : 'Stop', pos.stop_loss, slLocked ? '#2ebd85' : C.down],
+              ...(slLocked ? [] : ([['TP1 (50% Out)', tp1Px, '#f0aa3c']] as [string, number, string][])),
+              ['TP2 (Runner)', pos.take_profit, C.up],
+            ];
+            return levels;
+          })()
             .filter(([, v]) => v > 0)
             .map(([label, v, col]) => {
               const inside = inRange(v);

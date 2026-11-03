@@ -71,6 +71,7 @@ export interface InstrumentSnapshot {
   hmm_confidence?: number;
   hmm_probs?: { bull: number; chop: number; bear: number };
   efficiency_ratio?: number;
+  rvol?: number;
   quant_summary: string;
   factors: QuantFactors;
   updated_at: number;

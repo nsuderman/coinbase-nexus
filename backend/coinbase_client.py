@@ -309,14 +309,6 @@ class CoinbaseMarketHub:
         self._tick_callbacks: list[Callable[[str, dict[str, Any]], Any]] = []
         self._trade_callbacks: list[Callable[[dict[str, Any]], Any]] = []
 
-    def _get_http_client(self) -> httpx.AsyncClient:
-        if self._http_client is None or self._http_client.is_closed:
-            self._http_client = httpx.AsyncClient(
-                timeout=10.0,
-                limits=httpx.Limits(max_keepalive_connections=20, max_connections=32),
-            )
-        return self._http_client
-
         for pid, meta in INSTRUMENT_MAP.items():
             self.tickers[pid] = {
                 "product_id": pid,
@@ -342,6 +334,14 @@ class CoinbaseMarketHub:
                 "index_price": 0.0,
                 "updated_at": time.time(),
             }
+
+    def _get_http_client(self) -> httpx.AsyncClient:
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = httpx.AsyncClient(
+                timeout=10.0,
+                limits=httpx.Limits(max_keepalive_connections=20, max_connections=32),
+            )
+        return self._http_client
 
     def on_tick(self, cb: Callable[[str, dict[str, Any]], Any]) -> None:
         self._tick_callbacks.append(cb)

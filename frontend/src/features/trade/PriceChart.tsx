@@ -41,7 +41,12 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
   const [visibleCount, setVisibleCount] = useState<number | null>(null);
   const [panOffset, setPanOffset] = useState<number>(0);
   const [isDragging, setIsDragging] = useState<boolean>(false);
+  const [fitBracket, setFitBracket] = useState<boolean>(true);
   const dragRef = useRef<{ startX: number; startOffset: number; step: number } | null>(null);
+  const pos = useMemo(
+    () => (chartData ? positions.find((p) => p.product_id === chartData.product_id) : undefined),
+    [positions, chartData?.product_id]
+  );
 
   const totalBars = chartData?.candles?.length ?? 0;
   const defaultVisible = Math.max(40, Math.min(100, Math.floor(Math.max(200, width - 72) / 9)));
@@ -176,6 +181,21 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
           { value: 'line', label: 'Line' },
         ]}
       />
+      {pos && (
+        <button
+          type="button"
+          title="Toggle scaling the vertical Y-axis to fit Entry, Stop-Loss, and Take-Profit target lines"
+          onClick={() => setFitBracket((v) => !v)}
+          className={cn(
+            'flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors',
+            fitBracket
+              ? 'border-up/40 bg-up/10 text-up hover:bg-up/15'
+              : 'border-line text-fg-2 hover:border-line-strong hover:text-fg'
+          )}
+        >
+          <span>SL/TP Fit</span>
+        </button>
+      )}
       <Popover
         align="right"
         width="w-52"
@@ -248,13 +268,27 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
       maxVol = Math.max(maxVol, c.volume);
     });
     const ref = chartData.snapshot.price;
+    if (fitBracket && pos) {
+      if (pos.entry_price > 0) {
+        lo = Math.min(lo, pos.entry_price);
+        hi = Math.max(hi, pos.entry_price);
+      }
+      if (pos.stop_loss > 0) {
+        lo = Math.min(lo, pos.stop_loss);
+        hi = Math.max(hi, pos.stop_loss);
+      }
+      if (pos.take_profit > 0) {
+        lo = Math.min(lo, pos.take_profit);
+        hi = Math.max(hi, pos.take_profit);
+      }
+    }
     if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo) {
       lo = ref * 0.997;
       hi = ref * 1.003;
     }
     const span = Math.max(hi - lo, ref * 0.0006);
-    const minP = lo - span * 0.07;
-    const maxP = hi + span * 0.07;
+    const minP = lo - span * 0.08;
+    const maxP = hi + span * 0.08;
 
     const step = plotW / bars.length;
     const x = (i: number) => padL + i * step + step / 2;
@@ -291,7 +325,7 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
       yRsi,
       path,
     };
-  }, [chartData, width, ind.bb, ind.rsi, activeCount, clampedOffset]);
+  }, [chartData, width, ind.bb, ind.rsi, activeCount, clampedOffset, fitBracket, pos]);
 
   if (!chartData || !geom) {
     return (
@@ -314,7 +348,6 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
   const last = bars[bars.length - 1];
   const insp = hover ? bars[hover.idx] : last;
   const lastUp = last.close >= last.open;
-  const pos = positions.find((p) => p.product_id === chartData.product_id);
   const inRange = (v: number) => v > g.minP && v < g.maxP;
   const hoverPrice =
     hover && hover.y >= g.priceTop && hover.y <= g.priceTop + g.priceH
@@ -549,23 +582,48 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
               ['Target', pos.take_profit, C.up],
             ] as [string, number, string][]
           )
-            .filter(([, v]) => inRange(v))
-            .map(([label, v, col]) => (
-              <g key={label}>
-                <line
-                  x1={g.padL}
-                  x2={g.padL + g.plotW}
-                  y1={g.y(v)}
-                  y2={g.y(v)}
-                  stroke={col}
-                  strokeDasharray="5 4"
-                  strokeOpacity="0.7"
-                />
-                <text x={g.padL + 6} y={g.y(v) - 4} fill={col} fontSize="10.5" fontWeight="500">
-                  {label} {pos.side === 'LONG' ? '↑' : '↓'} {formatPrice(v)}
-                </text>
-              </g>
-            ))}
+            .filter(([, v]) => v > 0)
+            .map(([label, v, col]) => {
+              const inside = inRange(v);
+              const clampedY = inside
+                ? g.y(v)
+                : v >= g.maxP
+                ? g.priceTop + 14
+                : g.priceTop + g.priceH - 6;
+              const pctFromEntry =
+                pos.entry_price > 0 && label !== 'Entry'
+                  ? ((v - pos.entry_price) / pos.entry_price) * 100
+                  : null;
+              const pctStr =
+                pctFromEntry !== null
+                  ? ` (${pctFromEntry >= 0 ? '+' : ''}${pctFromEntry.toFixed(2)}%)`
+                  : '';
+              return (
+                <g key={label}>
+                  <line
+                    x1={g.padL}
+                    x2={g.padL + g.plotW}
+                    y1={clampedY}
+                    y2={clampedY}
+                    stroke={col}
+                    strokeDasharray={inside ? '5 4' : '2 4'}
+                    strokeOpacity={inside ? '0.8' : '0.55'}
+                  />
+                  <text
+                    x={g.padL + 6}
+                    y={clampedY - 4}
+                    fill={col}
+                    fontSize="10.5"
+                    fontWeight="600"
+                  >
+                    {!inside ? (v >= g.maxP ? '▲ ' : '▼ ') : ''}
+                    {label} {pos.side === 'LONG' ? '↑' : '↓'} {formatPrice(v)}
+                    {pctStr}
+                  </text>
+                  {inside && priceTag(v, col, '#0a0b0d', `pos-${label}`)}
+                </g>
+              );
+            })}
 
         {/* volume */}
         {bars.map((c, i) => {

@@ -709,8 +709,14 @@ class AlgoTraderEngine:
                     )
                     set_kv("live_open_orders", self.open_orders)
 
-            sl_pct = min(1.65, float(stop_loss_pct or self.config.get("stop_loss_pct") or 1.65)) / 100.0
-            tp_pct = float(take_profit_pct or self.config.get("take_profit_pct") or 5.00) / 100.0
+            is_macro_perp = (
+                float(meta.get("max_leverage") or 5.0) >= 12.0
+                or str(meta.get("root_symbol") or "") in {"CHN", "TEK", "US5", "AIP", "DEF", "MC", "GOL", "PAU", "SLR", "COP", "CL", "NGS", "PLT", "PLD"}
+            )
+            default_sl_cap = 1.15 if is_macro_perp else 1.65
+            default_tp_cap = 1.85 if is_macro_perp else 2.85
+            sl_pct = min(default_sl_cap, float(stop_loss_pct or self.config.get("stop_loss_pct") or default_sl_cap)) / 100.0
+            tp_pct = min(default_tp_cap, float(take_profit_pct or self.config.get("take_profit_pct") or default_tp_cap)) / 100.0
 
             if side == "LONG":
                 sl_price = round(price * (1.0 - sl_pct), 6)
@@ -1411,10 +1417,24 @@ class AlgoTraderEngine:
                 upnl_pct = round((upnl / margin_used) * 100.0, 2) if margin_used > 0 else 0.0
 
                 prev = existing_by_pid.get(pid)
-                sl_pct = min(1.65, float(self.config.get("stop_loss_pct") or 1.65)) / 100.0
-                tp_pct = float(self.config.get("take_profit_pct") or 5.00) / 100.0
+                is_macro_perp = (
+                    max_lev >= 12.0
+                    or str(meta.get("root_symbol") or "") in {"CHN", "TEK", "US5", "AIP", "DEF", "MC", "GOL", "PAU", "SLR", "COP", "CL", "NGS", "PLT", "PLD"}
+                )
+                default_sl_cap = 1.15 if is_macro_perp else 1.65
+                default_tp_cap = 1.85 if is_macro_perp else 2.85
+                sl_pct = min(default_sl_cap, float(self.config.get("stop_loss_pct") or default_sl_cap)) / 100.0
+                tp_pct = min(default_tp_cap, float(self.config.get("take_profit_pct") or default_tp_cap)) / 100.0
                 default_sl = round(entry_px * (1.0 - sl_pct if side == "LONG" else 1.0 + sl_pct), 6)
                 default_tp = round(entry_px * (1.0 + tp_pct if side == "LONG" else 1.0 - tp_pct), 6)
+                prev_tp = float(prev["take_profit"]) if (prev and prev.get("side") == side) else 0.0
+                prev_tp_dist = abs(prev_tp - entry_px) / entry_px if (prev_tp > 0 and entry_px > 0) else 1.0
+                resolved_tp = prev_tp if (prev_tp > 0 and prev_tp_dist <= (default_tp_cap * 1.35 / 100.0)) else default_tp
+                prev_sl = float(prev["stop_loss"]) if (prev and prev.get("side") == side) else 0.0
+                if prev_sl > 0:
+                    resolved_sl = max(prev_sl, default_sl) if side == "LONG" else min(prev_sl, default_sl)
+                else:
+                    resolved_sl = default_sl
 
                 snap = quant_engine.snapshots.get(pid, {})
                 pos_obj = {
@@ -1433,8 +1453,8 @@ class AlgoTraderEngine:
                     "margin_used_usd": margin_used,
                     "unrealized_pnl": round(upnl, 2),
                     "unrealized_pnl_pct": upnl_pct,
-                    "stop_loss": float(prev["stop_loss"]) if (prev and prev.get("side") == side) else default_sl,
-                    "take_profit": float(prev["take_profit"]) if (prev and prev.get("side") == side) else default_tp,
+                    "stop_loss": resolved_sl,
+                    "take_profit": resolved_tp,
                     "high_watermark_price": (
                         max(float(prev["high_watermark_price"]), mark_px)
                         if (prev and side == "LONG")

@@ -1625,6 +1625,21 @@ class AlgoTraderEngine:
             self.open_orders = parsed_orders
             set_kv("live_open_orders", parsed_orders)
 
+            live_open_fees = round(sum(self.live_entry_fees_by_pid.get(p, 0.0) for p in seen_pids), 2)
+            live_today_fees = round(
+                sum(
+                    float(
+                        (fl.get("commission_detail_total") or {}).get("total_commission")
+                        or fl.get("commission")
+                        or 0.0
+                    )
+                    for fl in today_fut_fills
+                ),
+                2,
+            )
+            live_closed_fees = round(max(0.0, live_today_fees - live_open_fees), 2)
+            cur_realized_eq = round(live_cap + daily_rpnl - live_closed_fees, 2)
+
             port = get_kv("portfolio") or {
                 "initial_capital": live_cap,
                 "cash_balance": live_cap,
@@ -1639,13 +1654,13 @@ class AlgoTraderEngine:
             champions_cup_start_ts = 1793750400.0
             if now >= champions_cup_start_ts and not get_kv("champions_cup_2026_reset_done"):
                 set_kv("champions_cup_2026_reset_done", True)
-                set_kv("champions_cup_start_equity", live_cap)
-                port["initial_capital"] = live_cap
+                set_kv("champions_cup_start_equity", cur_realized_eq)
+                port["initial_capital"] = cur_realized_eq
                 port["realized_pnl"] = 0.0
                 port["total_fees"] = 0.0
                 port["win_count"] = 0
                 port["loss_count"] = 0
-                port["peak_equity"] = live_cap
+                port["peak_equity"] = cur_realized_eq
                 port["max_drawdown_pct"] = 0.0
                 port["created_at"] = now
                 try:
@@ -1669,7 +1684,7 @@ class AlgoTraderEngine:
                 self._log_event(
                     "SYSTEM",
                     "SUCCESS",
-                    f"🏆 Coinbase Champions Cup Kickoff (00:00 UTC) — Baseline equity locked at ${live_cap:,.2f} (0.00% Return, 0W/0L, 0.0% Max DD).",
+                    f"🏆 Coinbase Champions Cup Kickoff (00:00 UTC) — Baseline equity locked at ${cur_realized_eq:,.2f} (0.00% Return, 0W/0L, 0.0% Max DD).",
                 )
 
             comp_start_eq = float(get_kv("champions_cup_start_equity") or 0.0)
@@ -1692,23 +1707,24 @@ class AlgoTraderEngine:
                         "default_notional_usd": round(live_cap * 0.25, 2),
                     }
                 )
-            live_open_fees = round(sum(self.live_entry_fees_by_pid.get(p, 0.0) for p in seen_pids), 2)
-            live_today_fees = round(
-                sum(
-                    float(
-                        (fl.get("commission_detail_total") or {}).get("total_commission")
-                        or fl.get("commission")
-                        or 0.0
-                    )
-                    for fl in today_fut_fills
-                ),
-                2,
-            )
-            live_closed_fees = round(max(0.0, live_today_fees - live_open_fees), 2)
             if comp_start_eq > 10.0 and now >= champions_cup_start_ts:
-                settled_delta = round(live_cap - comp_start_eq, 2)
-                port["total_fees"] = live_today_fees
-                port["realized_pnl"] = round(settled_delta + daily_rpnl - live_closed_fees, 2)
+                comp_fut_fills = [
+                    f for f in today_fut_fills
+                    if str(f.get("trade_time") or "") >= "2026-11-04T00:00:00Z"
+                ]
+                comp_today_fees = round(
+                    sum(
+                        float(
+                            (fl.get("commission_detail_total") or {}).get("total_commission")
+                            or fl.get("commission")
+                            or 0.0
+                        )
+                        for fl in comp_fut_fills
+                    ),
+                    2,
+                )
+                port["total_fees"] = comp_today_fees
+                port["realized_pnl"] = round(cur_realized_eq - comp_start_eq, 2)
             elif live_today_fees > 0:
                 port["total_fees"] = live_today_fees
                 port["realized_pnl"] = round(daily_rpnl - live_closed_fees, 2)

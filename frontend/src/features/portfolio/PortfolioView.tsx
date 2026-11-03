@@ -253,11 +253,11 @@ export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
   const equityPoints = useMemo(() => {
     const initCap = Number(p?.initial_capital || 10000);
     const base = (windowPoints && windowPoints.length ? windowPoints : nexus.equityHistory).filter(
-      (e) => Math.abs(Number(e.total_equity) - initCap) < initCap * 0.85
+      (e) => Math.abs(Number(e.total_equity) - initCap) < initCap * 0.25
     );
     const lastBaseTs = base.length ? Number(base[base.length - 1].ts) : 0;
     const liveTail = nexus.equityHistory.filter(
-      (e) => Number(e.ts) > lastBaseTs && Math.abs(Number(e.total_equity) - initCap) < initCap * 0.85
+      (e) => Number(e.ts) > lastBaseTs && Math.abs(Number(e.total_equity) - initCap) < initCap * 0.25
     );
     const merged = [...base, ...liveTail];
     const wSec = WINDOW_SEC[eqWindow];

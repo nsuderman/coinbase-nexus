@@ -26,6 +26,7 @@ from backend.db import (
     record_equity_snapshot,
     reset_paper_account,
     set_kv,
+    shift_live_equity_history_for_deposit,
     upsert_position,
 )
 from backend.quant_engine import quant_engine
@@ -1509,7 +1510,8 @@ class AlgoTraderEngine:
                 "max_drawdown_pct": 0.0,
             }
             prev_init = float(port.get("initial_capital") or 0.0)
-            if abs(live_cap - prev_init) >= 500.0:
+            if abs(live_cap - prev_init) >= 50.0 and prev_init > 0:
+                shift_live_equity_history_for_deposit(prev_init, live_cap)
                 port["peak_equity"] = live_cap + float(port.get("realized_pnl") or 0.0)
                 port["max_drawdown_pct"] = 0.0
             port["initial_capital"] = live_cap

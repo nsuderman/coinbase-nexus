@@ -485,6 +485,26 @@ def record_equity_snapshot(
         _conn.commit()
 
 
+def shift_live_equity_history_for_deposit(prev_init: float, new_init: float) -> None:
+    """Normalize prior live equity snapshots when a cash deposit/withdrawal changes initial_capital."""
+    delta = round(new_init - prev_init, 2)
+    if abs(delta) < 50.0 or prev_init <= 0:
+        return
+    low_b = prev_init * 0.75
+    high_b = prev_init * 1.25
+    with _lock:
+        _conn.execute(
+            """
+            UPDATE equity_history
+            SET total_equity = ROUND(total_equity + ?, 2),
+                cash_balance = ROUND(cash_balance + ?, 2)
+            WHERE total_equity BETWEEN ? AND ?
+            """,
+            (delta, delta, low_b, high_b),
+        )
+        _conn.commit()
+
+
 def get_equity_history(
     limit: int = 360, window_sec: float | None = None
 ) -> list[dict[str, Any]]:

@@ -264,34 +264,122 @@ export const AreaChart: React.FC<{
   height?: number;
   baseline?: number;
   formatY?: (v: number) => string;
+  formatHoverY?: (v: number) => string;
   formatX?: (t: number) => string;
-}> = ({ points, height = 220, baseline, formatY = (v) => v.toFixed(0), formatX }) => {
+  formatHoverX?: (t: number) => string;
+  showFooter?: boolean;
+}> = ({
+  points,
+  height = 220,
+  baseline,
+  formatY = (v) => v.toFixed(0),
+  formatHoverY,
+  formatX,
+  formatHoverX,
+  showFooter = true,
+}) => {
   const { ref, width } = useMeasuredWidth(640);
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const gid = useId().replace(/:/g, '');
   const [hover, setHover] = useState<number | null>(null);
+  const [visibleCount, setVisibleCount] = useState<number | null>(null);
+  const [panOffset, setPanOffset] = useState<number>(0);
+  const [isDragging, setIsDragging] = useState<boolean>(false);
+  const dragRef = useRef<{ startX: number; startOffset: number; step: number } | null>(null);
+
+  const fmtHoverVal = formatHoverY ?? formatY;
+  const fmtHoverTime =
+    formatHoverX ??
+    formatX ??
+    ((t: number) =>
+      new Date(t * 1000).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      }));
 
   const padL = 8;
-  const padR = 64;
+  const padR = 84;
   const padT = 10;
   const padB = 22;
   const plotW = Math.max(50, width - padL - padR);
   const plotH = height - padT - padB;
 
-  const data = points.length >= 2 ? points : [];
-  let min = Math.min(...data.map((p) => p.v), baseline ?? Infinity);
-  let max = Math.max(...data.map((p) => p.v), baseline ?? -Infinity);
+  const allData = points.length >= 2 ? points : [];
+  const totalPts = allData.length;
+  const activeCount = Math.max(
+    6,
+    Math.min(Math.max(6, totalPts), visibleCount ?? totalPts)
+  );
+  const maxOffset = Math.max(0, totalPts - activeCount);
+  const clampedOffset = Math.max(0, Math.min(maxOffset, panOffset));
+  const endIdx = Math.max(2, totalPts - clampedOffset);
+  const startIdx = Math.max(0, endIdx - activeCount);
+  const data = totalPts >= 2 ? allData.slice(startIdx, endIdx) : [];
+  const isCustomView = clampedOffset > 0 || (visibleCount !== null && visibleCount < totalPts);
+
+  const resetView = () => {
+    setVisibleCount(null);
+    setPanOffset(0);
+  };
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg || totalPts < 6) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = svg.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left - padL) / plotW));
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY) * 0.8 || e.shiftKey) {
+        const raw = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        const stepPts = Math.max(1, Math.round((Math.abs(raw) / 28) * Math.max(1, activeCount / 40)));
+        setPanOffset((prev) =>
+          Math.max(0, Math.min(maxOffset, prev + (raw < 0 ? stepPts : -stepPts)))
+        );
+      } else if (Math.abs(e.deltaY) > 0) {
+        const prevCount = activeCount;
+        const nextCount = Math.max(
+          6,
+          Math.min(totalPts, Math.round(prevCount * (e.deltaY > 0 ? 1.18 : 0.84)))
+        );
+        if (nextCount !== prevCount) {
+          const delta = prevCount - nextCount;
+          const nextMax = Math.max(0, totalPts - nextCount);
+          const nextOffset = Math.max(
+            0,
+            Math.min(nextMax, Math.round(clampedOffset + delta * (1 - ratio)))
+          );
+          setVisibleCount(nextCount >= totalPts ? null : nextCount);
+          setPanOffset(nextOffset);
+        }
+      }
+    };
+    svg.addEventListener('wheel', onWheel, { passive: false });
+    return () => svg.removeEventListener('wheel', onWheel);
+  }, [totalPts, plotW, activeCount, clampedOffset, maxOffset]);
+  const rawVals = data.map((p) => p.v);
+  const dataMin = rawVals.length ? Math.min(...rawVals) : 0;
+  const dataMax = rawVals.length ? Math.max(...rawVals) : 0;
+  let min = Math.min(dataMin, baseline ?? Infinity);
+  let max = Math.max(dataMax, baseline ?? -Infinity);
   if (!Number.isFinite(min) || !Number.isFinite(max)) {
     min = 0;
     max = 1;
   }
-  const span = Math.max(max - min, Math.abs(max) * 0.0005, 1);
-  min -= span * 0.1;
-  max += span * 0.1;
+  const span = Math.max(max - min, Math.abs(max) * 0.0002, 1);
+  min -= span * 0.12;
+  max += span * 0.12;
 
   const x = (i: number) => padL + (i / Math.max(1, data.length - 1)) * plotW;
   const y = (v: number) => padT + (1 - (v - min) / (max - min)) * plotH;
 
   const last = data[data.length - 1];
+  const activePt = hover !== null && data[hover] ? data[hover] : last;
+  const refBase = baseline ?? data[0]?.v ?? 0;
+  const activeDelta = activePt ? activePt.v - refBase : 0;
+  const activeDeltaPct = refBase > 0 ? (activeDelta / refBase) * 100 : 0;
+
   const up = baseline === undefined || !last || last.v >= baseline;
   const color = up ? TONE_HEX.up : TONE_HEX.down;
   const line = data.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join('');
@@ -307,6 +395,8 @@ export const AreaChart: React.FC<{
         }))
       : [];
   const hp = hover !== null ? data[hover] : null;
+  const hpColor =
+    hp && baseline !== undefined ? (hp.v >= baseline ? TONE_HEX.up : TONE_HEX.down) : color;
 
   return (
     <div ref={ref} className="relative w-full overflow-hidden">
@@ -318,99 +408,202 @@ export const AreaChart: React.FC<{
           Collecting history…
         </div>
       ) : (
-        <svg
-          width={width}
-          height={height}
-          className="block max-w-full"
-          onMouseLeave={() => setHover(null)}
-          onMouseMove={(e) => {
-            const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
-            const px = e.clientX - rect.left - padL;
-            const idx = Math.round((px / plotW) * (data.length - 1));
-            setHover(Math.max(0, Math.min(data.length - 1, idx)));
-          }}
-        >
-          <defs>
-            <linearGradient id={`ac-${gid}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={color} stopOpacity="0.18" />
-              <stop offset="100%" stopColor={color} stopOpacity="0" />
-            </linearGradient>
-          </defs>
-          {ticks.map((t) => (
-            <g key={t}>
+        <>
+          <svg
+            ref={svgRef}
+            width={width}
+            height={height}
+            className={cn(
+              'block max-w-full select-none touch-pan-y',
+              isDragging ? 'cursor-grabbing' : 'cursor-grab'
+            )}
+            onDoubleClick={resetView}
+            onMouseDown={(e) => {
+              if (e.button !== 0) return;
+              dragRef.current = {
+                startX: e.clientX,
+                startOffset: clampedOffset,
+                step: Math.max(1.5, plotW / Math.max(1, data.length)),
+              };
+              setIsDragging(true);
+            }}
+            onMouseUp={() => {
+              dragRef.current = null;
+              setIsDragging(false);
+            }}
+            onMouseLeave={() => {
+              dragRef.current = null;
+              setIsDragging(false);
+              setHover(null);
+            }}
+            onMouseMove={(e) => {
+              const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
+              if (dragRef.current) {
+                const dx = e.clientX - dragRef.current.startX;
+                const deltaPts = Math.round(dx / dragRef.current.step);
+                setPanOffset(
+                  Math.max(0, Math.min(maxOffset, dragRef.current.startOffset + deltaPts))
+                );
+              }
+              const px = e.clientX - rect.left - padL;
+              const idx = Math.round((px / plotW) * (data.length - 1));
+              setHover(Math.max(0, Math.min(data.length - 1, idx)));
+            }}
+          >
+            <defs>
+              <linearGradient id={`ac-${gid}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={color} stopOpacity="0.18" />
+                <stop offset="100%" stopColor={color} stopOpacity="0" />
+              </linearGradient>
+            </defs>
+            {ticks.map((t) => (
+              <g key={t}>
+                <line
+                  x1={padL}
+                  x2={padL + plotW}
+                  y1={y(t)}
+                  y2={y(t)}
+                  stroke="rgb(255 255 255 / 0.05)"
+                />
+                <text
+                  x={padL + plotW + 8}
+                  y={y(t) + 3.5}
+                  fill="#8e8e99"
+                  fontSize="10.5"
+                  className="num"
+                >
+                  {formatY(t)}
+                </text>
+              </g>
+            ))}
+            {baseline !== undefined && (
               <line
                 x1={padL}
                 x2={padL + plotW}
-                y1={y(t)}
-                y2={y(t)}
-                stroke="rgb(255 255 255 / 0.05)"
+                y1={y(baseline)}
+                y2={y(baseline)}
+                stroke="rgb(255 255 255 / 0.22)"
+                strokeDasharray="3 3"
               />
+            )}
+            <path d={area} fill={`url(#ac-${gid})`} />
+            <path d={line} fill="none" stroke={color} strokeWidth="1.5" strokeLinejoin="round" />
+            {xLabels.map(({ i, label }, k) => (
               <text
-                x={padL + plotW + 8}
-                y={y(t) + 3.5}
+                key={i}
+                x={x(i)}
+                y={height - 6}
                 fill="#70707b"
                 fontSize="10.5"
-                className="num"
+                textAnchor={k === 0 ? 'start' : k === xLabels.length - 1 ? 'end' : 'middle'}
               >
-                {formatY(t)}
+                {label}
               </text>
-            </g>
-          ))}
-          {baseline !== undefined && (
-            <line
-              x1={padL}
-              x2={padL + plotW}
-              y1={y(baseline)}
-              y2={y(baseline)}
-              stroke="rgb(255 255 255 / 0.2)"
-              strokeDasharray="3 3"
-            />
+            ))}
+            {hp && hover !== null && (
+              <g>
+                <line
+                  x1={x(hover)}
+                  x2={x(hover)}
+                  y1={padT}
+                  y2={padT + plotH}
+                  stroke="rgb(255 255 255 / 0.28)"
+                  strokeDasharray="2 2"
+                />
+                <line
+                  x1={padL}
+                  x2={padL + plotW}
+                  y1={y(hp.v)}
+                  y2={y(hp.v)}
+                  stroke="rgb(255 255 255 / 0.14)"
+                  strokeDasharray="2 2"
+                />
+                <circle
+                  cx={x(hover)}
+                  cy={y(hp.v)}
+                  r="4"
+                  fill={hpColor}
+                  stroke="#0a0b0d"
+                  strokeWidth="1.5"
+                />
+                <rect
+                  x={padL + plotW + 3}
+                  y={Math.max(2, Math.min(height - padB - 18, y(hp.v) - 9))}
+                  width={padR - 5}
+                  height={18}
+                  rx={3}
+                  fill={hpColor}
+                />
+                <text
+                  x={padL + plotW + 7}
+                  y={Math.max(2, Math.min(height - padB - 18, y(hp.v) - 9)) + 12.5}
+                  fill="#0a0b0d"
+                  fontSize="10"
+                  fontWeight="700"
+                  className="num"
+                >
+                  {fmtHoverVal(hp.v)}
+                </text>
+              </g>
+            )}
+          </svg>
+          {showFooter && activePt && (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-bg-2/70 px-3 py-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-2xs uppercase tracking-wider text-fg-3">
+                  {hp ? 'Hovered Equity' : 'Latest Equity'}
+                </span>
+                <span className="num text-sm font-semibold text-fg-1">
+                  {fmtHoverVal(activePt.v)}
+                </span>
+                <span
+                  className={cn(
+                    'num rounded px-1.5 py-0.5 text-2xs font-medium',
+                    activeDelta >= 0
+                      ? 'bg-up/15 text-up'
+                      : 'bg-down/15 text-down'
+                  )}
+                >
+                  {activeDelta >= 0 ? '+' : '−'}
+                  {fmtHoverVal(Math.abs(activeDelta)).replace(/^[+-]/, '')} (
+                  {activeDelta >= 0 ? '+' : ''}
+                  {activeDeltaPct.toFixed(2)}%)
+                </span>
+                {hp && (
+                  <span className="num text-2xs text-fg-2">
+                    @ {fmtHoverTime(hp.t)}
+                  </span>
+                )}
+              </div>
+              <div className="num flex flex-wrap items-center gap-3 text-2xs text-fg-3">
+                {isCustomView && (
+                  <button
+                    type="button"
+                    onClick={resetView}
+                    className="rounded bg-accent/15 px-1.5 py-0.5 text-2xs font-medium text-accent transition-colors hover:bg-accent/25"
+                  >
+                    Reset view ({data.length}/{totalPts})
+                  </button>
+                )}
+                <span>
+                  Low <strong className="font-medium text-fg-2">{fmtHoverVal(dataMin)}</strong>
+                </span>
+                <span>·</span>
+                <span>
+                  High <strong className="font-medium text-fg-2">{fmtHoverVal(dataMax)}</strong>
+                </span>
+                {baseline !== undefined && (
+                  <>
+                    <span>·</span>
+                    <span>
+                      Base <strong className="font-medium text-fg-2">{fmtHoverVal(baseline)}</strong>
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
           )}
-          <path d={area} fill={`url(#ac-${gid})`} />
-          <path d={line} fill="none" stroke={color} strokeWidth="1.5" strokeLinejoin="round" />
-          {xLabels.map(({ i, label }, k) => (
-            <text
-              key={i}
-              x={x(i)}
-              y={height - 6}
-              fill="#70707b"
-              fontSize="10.5"
-              textAnchor={k === 0 ? 'start' : k === xLabels.length - 1 ? 'end' : 'middle'}
-            >
-              {label}
-            </text>
-          ))}
-          {hp && hover !== null && (
-            <g>
-              <line
-                x1={x(hover)}
-                x2={x(hover)}
-                y1={padT}
-                y2={padT + plotH}
-                stroke="rgb(255 255 255 / 0.2)"
-              />
-              <circle cx={x(hover)} cy={y(hp.v)} r="3" fill={color} />
-              <rect
-                x={padL + plotW + 2}
-                y={y(hp.v) - 9}
-                width={padR - 4}
-                height={18}
-                rx={3}
-                fill={color}
-              />
-              <text
-                x={padL + plotW + 8}
-                y={y(hp.v) + 3.5}
-                fill="#0a0b0d"
-                fontSize="10.5"
-                fontWeight="600"
-                className="num"
-              >
-                {formatY(hp.v)}
-              </text>
-            </g>
-          )}
-        </svg>
+        </>
       )}
     </div>
   );

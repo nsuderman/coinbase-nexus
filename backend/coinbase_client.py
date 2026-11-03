@@ -275,13 +275,13 @@ class CoinbaseMarketHub:
     def __init__(self) -> None:
         self.tickers: dict[str, dict[str, Any]] = {}
         self.candles_1m: dict[str, deque[dict[str, float]]] = {
-            pid: deque(maxlen=120) for pid in ALL_PRODUCT_IDS
+            pid: deque(maxlen=300) for pid in ALL_PRODUCT_IDS
         }
         self.candles_15m: dict[str, deque[dict[str, float]]] = {
-            pid: deque(maxlen=120) for pid in ALL_PRODUCT_IDS
+            pid: deque(maxlen=300) for pid in ALL_PRODUCT_IDS
         }
         self.candles_1h: dict[str, deque[dict[str, float]]] = {
-            pid: deque(maxlen=120) for pid in ALL_PRODUCT_IDS
+            pid: deque(maxlen=300) for pid in ALL_PRODUCT_IDS
         }
         self.l2_books: dict[str, dict[str, Any]] = {}
         self.recent_trades: deque[dict[str, Any]] = deque(maxlen=120)
@@ -461,11 +461,11 @@ class CoinbaseMarketHub:
             INSTRUMENT_MAP[pid].update(meta)
 
         if pid not in self.candles_1m:
-            self.candles_1m[pid] = deque(maxlen=120)
+            self.candles_1m[pid] = deque(maxlen=300)
         if pid not in self.candles_15m:
-            self.candles_15m[pid] = deque(maxlen=120)
+            self.candles_15m[pid] = deque(maxlen=300)
         if pid not in self.candles_1h:
-            self.candles_1h[pid] = deque(maxlen=120)
+            self.candles_1h[pid] = deque(maxlen=300)
         if pid not in self.product_trades:
             self.product_trades[pid] = deque(maxlen=150)
         if pid not in self.tickers:
@@ -761,7 +761,7 @@ class CoinbaseMarketHub:
     ) -> list[dict[str, float]]:
         """Fetch real Coinbase candles for 1m, 5m, 15m, 1h, 1d, or 1w timeframe."""
         pid = product_id if product_id in INSTRUMENT_MAP else "BIP-20DEC30-CDE"
-        if timeframe == "1m" and pid in self._real_1m_loaded and len(self.candles_1m.get(pid, [])) >= 20:
+        if timeframe == "1m" and pid in self._real_1m_loaded and len(self.candles_1m.get(pid, [])) >= 180:
             return list(self.candles_1m[pid])
 
         now = time.time()
@@ -831,7 +831,7 @@ class CoinbaseMarketHub:
                         f"{EXCHANGE_REST_BASE}/products/{spot_pair}/candles",
                         params={"granularity": str(gran_sec)},
                     )
-                    raw = r.json()[:140] if (r.status_code == 200 and isinstance(r.json(), list)) else []
+                    raw = r.json()[:300] if (r.status_code == 200 and isinstance(r.json(), list)) else []
                     sorted_c = sorted(raw, key=lambda c: int(c[0]))
 
                 if sorted_c:
@@ -856,7 +856,7 @@ class CoinbaseMarketHub:
                     result = (
                         self._aggregate_candles(daily_or_tf, 7 * 86400)
                         if timeframe == "1w"
-                        else daily_or_tf[-120:]
+                        else daily_or_tf[-300:]
                     )
             except Exception as exc:
                 logger.debug("fetch_timeframe_candles(%s, %s) exchange error: %s", pid, timeframe, exc)
@@ -864,14 +864,14 @@ class CoinbaseMarketHub:
         # Fallback / CDE-only product (e.g. HYP-20DEC30-CDE) via v3 brokerage candles
         if not result:
             v3_gran_map = {
-                "1m": ("ONE_MINUTE", 60, 120),
-                "5m": ("FIVE_MINUTE", 300, 120),
-                "15m": ("FIFTEEN_MINUTE", 900, 120),
-                "1h": ("ONE_HOUR", 3600, 120),
-                "1d": ("ONE_DAY", 86400, 120),
+                "1m": ("ONE_MINUTE", 60, 300),
+                "5m": ("FIVE_MINUTE", 300, 300),
+                "15m": ("FIFTEEN_MINUTE", 900, 300),
+                "1h": ("ONE_HOUR", 3600, 300),
+                "1d": ("ONE_DAY", 86400, 300),
                 "1w": ("ONE_DAY", 86400, 300),
             }
-            gran_name, step_s, bar_cnt = v3_gran_map.get(timeframe, ("ONE_MINUTE", 60, 120))
+            gran_name, step_s, bar_cnt = v3_gran_map.get(timeframe, ("ONE_MINUTE", 60, 300))
             try:
                 now_s = int(now)
                 for attempt in range(2):
@@ -905,7 +905,7 @@ class CoinbaseMarketHub:
                     result = (
                         self._aggregate_candles(bars, 7 * 86400)
                         if timeframe == "1w"
-                        else bars[-120:]
+                        else bars[-300:]
                     )
             except Exception as exc:
                 logger.debug("fetch_timeframe_candles(%s, %s) v3 error: %s", pid, timeframe, exc)
@@ -915,20 +915,20 @@ class CoinbaseMarketHub:
             if timeframe == "1m":
                 dq = self.candles_1m[pid]
                 dq.clear()
-                for c in result[-120:]:
+                for c in result[-300:]:
                     dq.append(dict(c))
                 self._real_1m_loaded.add(pid)
             elif timeframe == "15m":
                 dq = self.candles_15m[pid]
                 dq.clear()
-                for c in result[-120:]:
+                for c in result[-300:]:
                     dq.append(dict(c))
                 self._real_15m_loaded.add(pid)
                 self._real_1m_loaded.add(pid)
             elif timeframe == "1h":
                 dq = self.candles_1h[pid]
                 dq.clear()
-                for c in result[-120:]:
+                for c in result[-300:]:
                     dq.append(dict(c))
                 self._real_1h_loaded.add(pid)
                 self._real_1m_loaded.add(pid)

@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Check, SlidersHorizontal } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronLeft, ChevronRight, RotateCcw, SlidersHorizontal, ZoomIn, ZoomOut } from 'lucide-react';
 import type { ChartSeriesData, EnrichedCandle, Position } from '../../types';
 import type { Timeframe } from '../../hooks/useNexus';
 import { cn } from '../../lib/cn';
@@ -29,6 +29,7 @@ interface Props {
 
 export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe, positions }) => {
   const { ref, width } = useMeasuredWidth(900);
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const [style, setStyle] = useState<'candles' | 'line'>('candles');
   const [ind, setInd] = useState<Record<Indicator, boolean>>({
     ema: true,
@@ -37,9 +38,131 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
     rsi: true,
   });
   const [hover, setHover] = useState<{ idx: number; y: number } | null>(null);
+  const [visibleCount, setVisibleCount] = useState<number | null>(null);
+  const [panOffset, setPanOffset] = useState<number>(0);
+  const [isDragging, setIsDragging] = useState<boolean>(false);
+  const dragRef = useRef<{ startX: number; startOffset: number; step: number } | null>(null);
+
+  const totalBars = chartData?.candles?.length ?? 0;
+  const defaultVisible = Math.max(40, Math.min(100, Math.floor(Math.max(200, width - 72) / 9)));
+  const activeCount = Math.max(
+    18,
+    Math.min(Math.max(18, totalBars), visibleCount ?? defaultVisible)
+  );
+  const maxOffset = Math.max(0, totalBars - activeCount);
+  const clampedOffset = Math.max(0, Math.min(maxOffset, panOffset));
+
+  // Reset pan to live right edge when product or timeframe changes
+  useEffect(() => {
+    setPanOffset(0);
+    setHover(null);
+  }, [chartData?.product_id, timeframe]);
+
+  const zoomBy = (factor: number, anchorRatio = 0.85) => {
+    if (!totalBars) return;
+    const prevCount = activeCount;
+    const nextCount = Math.max(18, Math.min(totalBars, Math.round(prevCount * factor)));
+    if (nextCount === prevCount) return;
+    const delta = prevCount - nextCount;
+    const nextMaxOffset = Math.max(0, totalBars - nextCount);
+    const nextOffset = Math.max(
+      0,
+      Math.min(nextMaxOffset, Math.round(clampedOffset + delta * (1 - anchorRatio)))
+    );
+    setVisibleCount(nextCount);
+    setPanOffset(nextOffset);
+  };
+
+  const panByBars = (deltaBars: number) => {
+    if (!totalBars) return;
+    setPanOffset((prev) => Math.max(0, Math.min(maxOffset, prev + deltaBars)));
+  };
+
+  const resetView = () => {
+    setVisibleCount(null);
+    setPanOffset(0);
+  };
+
+  // Non-passive wheel listener on the SVG so wheel zoom / trackpad pan doesn't scroll the page
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg || !totalBars) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = svg.getBoundingClientRect();
+      const plotW = Math.max(200, width - 72);
+      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / plotW));
+
+      // Horizontal trackpad two-finger swipe or Shift+Wheel pans left/right
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY) * 0.8 || e.shiftKey) {
+        const rawDelta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        const stepBars = Math.max(1, Math.round((Math.abs(rawDelta) / 28) * Math.max(1, activeCount / 45)));
+        panByBars(rawDelta < 0 ? stepBars : -stepBars);
+      } else if (Math.abs(e.deltaY) > 0) {
+        // Vertical scroll zooms in (deltaY < 0) or zooms out (deltaY > 0) anchored at cursor
+        zoomBy(e.deltaY > 0 ? 1.16 : 0.86, ratio);
+      }
+    };
+    svg.addEventListener('wheel', onWheel, { passive: false });
+    return () => svg.removeEventListener('wheel', onWheel);
+  }, [totalBars, width, activeCount, clampedOffset, maxOffset]);
+
+  const isCustomView = clampedOffset > 0 || (visibleCount !== null && visibleCount !== defaultVisible);
 
   const toolbar = (
     <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex items-center rounded-md border border-line bg-bg-2 p-0.5">
+        <button
+          type="button"
+          title="Slide back into history (older candles)"
+          disabled={clampedOffset >= maxOffset}
+          onClick={() => panByBars(Math.max(5, Math.round(activeCount * 0.25)))}
+          className="flex h-6 w-6 items-center justify-center rounded text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg disabled:opacity-30"
+        >
+          <ChevronLeft className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          title="Zoom out (show more candles)"
+          disabled={activeCount >= totalBars}
+          onClick={() => zoomBy(1.25)}
+          className="flex h-6 w-6 items-center justify-center rounded text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg disabled:opacity-30"
+        >
+          <ZoomOut className="h-3.5 w-3.5" />
+        </button>
+        <span className="num px-1.5 text-[10px] text-fg-3" title="Visible candles / total loaded">
+          {activeCount}/{totalBars || 0}
+        </span>
+        <button
+          type="button"
+          title="Zoom in (fewer, wider candles)"
+          disabled={activeCount <= 18}
+          onClick={() => zoomBy(0.78)}
+          className="flex h-6 w-6 items-center justify-center rounded text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg disabled:opacity-30"
+        >
+          <ZoomIn className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          title="Slide forward toward live candle"
+          disabled={clampedOffset <= 0}
+          onClick={() => panByBars(-Math.max(5, Math.round(activeCount * 0.25)))}
+          className="flex h-6 w-6 items-center justify-center rounded text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg disabled:opacity-30"
+        >
+          <ChevronRight className="h-3.5 w-3.5" />
+        </button>
+        {isCustomView && (
+          <button
+            type="button"
+            title="Reset zoom and snap back to live candle (or double-click chart)"
+            onClick={resetView}
+            className="ml-0.5 flex h-6 items-center gap-1 rounded bg-accent/15 px-1.5 text-[10px] font-medium text-accent transition-colors hover:bg-accent/25"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span>{clampedOffset > 0 ? `−${clampedOffset}b · Live` : 'Reset'}</span>
+          </button>
+        )}
+      </div>
       <Segmented<Timeframe>
         value={timeframe}
         onChange={onTimeframe}
@@ -98,8 +221,10 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
     const padL = 0;
     const padR = 72;
     const plotW = Math.max(200, width - padL - padR);
-    const maxBars = Math.max(40, Math.min(160, Math.floor(plotW / 8)));
-    const bars: EnrichedCandle[] = chartData.candles.slice(-maxBars);
+    const total = chartData.candles.length;
+    const endIdx = Math.max(1, total - clampedOffset);
+    const startIdx = Math.max(0, endIdx - activeCount);
+    const bars: EnrichedCandle[] = chartData.candles.slice(startIdx, endIdx);
 
     const priceTop = 8;
     const priceH = 320;
@@ -166,7 +291,7 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
       yRsi,
       path,
     };
-  }, [chartData, width, ind.bb, ind.rsi]);
+  }, [chartData, width, ind.bb, ind.rsi, activeCount, clampedOffset]);
 
   if (!chartData || !geom) {
     return (
@@ -262,15 +387,71 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
       </header>
 
       <svg
+        ref={svgRef}
         width={width}
         height={g.height}
-        className="block max-w-full cursor-crosshair select-none"
-        onMouseLeave={() => setHover(null)}
+        className={cn(
+          'block max-w-full select-none touch-pan-y',
+          isDragging ? 'cursor-grabbing' : 'cursor-grab'
+        )}
+        onDoubleClick={resetView}
+        onMouseDown={(e) => {
+          if (e.button !== 0) return;
+          dragRef.current = {
+            startX: e.clientX,
+            startOffset: clampedOffset,
+            step: Math.max(1.5, g.step),
+          };
+          setIsDragging(true);
+        }}
+        onMouseUp={() => {
+          dragRef.current = null;
+          setIsDragging(false);
+        }}
+        onMouseLeave={() => {
+          dragRef.current = null;
+          setIsDragging(false);
+          setHover(null);
+        }}
         onMouseMove={(e) => {
           const r = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
+          if (dragRef.current) {
+            const dx = e.clientX - dragRef.current.startX;
+            const deltaBars = Math.round(dx / dragRef.current.step);
+            const nextOffset = Math.max(
+              0,
+              Math.min(maxOffset, dragRef.current.startOffset + deltaBars)
+            );
+            setPanOffset(nextOffset);
+          }
           const px = e.clientX - r.left - g.padL;
           const idx = Math.max(0, Math.min(bars.length - 1, Math.floor(px / g.step)));
           setHover({ idx, y: e.clientY - r.top });
+        }}
+        onTouchStart={(e) => {
+          if (e.touches.length === 1) {
+            dragRef.current = {
+              startX: e.touches[0].clientX,
+              startOffset: clampedOffset,
+              step: Math.max(1.5, g.step),
+            };
+            setIsDragging(true);
+          }
+        }}
+        onTouchMove={(e) => {
+          if (e.touches.length === 1 && dragRef.current) {
+            const dx = e.touches[0].clientX - dragRef.current.startX;
+            const deltaBars = Math.round(dx / dragRef.current.step);
+            const nextOffset = Math.max(
+              0,
+              Math.min(maxOffset, dragRef.current.startOffset + deltaBars)
+            );
+            setPanOffset(nextOffset);
+          }
+        }}
+        onTouchEnd={() => {
+          dragRef.current = null;
+          setIsDragging(false);
         }}
       >
         {/* price grid + axis */}

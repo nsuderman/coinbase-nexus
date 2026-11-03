@@ -671,18 +671,24 @@ class AlgoTraderEngine:
 
             # Check if we are in LIVE mode with configured Coinbase credentials
             venue = "PAPER_SIM"
+            use_post_only = strategy_id != "MANUAL_DESK"
+            if strategy_id == "MANUAL_DESK":
+                self.last_closed_by_pid.pop(product_id, None)
+                root_sym_clear = meta.get("root_symbol")
+                if root_sym_clear:
+                    self.last_closed_by_root.pop(root_sym_clear, None)
             if self.config.get("trading_mode") == "LIVE" and settings.coinbase_configured:
                 order_side = "BUY" if side == "LONG" else "SELL"
                 live_resp = await market_hub.place_live_coinbase_order(
                     product_id=product_id,
                     side=order_side,
                     base_size=contracts if meta["contract_type"] == "PERP_FUTURE" else base_qty,
-                    post_only=True,
+                    post_only=use_post_only,
                     limit_price=price,
                 )
                 venue = "COINBASE_LIVE"
                 placed_oid = str((live_resp.get("success_response") or {}).get("order_id") or "")
-                if placed_oid:
+                if placed_oid and use_post_only:
                     self.open_orders.append(
                         {
                             "order_id": placed_oid,
@@ -1447,16 +1453,18 @@ class AlgoTraderEngine:
                 }
                 upsert_position(pos_obj)
 
+            raw_orders = cfm.get("open_orders") or []
+            raw_order_pids = {str(ro.get("product_id") or "") for ro in raw_orders if ro.get("product_id")}
             for ep in existing_list:
                 if ep["product_id"] not in seen_pids:
                     delete_position(ep["id"])
-                    self.last_closed_by_pid[ep["product_id"]] = now
-                    ep_root = INSTRUMENT_MAP.get(ep["product_id"], {}).get("root_symbol")
-                    if ep_root:
-                        self.last_closed_by_root[ep_root] = now
+                    if ep["product_id"] not in raw_order_pids:
+                        self.last_closed_by_pid[ep["product_id"]] = now
+                        ep_root = INSTRUMENT_MAP.get(ep["product_id"], {}).get("root_symbol")
+                        if ep_root:
+                            self.last_closed_by_root[ep_root] = now
 
             # Parse resting open orders on Coinbase (/api/v3/brokerage/orders/historical/batch?order_status=OPEN)
-            raw_orders = cfm.get("open_orders") or []
             parsed_orders: list[dict[str, Any]] = []
             seen_order_pids: set[str] = set()
             dup_cancel_ids: list[str] = []

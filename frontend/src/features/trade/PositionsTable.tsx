@@ -271,7 +271,7 @@ export const PositionsTable: React.FC<{
                 const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT', 'ugi'].some((k) =>
                   p.product_id.startsWith(k)
                 );
-                const tp1Pct = isMacro ? 0.0062 : 0.0075;
+                const tp1Pct = isMacro ? 0.0050 : 0.0060;
                 const tp1Px =
                   p.side === 'LONG' ? p.entry_price * (1 + tp1Pct) : p.entry_price * (1 - tp1Pct);
                 const tp1Prog = bracketProgress(p.side, tp1Px, p.mark_price, p.stop_loss, p.take_profit).entry;

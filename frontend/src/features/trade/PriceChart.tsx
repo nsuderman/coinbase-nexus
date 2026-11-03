@@ -443,7 +443,7 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
             const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT', 'ugi'].some((k) =>
               pos.product_id.startsWith(k)
             );
-            const tp1Pct = isMacro ? 0.0062 : 0.0075;
+            const tp1Pct = isMacro ? 0.0050 : 0.0060;
             const tp1Px = pos.side === 'LONG' ? pos.entry_price * (1 + tp1Pct) : pos.entry_price * (1 - tp1Pct);
             const slLocked =
               pos.side === 'LONG' ? pos.stop_loss > pos.entry_price : pos.stop_loss < pos.entry_price;
@@ -630,7 +630,7 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
             const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT', 'ugi'].some((k) =>
               pos.product_id.startsWith(k)
             );
-            const tp1Pct = isMacro ? 0.0062 : 0.0075;
+            const tp1Pct = isMacro ? 0.0050 : 0.0060;
             const tp1Px =
               pos.side === 'LONG'
                 ? pos.entry_price * (1 + tp1Pct)

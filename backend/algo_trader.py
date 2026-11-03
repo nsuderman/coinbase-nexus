@@ -388,9 +388,9 @@ class AlgoTraderEngine:
                 float(p_meta.get("max_leverage") or 5.0) >= 12.0
                 or str(p_meta.get("root_symbol") or "") in {"CHN", "TEK", "US5", "AIP", "DEF", "MC", "GOL", "PAU", "SLR", "COP", "CL", "NGS", "PLT", "PLD"}
             )
-            tp1_trig = 0.62 if is_macro_p else 0.75
-            tp2_trig = 1.35 if is_macro_p else 1.65
-            tp3_trig = 2.20 if is_macro_p else 2.85
+            tp1_trig = 0.50 if is_macro_p else 0.60
+            tp2_trig = 1.15 if is_macro_p else 1.40
+            tp3_trig = 2.00 if is_macro_p else 2.60
 
             tp_stage = 0
             tp_frac = 0.0
@@ -401,15 +401,15 @@ class AlgoTraderEngine:
                 tp_frac = 0.50
                 tp_sl_lock = 0.0165 if is_macro_p else 0.0215
                 runner_tp_mult = 0.060 if is_macro_p else 0.085
-            elif raw_move_pct >= tp2_trig and locked_sl_pct < (0.70 if is_macro_p else 0.85):
+            elif raw_move_pct >= tp2_trig and locked_sl_pct < (0.65 if is_macro_p else 0.80):
                 tp_stage = 2
                 tp_frac = 0.50
-                tp_sl_lock = 0.0080 if is_macro_p else 0.0095
+                tp_sl_lock = 0.0070 if is_macro_p else 0.0085
                 runner_tp_mult = 0.045 if is_macro_p else 0.065
-            elif raw_move_pct >= tp1_trig and locked_sl_pct < 0.22:
+            elif raw_move_pct >= tp1_trig and locked_sl_pct < 0.18:
                 tp_stage = 1
                 tp_frac = 0.50
-                tp_sl_lock = 0.0025
+                tp_sl_lock = 0.0020
                 runner_tp_mult = 0.030 if is_macro_p else 0.045
 
             if tp_stage > 0:

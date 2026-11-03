@@ -417,9 +417,12 @@ async def api_open_order(
 @app.post("/api/orders/close/{pos_id}")
 async def api_close_order(
     pos_id: str,
+    body: dict[str, Any] | None = None,
     user: AuthenticatedUser = Depends(get_current_user),
 ):
-    trade = await algo_trader.close_position(pos_id, reason=f"Manual close by {user.email}")
+    cool = bool((body or {}).get("cooldown", False))
+    suffix = " (Cool 2h)" if cool else ""
+    trade = await algo_trader.close_position(pos_id, reason=f"Manual close{suffix} by {user.email}")
     if not trade:
         raise HTTPException(status_code=404, detail="Position not found or already closed.")
     return {
@@ -471,13 +474,16 @@ async def api_flatten_all(user: AuthenticatedUser = Depends(get_current_user)):
 @app.post("/api/orders/cancel/{order_id}")
 async def api_cancel_open_order(
     order_id: str,
+    body: dict[str, Any] | None = None,
     user: AuthenticatedUser = Depends(get_current_user),
 ):
     try:
-        summary = await algo_trader.cancel_open_order(order_id)
+        cool = bool((body or {}).get("cooldown", True))
+        summary = await algo_trader.cancel_open_order(order_id, cooldown=cool)
         return {
             "ok": True,
             "portfolio": summary,
+            "trades": list_trades(60),
         }
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

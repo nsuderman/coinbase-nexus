@@ -240,11 +240,24 @@ export const PositionsTable: React.FC<{
                               variant="secondary"
                               onClick={() => {
                                 setConfirmCancelOrderId(null);
-                                nexus.cancelOrder(o.order_id);
+                                nexus.cancelOrder(o.order_id, true);
+                              }}
+                              className="border-amber-400/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                              title="Cancel order and block algo from re-ordering this ticker for 2 hours"
+                            >
+                              Cancel & Cool 2h
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="secondary"
+                              onClick={() => {
+                                setConfirmCancelOrderId(null);
+                                nexus.cancelOrder(o.order_id, false);
                               }}
                               className="border-down/50 bg-down/15 text-down hover:bg-down/25"
+                              title="Cancel resting order without blocking future algo signals"
                             >
-                              Confirm cancel
+                              Cancel only
                             </Button>
                             <Button size="xs" variant="ghost" onClick={() => setConfirmCancelOrderId(null)}>
                               Keep
@@ -410,11 +423,23 @@ export const PositionsTable: React.FC<{
                               variant="secondary"
                               onClick={() => {
                                 setConfirmCloseId(null);
-                                nexus.closePosition(p.id);
+                                nexus.closePosition(p.id, true);
+                              }}
+                              className="border-amber-400/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                              title="Close position and block algo from re-entering this ticker for 2 hours"
+                            >
+                              Close & Cool 2h
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="secondary"
+                              onClick={() => {
+                                setConfirmCloseId(null);
+                                nexus.closePosition(p.id, false);
                               }}
                               className="border-down/50 bg-down/15 text-down hover:bg-down/25"
                             >
-                              Confirm close
+                              Close only
                             </Button>
                             <Button size="xs" variant="ghost" onClick={() => setConfirmCloseId(null)}>
                               Cancel

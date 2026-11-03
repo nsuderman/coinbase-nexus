@@ -614,20 +614,30 @@ export function useNexus(enabled: boolean) {
     [toast]
   );
 
-  const closePosition = useCallback(async (posId: string) => {
-    const { ok, data } = await postJson(`/api/orders/close/${posId}`);
-    if (ok) {
-      setPortfolio(data.portfolio);
-      setTrades(data.trades);
-    }
-  }, []);
+  const closePosition = useCallback(
+    async (posId: string, cooldown = false) => {
+      const { ok, data } = await postJson(`/api/orders/close/${posId}`, { cooldown });
+      if (ok) {
+        setPortfolio(data.portfolio);
+        setTrades(data.trades);
+        if (cooldown) toast('Position closed · 2h algo cooldown applied', 'neutral');
+      }
+    },
+    [toast]
+  );
 
   const cancelOrder = useCallback(
-    async (orderId: string) => {
-      const { ok, data } = await postJson(`/api/orders/cancel/${orderId}`);
+    async (orderId: string, cooldown = true) => {
+      const { ok, data } = await postJson(`/api/orders/cancel/${orderId}`, { cooldown });
       if (ok && data.portfolio) {
         setPortfolio(data.portfolio);
-        toast('Resting limit order canceled', 'neutral');
+        if (Array.isArray(data.trades)) setTrades(data.trades);
+        toast(
+          cooldown
+            ? 'Pending order canceled · 2h algo cooldown applied'
+            : 'Pending limit order canceled',
+          'neutral'
+        );
       }
     },
     [toast]

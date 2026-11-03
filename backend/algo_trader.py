@@ -966,9 +966,9 @@ class AlgoTraderEngine:
                 self.last_squeeze_ts_by_side[side] = now
                 set_kv("last_squeeze_ts_by_side", self.last_squeeze_ts_by_side)
             if "Recovered Loser-Stub Exit" not in reason:
-                # Manual close locks out re-entry for 2 hours (now + 3600s); profitable exits pause 10m vs 60m for losses
-                if "Manual" in reason:
-                    cd_stamp = now + 3600.0
+                # Cool 2h locks out re-entry for 2 hours (now + 3600s); profitable exits pause 10m vs 60m for losses
+                if "Cool 2h" in reason or "Manual" in reason:
+                    cd_stamp = (now + 3600.0) if "Cool 2h" in reason else (now - 2100.0)
                 else:
                     cd_stamp = (now - 2100.0) if net_pnl > 0 else now
                 self.last_closed_by_pid[pid] = cd_stamp
@@ -1727,8 +1727,8 @@ class AlgoTraderEngine:
 
         return self.get_portfolio_summary()
 
-    async def cancel_open_order(self, order_id: str) -> dict[str, Any]:
-        """Cancel a resting open limit order on Coinbase, apply a 2-hour veto cooldown, and refresh the LIVE ledger."""
+    async def cancel_open_order(self, order_id: str, cooldown: bool = True) -> dict[str, Any]:
+        """Cancel a resting open limit order on Coinbase, optionally apply a 2-hour veto cooldown, and refresh the LIVE ledger."""
         target_order = next((o for o in self.open_orders if o.get("order_id") == order_id), None)
         opid = str((target_order or {}).get("product_id") or "")
         await market_hub.cancel_live_coinbase_orders([order_id])
@@ -1736,13 +1736,14 @@ class AlgoTraderEngine:
         set_kv("live_open_orders", self.open_orders)
         now = time.time()
         if opid:
-            # Apply a 2-hour manual veto cooldown (now + 3600s against 3600s eff_cd = 7200s total) so algo won't re-order
-            self.last_closed_by_pid[opid] = now + 3600.0
-            o_root = INSTRUMENT_MAP.get(opid, {}).get("root_symbol")
-            if o_root:
-                self.last_closed_by_root[o_root] = now + 3600.0
-            set_kv("last_closed_by_pid", self.last_closed_by_pid)
-            set_kv("last_closed_by_root", self.last_closed_by_root)
+            if cooldown:
+                # Apply a 2-hour manual veto cooldown (now + 3600s against 3600s eff_cd = 7200s total) so algo won't re-order
+                self.last_closed_by_pid[opid] = now + 3600.0
+                o_root = INSTRUMENT_MAP.get(opid, {}).get("root_symbol")
+                if o_root:
+                    self.last_closed_by_root[o_root] = now + 3600.0
+                set_kv("last_closed_by_pid", self.last_closed_by_pid)
+                set_kv("last_closed_by_root", self.last_closed_by_root)
             try:
                 from backend.db import get_conn
                 with get_conn() as c_del:
@@ -1754,10 +1755,11 @@ class AlgoTraderEngine:
                 pass
         summary = await self.sync_live_cfm_positions()
         disp = (target_order or {}).get("display_name") or opid or order_id[:8]
+        cd_msg = " — 2h algo cooldown applied." if cooldown else "."
         ev = self._log_event(
             "EXECUTION",
             "INFO",
-            f"Canceled resting limit order on {disp} ({order_id[:8]}…) — 2h algo re-entry cooldown applied.",
+            f"Canceled resting limit order on {disp} ({order_id[:8]}…){cd_msg}",
         )
         await self._broadcast(
             {

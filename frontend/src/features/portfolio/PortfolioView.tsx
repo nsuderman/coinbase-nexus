@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Database, RotateCcw } from 'lucide-react';
+import { Database, RotateCcw, Trophy } from 'lucide-react';
 import type { Nexus } from '../../hooks/useNexus';
 import { cn } from '../../lib/cn';
 import { clockTime, formatPct, formatPrice, formatUsd } from '../../lib/format';
@@ -290,6 +290,95 @@ export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
 
   return (
     <div className="space-y-4">
+      {p.champions_cup && (
+        <div className="rounded-lg border border-amber-500/30 bg-gradient-to-r from-amber-500/10 via-panel to-panel p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 items-center justify-center rounded-md bg-amber-500/20 text-amber-400">
+                <Trophy className="h-4 w-4" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 text-sm font-semibold text-fg">
+                  <span>{p.champions_cup.competition_name}</span>
+                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-2xs font-bold text-amber-300">
+                    {p.champions_cup.handle}
+                  </span>
+                </div>
+                <div className="text-2xs text-fg-3">
+                  Nov 3, 6:00 PM CT (00:00 UTC Nov 4) – Nov 25, 2026 · Strictly 100% Qualifying -CDE Perpetual & Dated Futures
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Badge tone="up">100% -CDE Qualifying Mode</Badge>
+              <Badge tone={p.champions_cup.status === 'ACTIVE' ? 'up' : 'warn'}>
+                {p.champions_cup.status === 'PRE_START'
+                  ? `Official Lock in ${Math.floor(p.champions_cup.seconds_to_start / 3600)}h ${Math.floor((p.champions_cup.seconds_to_start % 3600) / 60)}m`
+                  : p.champions_cup.status}
+              </Badge>
+            </div>
+          </div>
+
+          <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
+            <div className="rounded-md border border-line bg-canvas/80 p-3">
+              <div className="text-2xs uppercase tracking-wider text-fg-3">Track 1 · Competition % P&L</div>
+              <div
+                className={cn(
+                  'num mt-1 text-lg font-bold',
+                  p.champions_cup.return_pct >= 0 ? 'text-up' : 'text-down'
+                )}
+              >
+                {formatPct(p.champions_cup.return_pct)}
+              </div>
+              <div className="num text-2xs text-fg-3">
+                Baseline {formatUsd(p.champions_cup.starting_equity)} → {formatUsd(p.champions_cup.current_equity)}
+              </div>
+            </div>
+
+            <div className="rounded-md border border-line bg-canvas/80 p-3">
+              <div className="text-2xs uppercase tracking-wider text-fg-3">Track 2 · Competition Net P&L ($)</div>
+              <div
+                className={cn(
+                  'num mt-1 text-lg font-bold',
+                  p.champions_cup.net_pnl_usd >= 0 ? 'text-up' : 'text-down'
+                )}
+              >
+                {formatUsd(p.champions_cup.net_pnl_usd, { sign: true })}
+              </div>
+              <div className="num text-2xs text-fg-3">
+                Active CDE Exposure: {formatUsd(p.champions_cup.open_cde_notional_usd, { decimals: 0 })}
+              </div>
+            </div>
+
+            <div className="rounded-md border border-line bg-canvas/80 p-3">
+              <div className="text-2xs uppercase tracking-wider text-fg-3">Track 3 · Qualifying -CDE Volume</div>
+              <div className="num mt-1 text-lg font-bold text-fg">
+                {formatUsd(p.champions_cup.qualifying_volume_usd, { decimals: 0 })}
+              </div>
+              <div className="num text-2xs text-fg-3">
+                {p.champions_cup.qualifying_trades_count} Qualifying Fills · 0 Non-Qualifying
+              </div>
+            </div>
+
+            <div className="rounded-md border border-line bg-canvas/80 p-3">
+              <div className="flex items-center justify-between text-2xs uppercase tracking-wider text-fg-3">
+                <span>Volume Milestone</span>
+                <span className="num text-amber-300">{p.champions_cup.milestone_progress_pct}%</span>
+              </div>
+              <div className="num mt-1 text-lg font-bold text-amber-300">
+                {formatUsd(p.champions_cup.next_volume_milestone_usd, { compact: true, decimals: 0 })} Tier
+              </div>
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-line">
+                <div
+                  className="h-full rounded-full bg-amber-400 transition-all duration-500"
+                  style={{ width: `${Math.max(2, p.champions_cup.milestone_progress_pct)}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <section className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line bg-line md:grid-cols-3 xl:grid-cols-6 [&>*]:bg-panel [&>*]:p-4">
         <Stat
           label="Equity"

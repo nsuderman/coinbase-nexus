@@ -849,6 +849,117 @@ def get_performance_analytics() -> dict[str, Any]:
         }
 
 
+CHAMPIONS_CUP_START_TS = 1793750400.0  # Nov 4, 2026 00:00:00 UTC (Nov 3, 2026 6:00 PM CT)
+CHAMPIONS_CUP_END_TS = 1795593599.0    # Nov 25, 2026 07:59:59 UTC
+
+
+def snap_champions_cup_baseline(equity: float) -> dict[str, Any]:
+    """Manually or automatically lock the Champions Cup starting equity baseline."""
+    now = time.time()
+    state = get_kv("champions_cup_state") or {}
+    state["manual_baseline_equity"] = round(float(equity), 2)
+    state["manual_locked_at"] = now
+    if now >= CHAMPIONS_CUP_START_TS:
+        state["official_starting_equity"] = round(float(equity), 2)
+        state["official_locked_at"] = now
+        state["official_baseline_locked"] = True
+    set_kv("champions_cup_state", state)
+    return state
+
+
+def get_champions_cup_telemetry(
+    total_equity: float,
+    initial_cap: float,
+    open_cde_notional: float = 0.0,
+) -> dict[str, Any]:
+    """Compute real-time Coinbase Champions Cup telemetry for SupersonicTiger."""
+    now = time.time()
+    state = get_kv("champions_cup_state") or {}
+
+    if (
+        now >= CHAMPIONS_CUP_START_TS
+        and not state.get("official_baseline_locked")
+        and total_equity > 100.0
+    ):
+        state["official_starting_equity"] = round(float(total_equity), 2)
+        state["official_locked_at"] = now
+        state["official_baseline_locked"] = True
+        set_kv("champions_cup_state", state)
+
+    if now < CHAMPIONS_CUP_START_TS:
+        status = "PRE_START"
+    elif now <= CHAMPIONS_CUP_END_TS:
+        status = "ACTIVE"
+    else:
+        status = "COMPLETED"
+
+    if state.get("manual_baseline_equity"):
+        baseline_eq = float(state["manual_baseline_equity"])
+    elif state.get("official_baseline_locked") and state.get("official_starting_equity"):
+        baseline_eq = float(state["official_starting_equity"])
+    else:
+        baseline_eq = round(float(initial_cap or total_equity or 3783.52), 2)
+
+    net_pnl_usd = round(float(total_equity) - baseline_eq, 2)
+    return_pct = round((net_pnl_usd / baseline_eq) * 100.0, 2) if baseline_eq > 0 else 0.0
+
+    venue = _active_venue()
+    with _lock:
+        rows = _conn.execute(
+            """
+            SELECT product_id, contract_type, notional_usd, fee_usd, realized_pnl, action, created_at
+            FROM trades
+            WHERE venue = ?
+            """,
+            (venue,),
+        ).fetchall()
+
+    cde_rows_all = [
+        r for r in rows
+        if r["contract_type"] == "PERP_FUTURE" or str(r["product_id"]).endswith("-CDE")
+    ]
+    cde_rows_official = [
+        r for r in cde_rows_all
+        if float(r["created_at"] or 0.0) >= CHAMPIONS_CUP_START_TS
+    ]
+
+    warmup_vol = round(sum(float(r["notional_usd"] or 0.0) for r in cde_rows_all), 2)
+    official_vol = round(sum(float(r["notional_usd"] or 0.0) for r in cde_rows_official), 2)
+
+    active_vol = official_vol if status != "PRE_START" else warmup_vol
+    active_trades = len(cde_rows_official) if status != "PRE_START" else len(cde_rows_all)
+
+    # Volume milestone tiers ($50k, $100k, $250k, $500k, $1M)
+    milestones = [50000.0, 100000.0, 250000.0, 500000.0, 1000000.0, 2500000.0]
+    next_milestone = next((m for m in milestones if active_vol < m), milestones[-1])
+    milestone_progress_pct = round(min(100.0, (active_vol / next_milestone) * 100.0), 1)
+
+    return {
+        "handle": "SupersonicTiger",
+        "competition_name": "Coinbase Champions Cup",
+        "status": status,
+        "start_ts": CHAMPIONS_CUP_START_TS,
+        "end_ts": CHAMPIONS_CUP_END_TS,
+        "seconds_to_start": max(0, int(CHAMPIONS_CUP_START_TS - now)),
+        "seconds_remaining": max(0, int(CHAMPIONS_CUP_END_TS - max(now, CHAMPIONS_CUP_START_TS))),
+        "starting_equity": round(baseline_eq, 2),
+        "official_baseline_locked": bool(state.get("official_baseline_locked")),
+        "current_equity": round(float(total_equity), 2),
+        "net_pnl_usd": net_pnl_usd,
+        "return_pct": return_pct,
+        "qualifying_volume_usd": active_vol,
+        "qualifying_trades_count": active_trades,
+        "warmup_volume_usd": warmup_vol,
+        "warmup_trades_count": len(cde_rows_all),
+        "official_volume_usd": official_vol,
+        "official_trades_count": len(cde_rows_official),
+        "open_cde_notional_usd": round(float(open_cde_notional), 2),
+        "qualifying_only_mode": True,
+        "next_volume_milestone_usd": next_milestone,
+        "milestone_progress_pct": milestone_progress_pct,
+    }
+
+
 def reset_paper_account(initial_capital: float = 10000.0) -> dict[str, Any]:
     """Wipe open positions, trade ledger, equity history, and agent cycles for a clean paper start."""
     now = time.time()

@@ -33,6 +33,7 @@ from backend.db import (
     list_spark_decisions,
     list_trades,
     set_kv,
+    snap_champions_cup_baseline,
 )
 from backend.quant_engine import quant_engine
 from backend.spark_service import spark_service
@@ -322,6 +323,16 @@ async def get_dashboard(
     user: AuthenticatedUser = Depends(get_current_user),
 ):
     return build_full_state_payload(product_id)
+
+
+@app.post("/api/competition/snap-baseline")
+async def api_snap_competition_baseline(
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    summary = algo_trader.get_portfolio_summary()
+    snap_champions_cup_baseline(float(summary.get("total_equity") or 3707.41))
+    updated = algo_trader.get_portfolio_summary()
+    return {"ok": True, "portfolio": updated, "champions_cup": updated.get("champions_cup")}
 
 
 @app.get("/api/portfolio/equity")

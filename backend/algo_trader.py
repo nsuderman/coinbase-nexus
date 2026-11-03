@@ -15,6 +15,7 @@ from backend.db import (
     DEFAULT_CONFIG,
     agent_cycle_stats,
     delete_position,
+    get_champions_cup_telemetry,
     get_equity_history,
     get_kv,
     get_performance_analytics,
@@ -324,6 +325,11 @@ class AlgoTraderEngine:
             "trading_mode": self.config.get("trading_mode", "PAPER"),
             "coinbase_configured": settings.coinbase_configured,
             "analytics": get_performance_analytics(),
+            "champions_cup": get_champions_cup_telemetry(
+                total_equity=total_equity,
+                initial_cap=initial_cap,
+                open_cde_notional=gross_notional,
+            ),
         }
 
     async def on_price_tick(self, product_id: str, ticker: dict[str, Any]) -> None:

@@ -7,6 +7,7 @@ import {
   LayoutGrid,
   LogOut,
   Sparkles,
+  Trophy,
   Wallet,
   Workflow,
 } from 'lucide-react';
@@ -15,7 +16,7 @@ import type { Nexus } from '../hooks/useNexus';
 import { useNow } from '../hooks/useNow';
 import { agentHealth } from '../lib/agentHealth';
 import { cn } from '../lib/cn';
-import { formatUsd } from '../lib/format';
+import { formatPct, formatUsd } from '../lib/format';
 import {
   Badge,
   Button,
@@ -176,6 +177,55 @@ export const TopBar: React.FC<Props> = ({
                 {formatUsd(netPnl, { sign: true })}
               </span>
             </button>
+          )}
+
+          {/* Coinbase Champions Cup Live Tracker (SupersonicTiger) */}
+          {p?.champions_cup && (
+            <Popover
+              align="right"
+              width="sm:w-[370px]"
+              mobileSheet
+              trigger={({ open, toggle }) => {
+                const cup = p.champions_cup!;
+                const hrs = Math.floor(cup.seconds_to_start / 3600);
+                const mins = Math.floor((cup.seconds_to_start % 3600) / 60);
+                return (
+                  <button
+                    type="button"
+                    onClick={toggle}
+                    className={cn(
+                      'hidden h-8 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors lg:flex',
+                      cup.return_pct >= 0
+                        ? 'border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/15'
+                        : 'border-amber-500/25 bg-panel text-amber-300/90 hover:bg-hover',
+                      open && 'border-amber-400/60'
+                    )}
+                    title={`Coinbase Champions Cup · ${cup.handle} · 100% Qualifying -CDE Futures`}
+                  >
+                    <Trophy className="h-3.5 w-3.5 text-amber-400" />
+                    <span className="font-semibold text-fg">{cup.handle}</span>
+                    <span
+                      className={cn(
+                        'num font-semibold',
+                        cup.return_pct >= 0 ? 'text-up' : 'text-down'
+                      )}
+                    >
+                      {formatPct(cup.return_pct)}
+                    </span>
+                    <span className="num text-2xs text-fg-3">
+                      · {formatUsd(cup.qualifying_volume_usd, { compact: true, decimals: 1 })} vol
+                    </span>
+                    {cup.status === 'PRE_START' && (
+                      <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[10px] font-semibold text-amber-300">
+                        T-{hrs}h {mins}m
+                      </span>
+                    )}
+                  </button>
+                );
+              }}
+            >
+              {() => <ChampionsCupPopover nexus={nexus} onOpenPortfolio={() => onViewChange('portfolio')} />}
+            </Popover>
           )}
 
           {/* Auto-pilot */}
@@ -370,6 +420,109 @@ const AutopilotMenu: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
             />
           </div>
         ))}
+      </div>
+    </div>
+  );
+};
+
+const ChampionsCupPopover: React.FC<{ nexus: Nexus; onOpenPortfolio: () => void }> = ({
+  nexus,
+  onOpenPortfolio,
+}) => {
+  const cup = nexus.portfolio?.champions_cup;
+  const [snapping, setSnapping] = React.useState(false);
+  if (!cup) return null;
+
+  const hrs = Math.floor(cup.seconds_to_start / 3600);
+  const mins = Math.floor((cup.seconds_to_start % 3600) / 60);
+
+  const snapBaseline = async () => {
+    setSnapping(true);
+    try {
+      await fetch('/api/competition/snap-baseline', {
+        method: 'POST',
+        credentials: 'include',
+      });
+    } finally {
+      setSnapping(false);
+    }
+  };
+
+  return (
+    <div className="p-2.5 text-xs">
+      <div className="flex items-start justify-between gap-2 border-b border-line pb-2.5">
+        <div>
+          <div className="flex items-center gap-1.5 text-sm font-semibold text-fg">
+            <Trophy className="h-4 w-4 text-amber-400" />
+            {cup.competition_name}
+          </div>
+          <div className="mt-0.5 text-2xs text-fg-3">
+            Handle: <span className="font-semibold text-amber-300">{cup.handle}</span> · 100% -CDE Futures Only
+          </div>
+        </div>
+        <Badge tone={cup.status === 'ACTIVE' ? 'up' : 'warn'}>
+          {cup.status === 'PRE_START' ? `Starts in ${hrs}h ${mins}m` : cup.status}
+        </Badge>
+      </div>
+
+      <div className="mt-2.5 grid grid-cols-2 gap-2">
+        <div className="rounded-md border border-line bg-canvas p-2.5">
+          <div className="text-[10px] uppercase tracking-wider text-fg-3">Track 1 · % Return</div>
+          <div className={cn('num mt-0.5 text-base font-bold', cup.return_pct >= 0 ? 'text-up' : 'text-down')}>
+            {formatPct(cup.return_pct)}
+          </div>
+          <div className="num text-[11px] text-fg-3">
+            Base {formatUsd(cup.starting_equity)} → {formatUsd(cup.current_equity)}
+          </div>
+        </div>
+
+        <div className="rounded-md border border-line bg-canvas p-2.5">
+          <div className="text-[10px] uppercase tracking-wider text-fg-3">Track 2 · Net P&L ($)</div>
+          <div className={cn('num mt-0.5 text-base font-bold', cup.net_pnl_usd >= 0 ? 'text-up' : 'text-down')}>
+            {formatUsd(cup.net_pnl_usd, { sign: true })}
+          </div>
+          <div className="num text-[11px] text-fg-3">
+            Open CDE: {formatUsd(cup.open_cde_notional_usd, { compact: true })}
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-2 rounded-md border border-line bg-canvas p-2.5">
+        <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-fg-3">
+          <span>Track 3 · Qualifying -CDE Volume</span>
+          <span className="num text-amber-300">{cup.qualifying_trades_count} fills · 100% Qualifying</span>
+        </div>
+        <div className="mt-1 flex items-baseline justify-between">
+          <span className="num text-base font-bold text-fg">{formatUsd(cup.qualifying_volume_usd, { decimals: 0 })}</span>
+          <span className="num text-2xs text-fg-3">
+            Next tier: {formatUsd(cup.next_volume_milestone_usd, { compact: true, decimals: 0 })} ({cup.milestone_progress_pct}%)
+          </span>
+        </div>
+        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-line">
+          <div
+            className="h-full rounded-full bg-amber-400 transition-all duration-500"
+            style={{ width: `${Math.max(2, cup.milestone_progress_pct)}%` }}
+          />
+        </div>
+      </div>
+
+      <div className="mt-2.5 flex items-center justify-between gap-2 pt-1">
+        <button
+          type="button"
+          onClick={snapBaseline}
+          disabled={snapping}
+          className="rounded-md border border-line bg-panel px-2.5 py-1.5 text-2xs font-medium text-fg-2 transition hover:bg-hover hover:text-fg disabled:opacity-50"
+          title="Lock current equity as the starting baseline for % Return calculation"
+        >
+          {snapping ? 'Snapping…' : 'Snap Current Equity as Baseline'}
+        </button>
+        <button
+          type="button"
+          onClick={onOpenPortfolio}
+          className="rounded-md bg-amber-500/20 px-2.5 py-1.5 text-2xs font-semibold text-amber-300 transition hover:bg-amber-500/30"
+        >
+          Full Scoreboard →
+        </button>
       </div>
     </div>
   );

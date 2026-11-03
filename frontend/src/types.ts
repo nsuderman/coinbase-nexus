@@ -211,6 +211,30 @@ export interface PortfolioSummary {
       fees_usd: number;
     }[];
   };
+  champions_cup?: {
+    handle: string;
+    competition_name: string;
+    status: 'PRE_START' | 'ACTIVE' | 'COMPLETED';
+    start_ts: number;
+    end_ts: number;
+    seconds_to_start: number;
+    seconds_remaining: number;
+    starting_equity: number;
+    official_baseline_locked: boolean;
+    current_equity: number;
+    net_pnl_usd: number;
+    return_pct: number;
+    qualifying_volume_usd: number;
+    qualifying_trades_count: number;
+    warmup_volume_usd: number;
+    warmup_trades_count: number;
+    official_volume_usd: number;
+    official_trades_count: number;
+    open_cde_notional_usd: number;
+    qualifying_only_mode: boolean;
+    next_volume_milestone_usd: number;
+    milestone_progress_pct: number;
+  };
 }
 
 export interface TradeRecord {

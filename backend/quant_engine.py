@@ -603,13 +603,15 @@ class QuantEngine:
             and hmm_confidence >= 75.0
             and er_20 >= 0.28
             and relative_volume >= 1.35
+            and abs(vwap_dev_pct) <= 0.95
+            and abs(vel_2h) <= 2.40
         )
-        z_taper_ceil = 2.90 if is_high_rvol_breakout else 2.25
+        z_taper_ceil = 2.30 if is_high_rvol_breakout else 2.05
         if abs_z <= 1.5:
             f_zscore = _clamp(z_score * 24.0 + (rsi_14 - 50.0) * 0.85)
         elif abs_z <= z_taper_ceil:
             taper = (z_taper_ceil - abs_z) / max(0.3, z_taper_ceil - 1.5)
-            base_boost = 30.0 if is_high_rvol_breakout else 0.0
+            base_boost = 20.0 if is_high_rvol_breakout else 0.0
             f_zscore = _clamp(
                 z_sign * (base_boost + taper * 22.0) + (rsi_14 - 50.0) * 0.35 * taper
             )

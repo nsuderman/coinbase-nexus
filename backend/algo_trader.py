@@ -705,8 +705,10 @@ class AlgoTraderEngine:
                     post_only=use_post_only,
                     limit_price=price,
                 )
-                venue = "COINBASE_LIVE"
                 placed_oid = str((live_resp.get("success_response") or {}).get("order_id") or "")
+                if not live_resp.get("success") or not placed_oid:
+                    return None
+                venue = "COINBASE_LIVE"
                 if placed_oid and use_post_only:
                     self.open_orders.append(
                         {
@@ -2158,19 +2160,23 @@ class AlgoTraderEngine:
             cand_z = float(cand.get("z_score") or 0.0)
             cand_vel_1h = float(cand.get("velocity_15m_pct") or 0.0)
             cand_vel_2h = float(cand.get("velocity_2h_pct") or 0.0)
-            # Multi-Timeframe Alignment + Anti-Chasing Initial Entry Gate:
-            # Standard low-RVOL entries cap at Z <= 1.55 / RSI <= 73; High-RVOL Breakout Ignition (RVOL >= 1.35x,
-            # HMM >= 75%, ER >= 0.28) allows Z up to 2.55 / RSI up to 88.5 so morning volume breakouts aren't blocked.
+            # Multi-Timeframe Alignment + Aziz Anti-Chasing VWAP Gate:
+            # Never chase moves that are already extended > 0.95% from VWAP or > 2.40% over 2h (like ZEC at +4.05%, RSI 83.6).
+            cand_vwap_dev = abs(float(cand.get("vwap_dev_pct") or 0.0))
             is_rvol_breakout_ignition = (
                 rvol >= 1.35
                 and cand_hmm_conf >= 75.0
                 and cand_er >= 0.28
+                and cand_vwap_dev <= 0.95
+                and abs(cand_vel_2h) <= 2.40
             )
-            max_entry_z = 2.85 if is_rvol_breakout_ignition else 1.85
-            max_entry_rsi = 89.0 if is_rvol_breakout_ignition else 75.0
-            min_entry_rsi = 11.0 if is_rvol_breakout_ignition else 25.0
+            max_entry_z = 2.10 if is_rvol_breakout_ignition else 1.60
+            max_entry_rsi = 76.0 if is_rvol_breakout_ignition else 71.0
+            min_entry_rsi = 24.0 if is_rvol_breakout_ignition else 29.0
             exhausted = (
-                (
+                cand_vwap_dev > 1.05
+                or abs(cand_vel_2h) > 2.50
+                or (
                     side == "LONG"
                     and (
                         cand_rsi > max_entry_rsi

@@ -345,6 +345,8 @@ class AlgoTraderEngine:
             return
 
         for pos in positions:
+            if pos["id"] in getattr(self, "_in_flight_pos_ids", set()):
+                continue
             entry = float(pos["entry_price"])
             side = pos["side"]
             qty = float(pos["base_quantity"])
@@ -406,13 +408,16 @@ class AlgoTraderEngine:
                 tp_frac = 0.50
                 tp_sl_lock = 0.0070 if is_macro_p else 0.0085
                 runner_tp_mult = 0.045 if is_macro_p else 0.065
-            elif raw_move_pct >= tp1_trig and locked_sl_pct < 0.18:
+            elif raw_move_pct >= tp1_trig and locked_sl_pct < 0.18 and pos["id"] not in self._tp1_banked_ids:
                 tp_stage = 1
                 tp_frac = 0.50
                 tp_sl_lock = 0.0020
                 runner_tp_mult = 0.030 if is_macro_p else 0.045
 
             if tp_stage > 0:
+                if not hasattr(self, "_in_flight_pos_ids"):
+                    self._in_flight_pos_ids = set()
+                self._in_flight_pos_ids.add(pos["id"])
                 self._tp1_banked_ids.add(pos["id"])
                 set_kv("tp1_banked_ids", list(self._tp1_banked_ids))
                 if side == "LONG":
@@ -421,16 +426,19 @@ class AlgoTraderEngine:
                 else:
                     runner_sl = round(min(cur_sl, entry * (1.0 - tp_sl_lock)), 6)
                     runner_tp = round(min(float(pos["take_profit"]), entry * (1.0 - runner_tp_mult)), 6)
-                await self.scale_out_position(
-                    pos["id"],
-                    fraction=tp_frac,
-                    reason=(
-                        f"TP{tp_stage} Winner Scale-Out (+{raw_move_pct:.2f}% @ ${price:.4g}) — "
-                        f"Banked {int(tp_frac * 100)}% & Set Runner SL +{tp_sl_lock * 100:.2f}% / TP +{runner_tp_mult * 100:.1f}%"
-                    ),
-                    new_sl=runner_sl,
-                    new_tp=runner_tp,
-                )
+                try:
+                    await self.scale_out_position(
+                        pos["id"],
+                        fraction=tp_frac,
+                        reason=(
+                            f"TP{tp_stage} Winner Scale-Out (+{raw_move_pct:.2f}% @ ${price:.4g}) — "
+                            f"Banked {int(tp_frac * 100)}% & Set Runner SL +{tp_sl_lock * 100:.2f}% / TP +{runner_tp_mult * 100:.1f}%"
+                        ),
+                        new_sl=runner_sl,
+                        new_tp=runner_tp,
+                    )
+                finally:
+                    self._in_flight_pos_ids.discard(pos["id"])
                 continue
 
             # 2. Aziz Hybrid Stop-Loss Ratchet (protects break-even at +0.68% pre-TP1, then gives the 50% Runner wide room):
@@ -557,6 +565,10 @@ class AlgoTraderEngine:
                 elif side == "SHORT":
                     raise ValueError(
                         f"Spot instrument {product_id} cannot be shorted directly; use a CDE Perpetual Future."
+                    )
+                elif meta["contract_type"] == "SPOT" and not bool(self.config.get("allow_spot", False)):
+                    raise ValueError(
+                        f"Spot trading is disabled (allow_spot=False) and {product_id} has no matching CDE Perpetual Future."
                     )
 
             price = float(
@@ -1553,6 +1565,16 @@ class AlgoTraderEngine:
                     o_root = o_meta.get("root_symbol")
                     if o_root:
                         self.last_closed_by_root[o_root] = now - 1500.0
+                    if opid not in seen_pids and float(ro.get("completion_percentage") or 0.0) <= 0.0:
+                        try:
+                            from backend.db import get_conn
+                            with get_conn() as c_del:
+                                c_del.execute(
+                                    "DELETE FROM trades WHERE id = (SELECT id FROM trades WHERE product_id = ? AND action LIKE 'OPEN_%' AND created_at >= ? ORDER BY created_at DESC LIMIT 1)",
+                                    (opid, now - 600.0),
+                                )
+                        except Exception:
+                            pass
                     continue
                 o_qty = round(b_size * o_csize, 6) if o_meta.get("contract_type") == "PERP_FUTURE" else b_size
                 o_notional = round(l_px * o_qty, 2)

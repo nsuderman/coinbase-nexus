@@ -499,22 +499,37 @@ class AlgoTraderEngine:
             if side not in ("LONG", "SHORT"):
                 raise ValueError("side must be LONG or SHORT")
 
-            # Route SPOT requests to their CDE Perpetual Future when shorting or when prefer_derivatives is enabled
-            # (cuts taker fees by 33%: 4 bps Perp vs 6 bps Spot)
+            # Route SPOT or Dated Monthly Futures to their canonical CDE Perpetual Future when available
+            # (Perpetuals have 2x-5x tighter spreads and deeper top-of-book Maker fill liquidity than monthly dated contracts)
             prefer_derivs = bool(self.config.get("prefer_derivatives", True))
-            if meta["contract_type"] == "SPOT" and (
-                side == "SHORT"
-                or (prefer_derivs and strategy_id != "MANUAL_DESK")
+            is_dated_fut = (
+                meta["contract_type"] == "PERP_FUTURE"
+                and "PERP" not in str(meta.get("display_name") or "").upper()
+            )
+            if (
+                (meta["contract_type"] == "SPOT" and (side == "SHORT" or (prefer_derivs and strategy_id != "MANUAL_DESK")))
+                or (is_dated_fut and strategy_id != "MANUAL_DESK")
             ):
                 perp_match = next(
                     (
                         p["product_id"]
                         for p in INSTRUMENT_MAP.values()
                         if p["contract_type"] == "PERP_FUTURE"
+                        and "PERP" in str(p.get("display_name") or "").upper()
                         and p["root_symbol"] == meta["root_symbol"]
                     ),
                     None,
                 )
+                if not perp_match and meta["contract_type"] == "SPOT":
+                    perp_match = next(
+                        (
+                            p["product_id"]
+                            for p in INSTRUMENT_MAP.values()
+                            if p["contract_type"] == "PERP_FUTURE"
+                            and p["root_symbol"] == meta["root_symbol"]
+                        ),
+                        None,
+                    )
                 if perp_match:
                     product_id = perp_match
                     meta = INSTRUMENT_MAP[product_id]
@@ -1460,8 +1475,17 @@ class AlgoTraderEngine:
                 o_tk = market_hub.tickers.get(opid, {})
                 o_csize = float(o_tk.get("contract_size") or o_meta.get("contract_size") or 1.0)
                 o_mark = float(o_tk.get("price") or l_px or 0.0)
-                # Auto-cancel resting entry limit orders that drifted > 0.35% away from live mark price
-                if o_mark > 0 and l_px > 0 and (abs(l_px - o_mark) / o_mark) > 0.0035:
+                created_str = str(ro.get("created_time") or "")
+                order_age_s = 0.0
+                if created_str:
+                    try:
+                        from datetime import datetime
+                        dt_obj = datetime.fromisoformat(created_str.replace("Z", "+00:00"))
+                        order_age_s = max(0.0, now - dt_obj.timestamp())
+                    except Exception:
+                        order_age_s = 0.0
+                # Auto-cancel resting entry limit orders that drifted > 0.35% away from mark or sat unfilled > 150s
+                if (o_mark > 0 and l_px > 0 and (abs(l_px - o_mark) / o_mark) > 0.0035) or order_age_s > 150.0:
                     dup_cancel_ids.append(oid)
                     continue
                 o_qty = round(b_size * o_csize, 6) if o_meta.get("contract_type") == "PERP_FUTURE" else b_size

@@ -1508,11 +1508,18 @@ class AlgoTraderEngine:
                 "peak_equity": live_cap,
                 "max_drawdown_pct": 0.0,
             }
+            prev_init = float(port.get("initial_capital") or 0.0)
+            if abs(live_cap - prev_init) >= 500.0:
+                port["peak_equity"] = live_cap + float(port.get("realized_pnl") or 0.0)
+                port["max_drawdown_pct"] = 0.0
             port["initial_capital"] = live_cap
-            if self.config.get("trading_mode") == "LIVE" and live_cap >= 1500.0 and int(self.config.get("max_open_positions") or 3) < 5:
+            if self.config.get("trading_mode") == "LIVE" and live_cap >= 1500.0 and (
+                int(self.config.get("max_open_positions") or 3) < 5
+                or float(self.config.get("default_notional_usd") or 0.0) < 400.0
+            ):
                 self.update_config(
                     {
-                        "max_open_positions": 5,
+                        "max_open_positions": max(5, int(self.config.get("max_open_positions") or 5)),
                         "default_notional_usd": round(live_cap * 0.25, 2),
                     }
                 )

@@ -445,6 +445,15 @@ class QuantEngine:
         atr_val = (sum(trs) / len(trs)) if trs else (price * range_24h_pct / 100.0 / 12.0)
         atr_pct = (atr_val / price) * 100.0 if price > 0 else 0.35
 
+        # Relative Volume (RVOL): recent 15m bar participation vs 20-bar baseline average
+        if len(vols) >= 6:
+            baseline_vols = [v for v in vols[-22:-2] if v > 0] or [v for v in vols[:-1] if v > 0]
+            avg_vol_20 = (sum(baseline_vols) / len(baseline_vols)) if baseline_vols else 0.0
+            recent_vol = max(vols[-1], vols[-2] if len(vols) >= 2 else vols[-1])
+            relative_volume = round(min(5.0, max(0.05, recent_vol / avg_vol_20)), 2) if avg_vol_20 > 0 else 1.0
+        else:
+            relative_volume = 1.0
+
         # 5. RSI (14), EMA 9/21, MACD (12, 26, 9)
         rsi_14 = _compute_rsi(closes, 14)
         ema9_list = _ema_series(closes, 9)
@@ -657,7 +666,15 @@ class QuantEngine:
             decel_mult = 0.45
         chop_dampener = 0.65 if hmm_state == "CHOP" else (1.0 + min(0.22, (er_20 - 0.25) * 0.45))
         vol_mult = 1.0 + min(0.20, (realized_vol_ann / 220.0))
-        alpha_score = round(_clamp(alpha_raw * vol_mult * chop_dampener * exhaustion_mult * decel_mult), 1)
+        if relative_volume < 0.45:
+            rvol_mult = 0.55
+        elif relative_volume < 0.65:
+            rvol_mult = 0.78
+        elif relative_volume >= 1.35:
+            rvol_mult = 1.08
+        else:
+            rvol_mult = 1.0
+        alpha_score = round(_clamp(alpha_raw * vol_mult * chop_dampener * exhaustion_mult * decel_mult * rvol_mult), 1)
         conviction_abs = round(abs(alpha_score), 1)
 
         if alpha_score >= 58.0:
@@ -680,7 +697,7 @@ class QuantEngine:
         quant_summary = (
             f"{meta['display_name']} [{regime}]: Alpha {alpha_score:+.1f} ({signal}) | "
             f"Z={z_score:+.2f}σ, RSI={rsi_14:.1f}, OBI={obi_pct:+.1f}%, "
-            f"TapeΔ={tape_delta_pct:+.1f}%, RV={realized_vol_ann:.1f}% → Favor {direction_word}"
+            f"TapeΔ={tape_delta_pct:+.1f}%, RVOL={relative_volume:.2f}x, RV={realized_vol_ann:.1f}% → Favor {direction_word}"
         )
 
         return {
@@ -702,6 +719,7 @@ class QuantEngine:
             "change_24h_pct": round(tk["change_24h_pct"], 2),
             "volume_24h": round(tk["volume_24h"], 2),
             "quote_volume_24h": round(tk["quote_volume_24h"], 0),
+            "relative_volume": relative_volume,
             "high_24h": tk["high_24h"],
             "low_24h": tk["low_24h"],
             "range_24h_pct": round(range_24h_pct, 2),

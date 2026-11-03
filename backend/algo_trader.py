@@ -414,11 +414,11 @@ class AlgoTraderEngine:
                 )
                 continue
 
-            # 2. Continuous Multi-Step Stop-Loss Ratchet (fee-aware: live CFM round-trip fee is ~0.23%):
-            #    - HWM >= +0.45%: cut initial -1.65% stop risk in half (trail 1.30% behind HWM -> max -0.85% risk)
-            #    - HWM >= +0.85%: lock SL into Net Profit above round-trip fees (trail 0.52% behind HWM -> locks >= +0.33% gross / +0.10% net)
-            #    - HWM >= +1.20%: trail 0.48% behind HWM (locks >= +0.72% gross / +0.49% net)
-            #    - HWM >= +1.65%: trail 0.40% behind HWM (locks >= +1.25% gross / +1.02% net)
+            # 2. Continuous Multi-Step Stop-Loss Ratchet (fee-aware & ATR-breathing so winners aren't choked out early):
+            #    - HWM >= +0.60%: cut initial -1.65% stop risk in half (trail 1.15% behind HWM -> max -0.55% risk)
+            #    - HWM >= +1.10%: lock SL into Net Profit above round-trip fees with 0.80% breathing cushion (locks >= +0.30% gross)
+            #    - HWM >= +1.60%: trail 0.65% behind HWM (locks >= +0.95% gross)
+            #    - HWM >= +2.15%: trail 0.45% behind HWM (locks >= +1.70% gross right up to target)
             hwm_move_pct = (
                 ((hwm - entry) / entry) * 100.0
                 if side == "LONG"
@@ -426,14 +426,14 @@ class AlgoTraderEngine:
             ) if entry > 0 else 0.0
 
             trail_pct = 0.0
-            if hwm_move_pct >= 1.65:
-                trail_pct = 0.40 / 100.0
-            elif hwm_move_pct >= 1.20:
-                trail_pct = 0.48 / 100.0
-            elif hwm_move_pct >= 0.85:
-                trail_pct = 0.52 / 100.0
-            elif hwm_move_pct >= 0.45:
-                trail_pct = 1.30 / 100.0
+            if hwm_move_pct >= 2.15:
+                trail_pct = 0.45 / 100.0
+            elif hwm_move_pct >= 1.60:
+                trail_pct = 0.65 / 100.0
+            elif hwm_move_pct >= 1.10:
+                trail_pct = 0.80 / 100.0
+            elif hwm_move_pct >= 0.60:
+                trail_pct = 1.15 / 100.0
 
             if trail_pct > 0.0:
                 if side == "LONG":
@@ -1523,6 +1523,10 @@ class AlgoTraderEngine:
                 # Auto-cancel resting entry limit orders that drifted > 0.35% away from mark or sat unfilled > 150s
                 if (o_mark > 0 and l_px > 0 and (abs(l_px - o_mark) / o_mark) > 0.0035) or order_age_s > 150.0:
                     dup_cancel_ids.append(oid)
+                    self.last_closed_by_pid[opid] = now - 1500.0  # 20m cooldown before re-posting an unfilled limit order
+                    o_root = o_meta.get("root_symbol")
+                    if o_root:
+                        self.last_closed_by_root[o_root] = now - 1500.0
                     continue
                 o_qty = round(b_size * o_csize, 6) if o_meta.get("contract_type") == "PERP_FUTURE" else b_size
                 o_notional = round(l_px * o_qty, 2)
@@ -1900,36 +1904,9 @@ class AlgoTraderEngine:
                 ) if (entry_px > 0 and sl_px > 0) else -10.0
                 hold_age_s = now_ts - float(pos.get("opened_at") or 0.0)
 
-                # A) Front-Loaded 60% Early Loser Risk Cut: if multi-contract position draws down <= -0.85% and 15m flow weakens (or held >= 20m)
+                # A) Residual Loser-Stub Management (only for positions already trimmed earlier):
                 already_trimmed = pos["id"] in self._trimmed_loser_ids
-                flow_weakened = (
-                    (pos["side"] == "LONG" and alpha < 10.0)
-                    or (pos["side"] == "SHORT" and alpha > -10.0)
-                    or hold_age_s >= 1200.0
-                )
-                can_split_pos = pos.get("contract_type") != "PERP_FUTURE" or float(pos.get("contracts") or 1.0) >= 2.0
-                if not already_trimmed and can_split_pos and raw_move_pct <= -0.85 and flow_weakened:
-                    tight_sl = (
-                        round(max(sl_px, entry_px * 0.9865), 6)
-                        if pos["side"] == "LONG"
-                        else round(min(sl_px, entry_px * 1.0135), 6)
-                    )
-                    trimmed = await self.scale_out_position(
-                        pos["id"],
-                        fraction=0.60,
-                        reason=f"Front-Loaded Loser Cut ({raw_move_pct:+.2f}% drawdown, Alpha {alpha:+.1f} — cutting 60%)",
-                        new_sl=tight_sl,
-                    )
-                    if trimmed:
-                        self._trimmed_loser_ids.add(pos["id"])
-                        set_kv("trimmed_loser_ids", list(self._trimmed_loser_ids))
-                        report["exits"] += 1
-                        continue
-                elif already_trimmed and hold_age_s >= 3600.0:
-                    # Residual 40% Loser-Stub Management (after >=60m hold):
-                    # 1) If the leftover stub bounced back above breakeven (+0.03% move) and is an undersized stub,
-                    #    close it in profit to bank the recovery and free the symbol for full Cash-Margin sizing.
-                    # 2) If the leftover stub remains underwater (<=-0.35% move) with opposing/chop flow, exit the dead stub.
+                if already_trimmed and hold_age_s >= 3600.0:
                     port_ref = get_kv("portfolio") or {"initial_capital": 10000.0, "realized_pnl": 0.0}
                     eq_scale_stub = max(0.005, (float(port_ref.get("initial_capital") or 10000.0) + float(port_ref.get("realized_pnl") or 0.0)) / 50000.0)
                     stub_notional = float(pos.get("notional_usd") or 0.0)
@@ -2059,7 +2036,7 @@ class AlgoTraderEngine:
         ]
 
         def _in_cooldown(pid: str, root_sym: str | None) -> bool:
-            eff_cd = max(cooldown_sec, 2700.0)  # 45m cooldown after losing close (10m after profitable close)
+            eff_cd = max(cooldown_sec, 3600.0)  # 60m cooldown after any close to prevent re-entering exhausted moves
             if now_ts - self.last_closed_by_pid.get(pid, 0.0) < eff_cd:
                 return True
             if root_sym and now_ts - self.last_closed_by_root.get(root_sym, 0.0) < eff_cd:
@@ -2071,7 +2048,7 @@ class AlgoTraderEngine:
                 if t_pid == pid or (root_sym and t_root == root_sym):
                     age = now_ts - float(t.get("created_at") or 0.0)
                     t_pnl = float(t.get("realized_pnl") or 0.0)
-                    req_cd = 600.0 if t_pnl > 0 else eff_cd
+                    req_cd = 3600.0 if t_pnl > 0 else eff_cd
                     if age < req_cd:
                         return True
                     if t_pnl <= 0 and age < 10800.0:  # 3-hour window for losing stop-outs
@@ -2111,14 +2088,22 @@ class AlgoTraderEngine:
             c_cat = cand.get("category", "")
             is_crypto_cand = c_cat not in NON_CRYPTO_CATS
             qvol = float(cand.get("quote_volume_24h") or 0.0)
+            rvol = float(cand.get("relative_volume") or 1.0)
             spread = float(cand.get("spread_bps") or 25.0)
             has_live_bbo = bool(cand.get("has_live_bbo"))
             has_real_candles = bool(cand.get("has_real_candles"))
             max_spread_bps = 35.0 if not is_crypto_cand else (12.0 if is_deriv else 10.0)
+            utc_hour = (now_ts % 86400.0) / 3600.0
+            is_dead_overnight_utc = 4.0 <= utc_hour < 12.5  # 10:00 PM - 6:30 AM CT
+            is_us_equity_index = cand["product_id"] in ("TEK-19DEC30-CDE", "AIP-19DEC30-CDE", "DEF-19DEC30-CDE", "US5-19DEC30-CDE", "MC-17DEC26-CDE")
+            us_equity_off_hours = is_us_equity_index and (2.0 <= utc_hour < 13.0) and rvol < 1.25
+            min_rvol_req = 0.80 if is_dead_overnight_utc else 0.55
             illiquid = (
                 not has_live_bbo
                 or not has_real_candles
                 or spread > max_spread_bps
+                or rvol < min_rvol_req
+                or us_equity_off_hours
                 or (
                     (qvol < 100_000 and c_cat not in ("Crypto Perp", "Macro / Index Perp", "Commodities"))
                     if is_deriv
@@ -2273,12 +2258,12 @@ class AlgoTraderEngine:
             """When at max capacity, find the weakest stagnant open position to rotate out for a >=68 conviction setup."""
             if incoming_conviction < 68.0:
                 return None
-            if now_ts - getattr(self, "last_rotation_ts", 0.0) < 2700.0:
-                return None  # Max 1 rotation every 45 minutes across the portfolio to prevent fee stacking
+            if now_ts - getattr(self, "last_rotation_ts", 0.0) < 3600.0:
+                return None  # Max 1 rotation every 60 minutes across the portfolio to prevent fee stacking
             weakest: tuple[float, dict[str, Any], float, float] | None = None
-            for pos in open_by_pid.values():
+            for pos in positions:
                 hold_age_s = now_ts - float(pos.get("opened_at") or 0.0)
-                if hold_age_s < 1800.0:  # Minimum 30 minutes hold before rotation
+                if hold_age_s < 5400.0:  # Minimum 90 minutes hold before rotation
                     continue
                 entry_px = float(pos["entry_price"])
                 mark_px = float(pos["mark_price"] or entry_px)
@@ -2287,6 +2272,9 @@ class AlgoTraderEngine:
                     if pos["side"] == "LONG"
                     else ((entry_px - mark_px) / entry_px) * 100.0
                 ) if entry_px > 0 else 0.0
+                # Never rotate out of an underwater position at a loss (avoids locking in drawdown + double round-trip fees)
+                if raw_move_pct < 0.15:
+                    continue
                 sl_px = float(pos.get("stop_loss") or 0.0)
                 already_locked_be = (
                     pos["id"] in self._scaled_in_ids

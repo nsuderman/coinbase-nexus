@@ -1956,7 +1956,7 @@ class AlgoTraderEngine:
                 # B) Aziz Non-Conflicting 2-Stage Winner Pyramid (with >=0.65% stop breathing cushion):
                 #    - Stage 1 (Early Confirmation @ +0.42%..+0.62% BEFORE TP1): +40% size on high-RVOL trend confirmation
                 #    - Stage 2 (House-Money Runner Pyramid @ +1.35% AFTER 50% TP1 banked): +45% size + lock SL at +0.45% above new entry
-                pos_rvol = float(snap.get("rvol") or 1.0)
+                pos_rvol = float(snap.get("relative_volume") or snap.get("rvol") or 1.0)
                 strict_trend_aligned = (
                     (pos["side"] == "LONG" and pos_hmm == "BULL" and alpha >= 45.0)
                     or (pos["side"] == "SHORT" and pos_hmm == "BEAR" and alpha <= -45.0)
@@ -1967,7 +1967,7 @@ class AlgoTraderEngine:
                     pyr_lock = 0.0
                     pyr_min_notional = 0.0
                     already_scaled_in = pos["id"] in self._scaled_in_ids
-                    already_scaled_out = (pos["id"] in self._scaled_out_ids) or (locked_profit_pct >= 0.25)
+                    already_scaled_out = (pos["id"] in self._tp1_banked_ids) or (locked_profit_pct >= 0.25)
 
                     if (
                         not already_scaled_in

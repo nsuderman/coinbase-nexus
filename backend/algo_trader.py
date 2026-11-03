@@ -1838,19 +1838,15 @@ class AlgoTraderEngine:
                 ) if (entry_px > 0 and sl_px > 0) else -10.0
                 hold_age_s = now_ts - float(pos.get("opened_at") or 0.0)
 
-                # A) Front-Loaded 60% Early Loser Risk Cut: if position draws down <= -0.85% and 15m flow weakens (or held >= 20m)
-                already_trimmed = pos["id"] in self._trimmed_loser_ids or (-1.50 < locked_profit_pct < 0.0)
-                if already_trimmed and pos["id"] not in self._trimmed_loser_ids:
-                    self._trimmed_loser_ids.add(pos["id"])
-                    set_kv("trimmed_loser_ids", list(self._trimmed_loser_ids))
+                # A) Front-Loaded 60% Early Loser Risk Cut: if multi-contract position draws down <= -0.85% and 15m flow weakens (or held >= 20m)
+                already_trimmed = pos["id"] in self._trimmed_loser_ids
                 flow_weakened = (
                     (pos["side"] == "LONG" and alpha < 10.0)
                     or (pos["side"] == "SHORT" and alpha > -10.0)
                     or hold_age_s >= 1200.0
                 )
-                if not already_trimmed and raw_move_pct <= -0.85 and flow_weakened:
-                    self._trimmed_loser_ids.add(pos["id"])
-                    set_kv("trimmed_loser_ids", list(self._trimmed_loser_ids))
+                can_split_pos = pos.get("contract_type") != "PERP_FUTURE" or float(pos.get("contracts") or 1.0) >= 2.0
+                if not already_trimmed and can_split_pos and raw_move_pct <= -0.85 and flow_weakened:
                     tight_sl = (
                         round(max(sl_px, entry_px * 0.9865), 6)
                         if pos["side"] == "LONG"
@@ -1863,6 +1859,8 @@ class AlgoTraderEngine:
                         new_sl=tight_sl,
                     )
                     if trimmed:
+                        self._trimmed_loser_ids.add(pos["id"])
+                        set_kv("trimmed_loser_ids", list(self._trimmed_loser_ids))
                         report["exits"] += 1
                         continue
                 elif already_trimmed and hold_age_s >= 3600.0:
@@ -1994,7 +1992,8 @@ class AlgoTraderEngine:
             if str(t.get("action", "")).startswith("CLOSE_")
             and "TP" not in str(t.get("rationale", ""))
             and "Loser Cut" not in str(t.get("rationale", ""))
-            and "Recovered Loser-Stub Exit" not in str(t.get("rationale", ""))
+            and "Loser-Stub" not in str(t.get("rationale", ""))
+            and "Margin Guardian" not in str(t.get("rationale", ""))
         ]
 
         def _in_cooldown(pid: str, root_sym: str | None) -> bool:

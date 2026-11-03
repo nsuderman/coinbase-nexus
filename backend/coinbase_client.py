@@ -363,9 +363,10 @@ class CoinbaseMarketHub:
             best_ask = raw_ask if has_bbo else price * 1.0005
             if best_bid > 0 and best_ask >= best_bid:
                 mid = (best_bid + best_ask) / 2.0
-                if has_bbo and (price < best_bid or price > best_ask or t["contract_type"] == "PERP_FUTURE"):
+                spread_bps = round(((best_ask - best_bid) / mid) * 10000.0, 2) if has_bbo else 25.0
+                if has_bbo and spread_bps <= 15.0 and (price < best_bid or price > best_ask):
                     price = round(mid, 6)
-                t["spread_bps"] = round(((best_ask - best_bid) / mid) * 10000.0, 2) if has_bbo else 25.0
+                t["spread_bps"] = spread_bps
             t["price"] = price
             t["best_bid"] = best_bid
             t["best_ask"] = best_ask
@@ -829,7 +830,42 @@ class CoinbaseMarketHub:
         result: list[dict[str, float]] = []
 
         client = self._get_http_client()
-        if not spot_pair.endswith("-CDE"):
+        # For -CDE derivatives on 5m / 1m / 15m / 1h, fetch native -CDE contract candles first when not in background warm
+        if pid.endswith("-CDE") and timeframe in ("1m", "5m"):
+            v3_gran_map_first = {
+                "1m": ("ONE_MINUTE", 60, 300),
+                "5m": ("FIVE_MINUTE", 300, 300),
+            }
+            gran_name, step_s, bar_cnt = v3_gran_map_first[timeframe]
+            try:
+                now_s = int(now)
+                async with self._v3_candle_sem:
+                    r_v3_first = await client.get(
+                        f"{REST_BASE}/api/v3/brokerage/market/products/{pid}/candles",
+                        params={
+                            "start": str(now_s - bar_cnt * step_s),
+                            "end": str(now_s),
+                            "granularity": gran_name,
+                        },
+                    )
+                if r_v3_first.status_code == 200:
+                    raw_v3 = r_v3_first.json().get("candles", [])
+                    if raw_v3:
+                        result = [
+                            {
+                                "time": int(c["start"]),
+                                "open": float(c["open"]),
+                                "high": float(c["high"]),
+                                "low": float(c["low"]),
+                                "close": float(c["close"]),
+                                "volume": float(c["volume"]),
+                            }
+                            for c in sorted(raw_v3, key=lambda x: int(x["start"]))
+                        ][-300:]
+            except Exception as exc:
+                logger.debug("fetch_timeframe_candles(%s, %s) v3 primary error: %s", pid, timeframe, exc)
+
+        if not result and not spot_pair.endswith("-CDE"):
             try:
                 if timeframe == "1w":
                     # Fetch up to ~600 days (2 pages of 300 daily candles) for ~85 weekly bars
@@ -874,20 +910,13 @@ class CoinbaseMarketHub:
                     sorted_c = sorted(raw, key=lambda c: int(c[0]))
 
                 if sorted_c:
-                    last_spot = float(sorted_c[-1][4])
-                    cur_price = float(self.tickers[pid].get("price") or last_spot)
-                    ratio = (
-                        (cur_price / last_spot)
-                        if (last_spot > 0 and cur_price > 0)
-                        else 1.0
-                    )
                     daily_or_tf = [
                         {
                             "time": int(c[0]),
-                            "low": round(float(c[1]) * ratio, 6),
-                            "high": round(float(c[2]) * ratio, 6),
-                            "open": round(float(c[3]) * ratio, 6),
-                            "close": round(float(c[4]) * ratio, 6),
+                            "low": round(float(c[1]), 6),
+                            "high": round(float(c[2]), 6),
+                            "open": round(float(c[3]), 6),
+                            "close": round(float(c[4]), 6),
                             "volume": round(float(c[5]), 4),
                         }
                         for c in sorted_c
@@ -1142,11 +1171,13 @@ class CoinbaseMarketHub:
                                     best_bid = float(tk.get("best_bid") or t["best_bid"] or raw_price)
                                     best_ask = float(tk.get("best_ask") or t["best_ask"] or raw_price)
                                     mid = (best_bid + best_ask) / 2.0 if (best_bid > 0 and best_ask >= best_bid) else 0.0
-                                    if mid > 0 and (
-                                        raw_price <= 0
-                                        or raw_price < best_bid
-                                        or raw_price > best_ask
-                                        or t["contract_type"] == "PERP_FUTURE"
+                                    spread_bps_ws = ((best_ask - best_bid) / mid) * 10000.0 if mid > 0 else 25.0
+                                    if raw_price <= 0 and mid > 0:
+                                        price = round(mid, 6)
+                                    elif (
+                                        mid > 0
+                                        and spread_bps_ws <= 15.0
+                                        and (raw_price < best_bid or raw_price > best_ask)
                                     ):
                                         price = round(mid, 6)
                                     else:

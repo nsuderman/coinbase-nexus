@@ -397,6 +397,7 @@ const AutopilotMenu: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
       <div className="grid grid-cols-2 gap-2 px-1.5">
         {field('min_alpha_score', 'Min conviction')}
         {field('max_open_positions', 'Max positions')}
+        {field('max_runner_bonus_slots', 'TP1 bonus slots', 1)}
         {field('default_notional_usd', 'Order size ($)', 100)}
         {field('default_leverage', 'Leverage (x)', 0.5)}
         {field('stop_loss_pct', 'Stop loss (%)', 0.05)}

@@ -129,7 +129,7 @@ def get_backend_processes_status() -> list[dict[str, Any]]:
             "name": "Autonomous Algo Order Router",
             "status": "ACTIVE" if algo_trader.config.get("auto_pilot_enabled", True) else "PAUSED",
             "metric_primary": f"Mode: {algo_trader.config.get('trading_mode', 'PAPER')}",
-            "metric_secondary": f"Cycle #{algo_trader.algo_cycle_count:,} • {len(list_positions())}/{algo_trader.config.get('max_open_positions', 8)} Pos",
+            "metric_secondary": f"Cycle #{algo_trader.algo_cycle_count:,} • {len(list_positions())}/{(algo_trader.last_cycle_report or {}).get('max_positions') or algo_trader.config.get('max_open_positions', 5)} Pos",
             "latency_ms": float((algo_trader.last_cycle_report or {}).get("duration_ms") or 2.8),
             "heartbeat_age_s": algo_age,
             "detail": "Long/Short CDE Perpetuals + Spot Execution",

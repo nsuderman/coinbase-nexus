@@ -2141,13 +2141,30 @@ class AlgoTraderEngine:
             for oo in self.open_orders:
                 open_by_pid.setdefault(oo["product_id"], oo)
         open_roots = {INSTRUMENT_MAP.get(pid, {}).get("root_symbol") for pid in open_by_pid}
+
+        def _is_tp1_locked(p: dict[str, Any]) -> bool:
+            sl_p = float(p.get("stop_loss") or 0.0)
+            ep_p = float(p.get("entry_price") or 0.0)
+            return (
+                p["id"] in self._tp1_banked_ids
+                or (p.get("side") == "LONG" and ep_p > 0 and sl_p > ep_p)
+                or (p.get("side") == "SHORT" and ep_p > 0 and 0 < sl_p < ep_p)
+            )
+
+        tp1_banked_count = sum(1 for p in positions if _is_tp1_locked(p))
+        max_bonus_slots = max(0, int(self.config.get("max_runner_bonus_slots", 2)))
+        bonus_slots_active = min(max_bonus_slots, tp1_banked_count)
+        max_pos = int(self.config.get("max_open_positions") or 5) + bonus_slots_active
+        report["max_positions"] = max_pos
+        report["tp1_bonus_slots"] = bonus_slots_active
+
         at_capacity = len(open_by_pid) >= max_pos
         report["at_capacity"] = at_capacity
         NON_CRYPTO_CATS = ("Macro / Index Perp", "Commodities", "FX / Macro")
         crypto_by_side: dict[str, int] = {"LONG": 0, "SHORT": 0}
         for p in positions:
             p_cat = INSTRUMENT_MAP.get(p["product_id"], {}).get("category", "")
-            if p_cat not in NON_CRYPTO_CATS:
+            if p_cat not in NON_CRYPTO_CATS and not _is_tp1_locked(p):
                 crypto_by_side[p["side"]] = crypto_by_side.get(p["side"], 0) + 1
 
         recent_closes = [

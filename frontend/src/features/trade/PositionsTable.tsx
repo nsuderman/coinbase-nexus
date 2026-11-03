@@ -19,7 +19,12 @@ const bracketProgress = (side: string, entry: number, mark: number, sl: number, 
   };
 };
 
-export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ nexus, compact }) => {
+export const PositionsTable: React.FC<{
+  nexus: Nexus;
+  compact?: boolean;
+  onOpenMarket?: (pid: string) => void;
+}> = ({ nexus, compact, onOpenMarket }) => {
+  const selectOrOpen = onOpenMarket ?? nexus.selectProduct;
   const now = useNow(5000);
   const [confirmFlatten, setConfirmFlatten] = useState(false);
   const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null);
@@ -180,7 +185,7 @@ export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ 
                   <tr
                     key={o.order_id}
                     className="cursor-pointer bg-warn/[0.03] transition-colors hover:bg-warn/[0.06]"
-                    onClick={() => nexus.selectProduct(o.product_id)}
+                    onClick={() => selectOrOpen(o.product_id)}
                   >
                     <td className="px-4 py-2.5">
                       <div className="flex items-center gap-2.5">
@@ -276,7 +281,7 @@ export const PositionsTable: React.FC<{ nexus: Nexus; compact?: boolean }> = ({ 
                   <tr
                     key={p.id}
                     className="cursor-pointer transition-colors hover:bg-white/[0.02]"
-                    onClick={() => nexus.selectProduct(p.product_id)}
+                    onClick={() => selectOrOpen(p.product_id)}
                   >
                     <td className="px-4 py-2.5">
                       <div className="flex items-center gap-2.5">

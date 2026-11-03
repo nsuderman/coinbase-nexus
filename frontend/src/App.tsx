@@ -127,7 +127,7 @@ export const App: React.FC = () => {
       <main className="mx-auto max-w-[1680px] px-4 py-4">
         {view === 'agent' && <AgentView nexus={nexus} onOpenMarket={openMarket} />}
         {view === 'trade' && <TradeView nexus={nexus} onAskAbout={askAbout} />}
-        {view === 'portfolio' && <PortfolioView nexus={nexus} />}
+        {view === 'portfolio' && <PortfolioView nexus={nexus} onOpenMarket={openMarket} />}
         {view === 'markets' && <MarketsView nexus={nexus} onOpenMarket={openMarket} />}
       </main>
 

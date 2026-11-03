@@ -16,7 +16,7 @@ export const AgentView: React.FC<{ nexus: Nexus; onOpenMarket: (pid: string) => 
 }) => (
   <div className="space-y-4">
     <KpiStrip nexus={nexus} />
-    <PositionsTable nexus={nexus} />
+    <PositionsTable nexus={nexus} onOpenMarket={onOpenMarket} />
     <Pipeline nexus={nexus} />
     <div id="agent-runs" className="scroll-mt-20">
       <RunHistory nexus={nexus} />

@@ -20,14 +20,22 @@ const WINDOW_SEC: Record<EquityWindow, number | null> = {
 };
 
 const PnlBars: React.FC<{
-  rows: { label: string; value: number; gross?: number; fees?: number; sub?: string }[];
-}> = ({ rows }) => {
+  rows: { label: string; value: number; gross?: number; fees?: number; sub?: string; productId?: string }[];
+  onSelectProduct?: (pid: string) => void;
+}> = ({ rows, onSelectProduct }) => {
   const max = Math.max(1, ...rows.map((r) => Math.max(Math.abs(r.value), Math.abs(r.gross ?? 0), r.fees ?? 0)));
   if (!rows.length) return <Empty title="No closed trades yet" />;
   return (
     <div className="space-y-2.5">
       {rows.map((r) => (
-        <div key={r.label} className="grid grid-cols-[minmax(0,130px)_1fr_auto] items-center gap-3">
+        <div
+          key={r.label}
+          onClick={r.productId && onSelectProduct ? () => onSelectProduct(r.productId!) : undefined}
+          className={cn(
+            'grid grid-cols-[minmax(0,130px)_1fr_auto] items-center gap-3',
+            r.productId && onSelectProduct && 'cursor-pointer rounded px-1.5 py-0.5 transition-colors hover:bg-white/[0.03]'
+          )}
+        >
           <div className="min-w-0">
             <div className="truncate text-xs text-fg">{r.label}</div>
             {r.sub && <div className="truncate text-2xs text-fg-4">{r.sub}</div>}
@@ -227,7 +235,10 @@ const FeeBridge: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
   );
 };
 
-export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
+export const PortfolioView: React.FC<{ nexus: Nexus; onOpenMarket?: (pid: string) => void }> = ({
+  nexus,
+  onOpenMarket,
+}) => {
   const p = nexus.portfolio;
   const [filter, setFilter] = useState<LedgerFilter>('ALL');
   const [eqWindow, setEqWindow] = useState<EquityWindow>('all');
@@ -513,7 +524,7 @@ export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
         </Panel>
       </div>
 
-      <PositionsTable nexus={nexus} />
+      <PositionsTable nexus={nexus} onOpenMarket={onOpenMarket} />
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <Panel className="xl:col-span-6" title="PnL by strategy" description="Total Net PnL (Realized + Open uPnL)">
@@ -531,12 +542,14 @@ export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
           />
         </Panel>
 
-        <Panel className="xl:col-span-6" title="PnL by market" description="Total Net PnL (Realized + Open uPnL)">
+        <Panel className="xl:col-span-6" title="PnL by market" description="Total Net PnL (Realized + Open uPnL) · click to open chart">
           <PnlBars
+            onSelectProduct={onOpenMarket}
             rows={(a?.by_product ?? [])
               .filter((s) => s.closed > 0 || s.trades > 0)
               .map((s: any) => ({
                 label: s.display_name,
+                productId: s.product_id,
                 value: s.net_pnl,
                 gross: s.gross_pnl,
                 fees: s.fees_usd,
@@ -598,7 +611,11 @@ export const PortfolioView: React.FC<{ nexus: Nexus }> = ({ nexus }) => {
                   const isClose = t.action.startsWith('CLOSE');
                   const long = t.position_side === 'LONG';
                   return (
-                    <tr key={t.id} className="hover:bg-white/[0.02]">
+                    <tr
+                      key={t.id}
+                      onClick={onOpenMarket ? () => onOpenMarket(t.product_id) : undefined}
+                      className={cn('hover:bg-white/[0.02]', onOpenMarket && 'cursor-pointer')}
+                    >
                       <td className="num px-4 py-2 text-fg-3">{clockTime(t.created_at)}</td>
                       <td className="px-3 py-2">
                         <Badge tone={isClose ? 'neutral' : long ? 'up' : 'down'}>

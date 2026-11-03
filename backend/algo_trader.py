@@ -1224,12 +1224,13 @@ class AlgoTraderEngine:
             pos["notional_usd"] = round(price * new_qty, 2)
             pos["unrealized_pnl"] = round(gross_upnl - total_entry_fee, 2)
             pos["unrealized_pnl_pct"] = round((pos["unrealized_pnl"] / new_margin) * 100.0, 2)
-            # Move combined Stop-Loss into locked profit above/below blended entry while keeping >=0.65% breathing cushion from spot price
+            # Move combined Stop-Loss into locked profit (Stage 2) or below 15m EMA21 structure (~1.05% cushion on Stage 1)
+            min_cushion_pct = 0.0065 if sl_lock_pct > 0 else 0.0105
             if side == "LONG":
-                target_sl = min(new_entry * (1.0 + sl_lock_pct), price * 0.9935)
+                target_sl = min(new_entry * (1.0 + sl_lock_pct), price * (1.0 - min_cushion_pct))
                 pos["stop_loss"] = round(max(float(pos["stop_loss"]), target_sl), 6)
             else:
-                target_sl = max(new_entry * (1.0 - sl_lock_pct), price * 1.0065)
+                target_sl = max(new_entry * (1.0 - sl_lock_pct), price * (1.0 + min_cushion_pct))
                 pos["stop_loss"] = round(min(float(pos["stop_loss"]), target_sl), 6)
             pos["updated_at"] = time.time()
             upsert_position(pos)
@@ -1968,7 +1969,10 @@ class AlgoTraderEngine:
                     pyr_frac = 0.0
                     pyr_lock = 0.0
                     pyr_min_notional = 0.0
-                    already_scaled_in = pos["id"] in self._scaled_in_ids
+                    already_scaled_in = (
+                        pos["id"] in self._scaled_in_ids
+                        or float(pos.get("notional_usd") or 0.0) >= 2100.0
+                    )
                     already_scaled_out = (pos["id"] in self._tp1_banked_ids) or (locked_profit_pct >= 0.25)
 
                     if (
@@ -1981,7 +1985,7 @@ class AlgoTraderEngine:
                     ):
                         pyr_stage = 1
                         pyr_frac = 0.40
-                        pyr_lock = -0.0020
+                        pyr_lock = -0.0095
                     elif (
                         already_scaled_out
                         and locked_profit_pct < 0.42
@@ -2202,7 +2206,7 @@ class AlgoTraderEngine:
             in_squeeze_pause = is_crypto_cand and (
                 now_ts - self.last_squeeze_ts_by_side.get(side, 0.0) < 600.0
             )
-            same_side_crypto_cap = is_crypto_cand and (crypto_by_side.get(side, 0) >= 4)
+            same_side_crypto_cap = is_crypto_cand and (crypto_by_side.get(side, 0) >= 3)
             in_chop = (
                 cand_hmm == "CHOP"
                 or cand_er < (0.24 if not is_crypto_cand else 0.26)

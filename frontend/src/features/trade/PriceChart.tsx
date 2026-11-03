@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, RotateCcw, SlidersHorizontal, ZoomIn, ZoomOut } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Clock, RotateCcw, SlidersHorizontal, ZoomIn, ZoomOut } from 'lucide-react';
 import type { ChartSeriesData, EnrichedCandle, Position } from '../../types';
 import type { Timeframe } from '../../hooks/useNexus';
+import { useNow } from '../../hooks/useNow';
 import { cn } from '../../lib/cn';
 import { formatPrice, formatPriceBare } from '../../lib/format';
 import { MenuItem, Popover, Segmented, Skeleton } from '../../ui/primitives';
@@ -43,6 +44,28 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [fitBracket, setFitBracket] = useState<boolean>(true);
   const dragRef = useRef<{ startX: number; startOffset: number; step: number } | null>(null);
+  const nowMs = useNow(1000);
+  const candleCountdown = useMemo(() => {
+    const tfSec =
+      timeframe === '1m'
+        ? 60
+        : timeframe === '5m'
+        ? 300
+        : timeframe === '15m'
+        ? 900
+        : timeframe === '1h'
+        ? 3600
+        : timeframe === '1d'
+        ? 86400
+        : 604800;
+    const nowSec = Math.floor(nowMs / 1000);
+    const remSec = Math.max(0, tfSec - (nowSec % tfSec));
+    const hrs = Math.floor(remSec / 3600);
+    const mins = Math.floor((remSec % 3600) / 60);
+    const secs = remSec % 60;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return hrs > 0 ? `${pad(hrs)}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+  }, [nowMs, timeframe]);
   const pos = useMemo(
     () => (chartData ? positions.find((p) => p.product_id === chartData.product_id) : undefined),
     [positions, chartData?.product_id]
@@ -370,6 +393,13 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2 sm:px-4">
         <div className="num flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-fg-3">
           <span className="text-fg-2">{timeLabel(insp.time)}</span>
+          <span
+            className="inline-flex items-center gap-1 rounded border border-line bg-bg-2 px-1.5 py-0.5 text-[10px] font-medium text-fg-2"
+            title={`Time remaining until current ${timeframe} candle closes`}
+          >
+            <Clock className="h-2.5 w-2.5 text-fg-3" />
+            <span>{candleCountdown}</span>
+          </span>
           <span>
             O <span className="text-fg">{formatPriceBare(insp.open)}</span>
           </span>
@@ -703,7 +733,7 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
           </>
         )}
 
-        {/* last price */}
+        {/* last price + candle countdown */}
         <line
           x1={g.padL}
           x2={g.padL + g.plotW}
@@ -714,6 +744,29 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
           strokeDasharray="2 3"
         />
         {priceTag(chartData.snapshot.price, lastUp ? C.up : C.down, '#0a0b0d', 'last')}
+        <g key="last-countdown" pointerEvents="none">
+          <rect
+            x={g.padL + g.plotW + 4}
+            y={g.y(chartData.snapshot.price) + 10}
+            width={g.padR - 6}
+            height={15}
+            rx={3}
+            fill="#171920"
+            stroke={lastUp ? C.up : C.down}
+            strokeOpacity="0.45"
+            strokeWidth="0.8"
+          />
+          <text
+            x={g.padL + g.plotW + 10}
+            y={g.y(chartData.snapshot.price) + 20.5}
+            fill="#c9c9d1"
+            fontSize="9.5"
+            fontWeight="600"
+            className="num"
+          >
+            {candleCountdown}
+          </text>
+        </g>
 
         {/* crosshair */}
         {hover && (

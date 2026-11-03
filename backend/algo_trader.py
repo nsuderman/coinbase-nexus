@@ -377,37 +377,50 @@ class AlgoTraderEngine:
                 else ((entry - cur_sl) / entry) * 100.0
             ) if (entry > 0 and cur_sl > 0) else -10.0
 
+            p_meta = INSTRUMENT_MAP.get(product_id, {})
+            is_macro_p = (
+                float(p_meta.get("max_leverage") or 5.0) >= 12.0
+                or str(p_meta.get("root_symbol") or "") in {"CHN", "TEK", "US5", "AIP", "DEF", "MC", "GOL", "PAU", "SLR", "COP", "CL", "NGS", "PLT", "PLD"}
+            )
+            tp1_trig = 0.95 if is_macro_p else 1.25
+            tp2_trig = 1.75 if is_macro_p else 2.40
+            tp3_trig = 2.80 if is_macro_p else 3.80
+
             tp_stage = 0
             tp_frac = 0.0
             tp_sl_lock = 0.0
-            if raw_move_pct >= 3.20 and locked_sl_pct < 2.25:
+            runner_tp_mult = 0.045
+            if raw_move_pct >= tp3_trig and locked_sl_pct < (1.80 if is_macro_p else 2.40):
                 tp_stage = 3
-                tp_frac = 0.60
-                tp_sl_lock = 0.0240
-            elif raw_move_pct >= 2.20 and locked_sl_pct < 1.35:
+                tp_frac = 0.50
+                tp_sl_lock = 0.0195 if is_macro_p else 0.0260
+                runner_tp_mult = 0.060 if is_macro_p else 0.085
+            elif raw_move_pct >= tp2_trig and locked_sl_pct < (0.85 if is_macro_p else 1.20):
                 tp_stage = 2
-                tp_frac = 0.40
-                tp_sl_lock = 0.0145
-            elif raw_move_pct >= 1.35 and locked_sl_pct < 0.70:
+                tp_frac = 0.50
+                tp_sl_lock = 0.0100 if is_macro_p else 0.0135
+                runner_tp_mult = 0.045 if is_macro_p else 0.065
+            elif raw_move_pct >= tp1_trig and locked_sl_pct < 0.28:
                 tp_stage = 1
-                tp_frac = 0.25
-                tp_sl_lock = 0.0075
+                tp_frac = 0.50
+                tp_sl_lock = 0.0035
+                runner_tp_mult = 0.030 if is_macro_p else 0.045
 
             if tp_stage > 0:
                 self._tp1_banked_ids.add(pos["id"])
                 set_kv("tp1_banked_ids", list(self._tp1_banked_ids))
                 if side == "LONG":
                     runner_sl = round(max(cur_sl, entry * (1.0 + tp_sl_lock)), 6)
-                    runner_tp = round(max(float(pos["take_profit"]), entry * 1.180), 6)
+                    runner_tp = round(max(float(pos["take_profit"]), entry * (1.0 + runner_tp_mult)), 6)
                 else:
                     runner_sl = round(min(cur_sl, entry * (1.0 - tp_sl_lock)), 6)
-                    runner_tp = round(min(float(pos["take_profit"]), entry * 0.820), 6)
+                    runner_tp = round(min(float(pos["take_profit"]), entry * (1.0 - runner_tp_mult)), 6)
                 await self.scale_out_position(
                     pos["id"],
                     fraction=tp_frac,
                     reason=(
-                        f"TP{tp_stage} Reverse-Taper Hit (+{raw_move_pct:.2f}% @ ${price:.4g}) — "
-                        f"Banked {int(tp_frac * 100)}% & Locked SL at +{tp_sl_lock * 100:.2f}%"
+                        f"TP{tp_stage} Winner Scale-Out (+{raw_move_pct:.2f}% @ ${price:.4g}) — "
+                        f"Banked {int(tp_frac * 100)}% & Set Runner SL +{tp_sl_lock * 100:.2f}% / TP +{runner_tp_mult * 100:.1f}%"
                     ),
                     new_sl=runner_sl,
                     new_tp=runner_tp,
@@ -1034,8 +1047,8 @@ class AlgoTraderEngine:
                     product_id=pid,
                     side=close_side,
                     base_size=close_contracts if pos["contract_type"] == "PERP_FUTURE" else close_qty,
-                    post_only=is_tp1_maker,
-                    limit_price=exit_price if is_tp1_maker else None,
+                    post_only=False,
+                    limit_price=None,
                 )
                 venue = "COINBASE_LIVE"
 
@@ -1429,7 +1442,9 @@ class AlgoTraderEngine:
                 default_tp = round(entry_px * (1.0 + tp_pct if side == "LONG" else 1.0 - tp_pct), 6)
                 prev_tp = float(prev["take_profit"]) if (prev and prev.get("side") == side) else 0.0
                 prev_tp_dist = abs(prev_tp - entry_px) / entry_px if (prev_tp > 0 and entry_px > 0) else 1.0
-                resolved_tp = prev_tp if (prev_tp > 0 and prev_tp_dist <= (default_tp_cap * 1.35 / 100.0)) else default_tp
+                pos_id_cand = prev["id"] if prev else f"pos-live-{pid.lower()}"
+                max_tp_cap_dist = 0.090 if pos_id_cand in self._tp1_banked_ids else (default_tp_cap * 1.35 / 100.0)
+                resolved_tp = prev_tp if (prev_tp > 0 and prev_tp_dist <= max_tp_cap_dist) else default_tp
                 prev_sl = float(prev["stop_loss"]) if (prev and prev.get("side") == side) else 0.0
                 if prev_sl > 0:
                     resolved_sl = max(prev_sl, default_sl) if side == "LONG" else min(prev_sl, default_sl)

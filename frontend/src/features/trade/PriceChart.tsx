@@ -415,6 +415,19 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
             </>
           )}
           {ind.vwap && <span style={{ color: C.vwap }}>VWAP {formatPriceBare(insp.vwap)}</span>}
+          {pos && (
+            <span className="inline-flex flex-wrap items-center gap-2 border-l border-line pl-2.5">
+              <span className="text-fg-2">
+                Entry <strong className="font-semibold text-fg">{formatPrice(pos.entry_price)}</strong>
+              </span>
+              <span className="text-down">
+                Stop <strong className="font-semibold">{formatPrice(pos.stop_loss)}</strong>
+              </span>
+              <span className="text-up">
+                Target <strong className="font-semibold">{formatPrice(pos.take_profit)}</strong>
+              </span>
+            </span>
+          )}
         </div>
         {toolbar}
       </header>

@@ -221,6 +221,16 @@ export function useNexus(enabled: boolean) {
         setConnected(true);
         ws.send(JSON.stringify({ type: 'select_product', product_id: selectedRef.current }));
         fetchChart(selectedRef.current, timeframeRef.current);
+        fetch(`/?_v=${Date.now()}`, { cache: 'no-store' })
+          .then((r) => (r.ok ? r.text() : ''))
+          .then((html) => {
+            const match = html.match(/\/assets\/index-[A-Za-z0-9_-]+\.js/);
+            const currentScript = document.querySelector('script[src*="/assets/index-"]')?.getAttribute('src');
+            if (match && currentScript && !currentScript.endsWith(match[0])) {
+              window.location.reload();
+            }
+          })
+          .catch(() => {});
       };
 
       ws.onmessage = (event) => {

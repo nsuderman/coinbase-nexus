@@ -218,7 +218,7 @@ class AlgoTraderEngine:
             p["entry_fee_usd"] = e_fee
             p["round_trip_fee_usd"] = rt_fee
             custom_tp1 = float(self.custom_tp1_by_pid.get(p["product_id"]) or 0.0)
-            if custom_tp1 > 0:
+            if custom_tp1 != 0.0:
                 p["tp1_price"] = round(custom_tp1, 6)
             p["unrealized_pnl_pct"] = round(
                 (n_upnl / float(p["margin_used_usd"])) * 100.0
@@ -428,14 +428,17 @@ class AlgoTraderEngine:
             )
             is_gold_p = product_id in ("PAU-20DEC30-CDE", "GOL-25NOV26-CDE")
             custom_tp1_px = float(self.custom_tp1_by_pid.get(product_id) or 0.0)
-            if custom_tp1_px > 0 and entry > 0:
+            tp1_disabled = custom_tp1_px < 0
+            if tp1_disabled:
+                tp1_trig = 999999.0
+            elif custom_tp1_px > 0 and entry > 0:
                 tp1_trig = (abs(custom_tp1_px - entry) / entry) * 100.0
             elif is_gold_p and side == "LONG" and 3900.0 <= entry <= 3955.0:
                 tp1_trig = ((3960.0 - entry) / entry) * 100.0
             else:
                 tp1_trig = 0.592 if is_gold_p else (0.75 if is_macro_p else 0.90)
-            tp2_trig = 1.50 if is_macro_p else 1.80
-            tp3_trig = 2.30 if is_macro_p else 2.80
+            tp2_trig = 999999.0 if tp1_disabled else (1.50 if is_macro_p else 1.80)
+            tp3_trig = 999999.0 if tp1_disabled else (2.30 if is_macro_p else 2.80)
 
             tp_stage = 0
             tp_frac = 0.0
@@ -552,7 +555,7 @@ class AlgoTraderEngine:
             tp = float(pos["take_profit"])
             pid_key = pos["id"]
             if side == "LONG":
-                if price <= sl:
+                if sl > 0 and price <= sl:
                     first_breach = self._sl_breach_since.get(pid_key)
                     if first_breach is None:
                         self._sl_breach_since[pid_key] = now
@@ -568,7 +571,7 @@ class AlgoTraderEngine:
                             self._in_flight_pos_ids.discard(pid_key)
                 else:
                     self._sl_breach_since.pop(pid_key, None)
-                    if price >= tp:
+                    if tp > 0 and price >= tp:
                         self._in_flight_pos_ids.add(pid_key)
                         try:
                             await self.close_position(
@@ -578,7 +581,7 @@ class AlgoTraderEngine:
                         finally:
                             self._in_flight_pos_ids.discard(pid_key)
             else:  # SHORT
-                if price >= sl:
+                if sl > 0 and price >= sl:
                     first_breach = self._sl_breach_since.get(pid_key)
                     if first_breach is None:
                         self._sl_breach_since[pid_key] = now
@@ -594,7 +597,7 @@ class AlgoTraderEngine:
                             self._in_flight_pos_ids.discard(pid_key)
                 else:
                     self._sl_breach_since.pop(pid_key, None)
-                    if price <= tp:
+                    if tp > 0 and price <= tp:
                         self._in_flight_pos_ids.add(pid_key)
                         try:
                             await self.close_position(
@@ -1159,19 +1162,38 @@ class AlgoTraderEngine:
 
             pid = pos["product_id"]
             changes: list[str] = []
-            if stop_loss is not None and stop_loss > 0:
+            if stop_loss is not None:
                 old_sl = float(pos.get("stop_loss") or 0.0)
-                pos["stop_loss"] = round(float(stop_loss), 6)
-                changes.append(f"SL ${old_sl:.4g} → ${pos['stop_loss']:.4g}")
-            if take_profit is not None and take_profit > 0:
+                if stop_loss <= 0:
+                    pos["stop_loss"] = 0.0
+                    changes.append(f"SL removed (was ${old_sl:.4g})")
+                else:
+                    pos["stop_loss"] = round(float(stop_loss), 6)
+                    changes.append(f"SL ${old_sl:.4g} → ${pos['stop_loss']:.4g}")
+            if take_profit is not None:
                 old_tp = float(pos.get("take_profit") or 0.0)
-                pos["take_profit"] = round(float(take_profit), 6)
-                changes.append(f"TP2 ${old_tp:.4g} → ${pos['take_profit']:.4g}")
-            if tp1_price is not None and tp1_price > 0:
-                self.custom_tp1_by_pid[pid] = round(float(tp1_price), 6)
-                set_kv("custom_tp1_by_pid", self.custom_tp1_by_pid)
-                pos["tp1_price"] = self.custom_tp1_by_pid[pid]
-                changes.append(f"TP1 → ${pos['tp1_price']:.4g}")
+                if take_profit <= 0:
+                    pos["take_profit"] = 0.0
+                    changes.append(f"TP2 removed (was ${old_tp:.4g})")
+                else:
+                    pos["take_profit"] = round(float(take_profit), 6)
+                    changes.append(f"TP2 ${old_tp:.4g} → ${pos['take_profit']:.4g}")
+            if tp1_price is not None:
+                if tp1_price < 0:
+                    self.custom_tp1_by_pid[pid] = -1.0
+                    set_kv("custom_tp1_by_pid", self.custom_tp1_by_pid)
+                    pos["tp1_price"] = -1.0
+                    changes.append("TP1 removed (100% rides to TP2)")
+                elif tp1_price == 0:
+                    self.custom_tp1_by_pid.pop(pid, None)
+                    set_kv("custom_tp1_by_pid", self.custom_tp1_by_pid)
+                    pos.pop("tp1_price", None)
+                    changes.append("TP1 restored to default")
+                else:
+                    self.custom_tp1_by_pid[pid] = round(float(tp1_price), 6)
+                    set_kv("custom_tp1_by_pid", self.custom_tp1_by_pid)
+                    pos["tp1_price"] = self.custom_tp1_by_pid[pid]
+                    changes.append(f"TP1 → ${pos['tp1_price']:.4g}")
 
             pos["updated_at"] = time.time()
             upsert_position(pos)
@@ -1876,13 +1898,9 @@ class AlgoTraderEngine:
                     tp_pct = min(default_tp_cap, float(self.config.get("take_profit_pct") or default_tp_cap)) / 100.0
                 default_sl = round(entry_px * (1.0 - sl_pct if side == "LONG" else 1.0 + sl_pct), 6)
                 default_tp = round(entry_px * (1.0 + tp_pct if side == "LONG" else 1.0 - tp_pct), 6)
-                prev_tp = float(prev["take_profit"]) if (prev and prev.get("side") == side) else 0.0
-                resolved_tp = prev_tp if prev_tp > 0 else default_tp
-                prev_sl = float(prev["stop_loss"]) if (prev and prev.get("side") == side) else 0.0
-                if prev_sl > 0:
-                    resolved_sl = prev_sl
-                else:
-                    resolved_sl = default_sl
+                has_prev_same_side = bool(prev and prev.get("side") == side)
+                resolved_tp = float(prev["take_profit"]) if has_prev_same_side else default_tp
+                resolved_sl = float(prev["stop_loss"]) if has_prev_same_side else default_sl
                 pos_obj = {
                     "id": prev["id"] if prev else f"pos-live-{pid.lower()}",
                     "product_id": pid,

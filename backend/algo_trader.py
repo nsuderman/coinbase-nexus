@@ -634,50 +634,51 @@ class AlgoTraderEngine:
                 eff_lev = 1.0
 
             base_notional = float(
-                notional_usd or self.config.get("default_notional_usd") or round(total_eq * 0.11, 2)
+                notional_usd or self.config.get("default_notional_usd") or round(total_eq * 0.14, 2)
             )
+            is_vcp_setup = bool(snap.get("is_vcp")) or str(snap.get("regime") or "").startswith("VCP_MINERVINI")
+            rvol_val = float(snap.get("relative_volume") or 1.0)
             if notional_usd is None and strategy_id != "MANUAL_EXECUTION":
                 conv_score = max(float(spark_conviction or 0.0), float(snap.get("conviction_abs") or 0.0))
                 hmm_conf_val = float(snap.get("hmm_confidence") or 50.0)
                 if meta["contract_type"] == "PERP_FUTURE":
                     if is_small_account:
-                        # Small-account ($250-$1,500) Cash-Margin tiers: 12% / 16% / 22% of equity per position
-                        if conv_score >= 76.0 and hmm_conf_val >= 80.0:
-                            target_cash_margin = round(total_eq * 0.22, 2)
-                        elif conv_score >= 65.0:
-                            target_cash_margin = round(total_eq * 0.16, 2)
+                        # Small-account ($250-$1,500) Cash-Margin tiers: 14% / 19% / 25% of equity per position
+                        if (conv_score >= 75.0 and hmm_conf_val >= 80.0) or (is_vcp_setup and conv_score >= 66.0 and rvol_val >= 1.15):
+                            target_cash_margin = round(total_eq * 0.25, 2)
+                        elif conv_score >= 65.0 or is_vcp_setup:
+                            target_cash_margin = round(total_eq * 0.19, 2)
                         else:
-                            target_cash_margin = round(total_eq * 0.12, 2)
+                            target_cash_margin = round(total_eq * 0.14, 2)
                     elif is_mid_account:
-                        # Mid-account ($1,500-$6,000, e.g. $3,783 competition bankroll) Cash-Margin tiers: 10% / 13% / 17%
-                        if conv_score >= 76.0 and hmm_conf_val >= 80.0:
-                            target_cash_margin = round(total_eq * 0.17, 2)
-                        elif conv_score >= 65.0:
+                        # Mid-account ($1,500-$6,000, e.g. $3,525 competition bankroll) Cash-Margin tiers: 13% / 16.5% / 21%
+                        if (conv_score >= 75.0 and hmm_conf_val >= 80.0) or (is_vcp_setup and conv_score >= 66.0 and rvol_val >= 1.15):
+                            target_cash_margin = round(total_eq * 0.21, 2)
+                        elif conv_score >= 65.0 or is_vcp_setup:
+                            target_cash_margin = round(total_eq * 0.165, 2)
+                        else:
                             target_cash_margin = round(total_eq * 0.13, 2)
-                        else:
-                            target_cash_margin = round(total_eq * 0.10, 2)
                     else:
-                        # Size CDE Perpetuals proportionally by % of Equity Cash Margin (4.8% / 6.6% / 8.8% cash deployed per position)
-                        # multiplied by active CDE schedule leverage (4.0x intraday / 3.0x overnight).
-                        if conv_score >= 76.0 and hmm_conf_val >= 80.0:
-                            target_cash_margin = round(total_eq * 0.088, 2)
-                        elif conv_score >= 65.0:
-                            target_cash_margin = round(total_eq * 0.066, 2)
+                        # Size CDE Perpetuals proportionally by % of Equity Cash Margin (6.0% / 8.0% / 10.5% cash deployed per position)
+                        if (conv_score >= 75.0 and hmm_conf_val >= 80.0) or (is_vcp_setup and conv_score >= 66.0 and rvol_val >= 1.15):
+                            target_cash_margin = round(total_eq * 0.105, 2)
+                        elif conv_score >= 65.0 or is_vcp_setup:
+                            target_cash_margin = round(total_eq * 0.080, 2)
                         else:
-                            target_cash_margin = round(total_eq * 0.048, 2)
-                    # Standardize target notional across all contracts using default_leverage (4.0x intraday / 3.0x overnight)
-                    # rather than raw 10x-20x exchange leverage so Index Perps and Crypto Perps have uniform dollar exposure.
-                    sizing_lev = min(eff_lev, float(self.config.get("default_leverage") or 4.0), sched_perp_lev)
+                            target_cash_margin = round(total_eq * 0.060, 2)
+                    # Standardize target notional across all contracts using default_leverage (4.0x intraday / 3.0x overnight, or 4.5x on A+ VCP)
+                    base_sizing_lev = 4.5 if (is_intraday and is_vcp_setup and rvol_val >= 1.15) else float(self.config.get("default_leverage") or 4.0)
+                    sizing_lev = min(eff_lev, base_sizing_lev, 4.5 if (is_intraday and is_vcp_setup) else sched_perp_lev)
                     target_notional = round(target_cash_margin * sizing_lev, 2)
                 else:
                     if is_small_account:
-                        target_notional = max(15.0, round(total_eq * (0.14 if conv_score >= 65.0 else 0.11), 2))
+                        target_notional = max(15.0, round(total_eq * (0.16 if conv_score >= 65.0 else 0.13), 2))
                     elif is_mid_account:
-                        target_notional = max(50.0, round(total_eq * (0.11 if conv_score >= 65.0 else 0.085), 2))
+                        target_notional = max(50.0, round(total_eq * (0.14 if conv_score >= 65.0 else 0.11), 2))
                     elif conv_score >= 65.0:
-                        target_notional = round(total_eq * 0.070, 2)
+                        target_notional = round(total_eq * 0.090, 2)
                     else:
-                        target_notional = round(total_eq * 0.056, 2)
+                        target_notional = round(total_eq * 0.070, 2)
             else:
                 target_notional = base_notional
             contract_size = float(tk.get("contract_size") or meta["contract_size"] or 1.0)
@@ -690,11 +691,13 @@ class AlgoTraderEngine:
                         f"1-contract margin (${min_lot_margin:.2f}) on {product_id} exceeds 38% single-position cap (${total_eq * 0.38:.2f}) for ${total_eq:.2f} account."
                     )
                 contracts = max(1.0, round(target_notional / unit_notional))
+                if is_vcp_setup and contracts < 2.0 and (unit_notional * 2.0) <= (total_eq * 0.90):
+                    contracts = 2.0
                 if (is_small_account or is_mid_account) and (
                     ((contracts * unit_notional) / eff_lev) > (total_eq * 0.38)
-                    or (contracts * unit_notional) > (total_eq * 0.85)
+                    or (contracts * unit_notional) > (total_eq * 1.05)
                 ):
-                    max_by_notional = max(1, int((total_eq * 0.85) // unit_notional))
+                    max_by_notional = max(1, int((total_eq * 1.05) // unit_notional))
                     max_by_margin = max(1, int((total_eq * 0.38) // min_lot_margin))
                     contracts = float(min(contracts, max_by_notional, max_by_margin))
                 base_qty = contracts * contract_size
@@ -1713,12 +1716,12 @@ class AlgoTraderEngine:
                 port["initial_capital"] = live_cap
             if self.config.get("trading_mode") == "LIVE" and live_cap >= 1500.0 and (
                 int(self.config.get("max_open_positions") or 3) < 5
-                or float(self.config.get("default_notional_usd") or 0.0) < 400.0
+                or float(self.config.get("default_notional_usd") or 0.0) < 1200.0
             ):
                 self.update_config(
                     {
                         "max_open_positions": max(5, int(self.config.get("max_open_positions") or 5)),
-                        "default_notional_usd": round(live_cap * 0.25, 2),
+                        "default_notional_usd": round(live_cap * 0.40, 2),
                     }
                 )
             if comp_start_eq > 10.0 and now >= champions_cup_start_ts:

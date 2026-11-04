@@ -860,14 +860,14 @@ class AlgoTraderEngine:
             vcp_t3 = float(snap.get("vcp_t3_pct") or 0.0)
             vcp_t1 = float(snap.get("vcp_t1_pct") or 0.0)
             if strategy_id == "CHOP_RANGE_SCALP":
-                default_sl_cap = 0.48
-                default_tp_cap = 1.15
+                default_sl_cap = 0.55
+                default_tp_cap = 1.25
             elif snap.get("is_vcp") and vcp_t3 > 0:
                 default_sl_cap = max(0.50 if is_macro_perp else 0.65, min(0.85 if is_macro_perp else 1.15, round(vcp_t3 * 0.95, 2)))
                 default_tp_cap = max(1.50 if is_macro_perp else 1.95, min(2.20 if is_macro_perp else 2.85, round(vcp_t1 * 1.35, 2)))
             else:
-                default_sl_cap = 0.85 if is_macro_perp else 1.15
-                default_tp_cap = 1.60 if is_macro_perp else 2.20
+                default_sl_cap = 1.25 if is_macro_perp else 1.65
+                default_tp_cap = 2.20 if is_macro_perp else 2.85
             sl_pct = min(default_sl_cap, float(stop_loss_pct or self.config.get("stop_loss_pct") or default_sl_cap)) / 100.0
             tp_pct = min(default_tp_cap, float(take_profit_pct or self.config.get("take_profit_pct") or default_tp_cap)) / 100.0
 
@@ -1621,13 +1621,13 @@ class AlgoTraderEngine:
                     or str(meta.get("root_symbol") or "") in {"CHN", "TEK", "US5", "AIP", "DEF", "MC", "GOL", "PAU", "SLR", "COP", "CL", "NGS", "PLT", "PLD"}
                 )
                 if resolved_strat == "CHOP_RANGE_SCALP":
-                    default_sl_cap = 0.48
-                    default_tp_cap = 1.15
-                    sl_pct = 0.0048
-                    tp_pct = 0.0115
+                    default_sl_cap = 0.55
+                    default_tp_cap = 1.25
+                    sl_pct = 0.0055
+                    tp_pct = 0.0125
                 else:
-                    default_sl_cap = 0.85 if is_macro_perp else 1.15
-                    default_tp_cap = 1.60 if is_macro_perp else 2.20
+                    default_sl_cap = 1.25 if is_macro_perp else 1.65
+                    default_tp_cap = 2.20 if is_macro_perp else 2.85
                     sl_pct = min(default_sl_cap, float(self.config.get("stop_loss_pct") or default_sl_cap)) / 100.0
                     tp_pct = min(default_tp_cap, float(self.config.get("take_profit_pct") or default_tp_cap)) / 100.0
                 default_sl = round(entry_px * (1.0 - sl_pct if side == "LONG" else 1.0 + sl_pct), 6)
@@ -1636,14 +1636,14 @@ class AlgoTraderEngine:
                 prev_tp_dist = abs(prev_tp - entry_px) / entry_px if (prev_tp > 0 and entry_px > 0) else 1.0
                 pos_id_cand = prev["id"] if prev else f"pos-live-{pid.lower()}"
                 max_tp_cap_dist = (
-                    0.0125
+                    0.0135
                     if resolved_strat == "CHOP_RANGE_SCALP"
                     else (0.090 if pos_id_cand in self._tp1_banked_ids else (default_tp_cap * 1.35 / 100.0))
                 )
                 resolved_tp = prev_tp if (prev_tp > 0 and prev_tp_dist <= max_tp_cap_dist) else default_tp
                 prev_sl = float(prev["stop_loss"]) if (prev and prev.get("side") == side) else 0.0
                 if prev_sl > 0:
-                    resolved_sl = max(prev_sl, default_sl) if side == "LONG" else min(prev_sl, default_sl)
+                    resolved_sl = prev_sl
                 else:
                     resolved_sl = default_sl
                 pos_obj = {
@@ -2821,8 +2821,8 @@ class AlgoTraderEngine:
                             product_id=pid,
                             side=act,
                             leverage=float(last_dec.get("recommended_leverage") or 4.0),
-                            stop_loss_pct=None if cur_is_vcp else min(1.15, max(0.55, float(last_dec.get("stop_loss_pct") or 1.05))),
-                            take_profit_pct=None if cur_is_vcp else min(2.85, max(1.50, float(last_dec.get("take_profit_pct") or 2.10))),
+                            stop_loss_pct=None if cur_is_vcp else min(1.65, max(0.85, float(last_dec.get("stop_loss_pct") or 1.50))),
+                            take_profit_pct=None if cur_is_vcp else min(2.85, max(1.80, float(last_dec.get("take_profit_pct") or 2.60))),
                             strategy_id=spark_strat_label,
                             rationale=f"[DGX Spark {conv:.0f}%] {last_dec['thesis']}",
                             spark_conviction=conv,

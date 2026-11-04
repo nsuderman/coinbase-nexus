@@ -602,8 +602,8 @@ export const PriceChart: React.FC<Props> = ({
                 : pos.side === 'LONG'
                   ? pos.entry_price * (1 + tp1Pct)
                   : pos.entry_price * (1 - tp1Pct);
-            const tp1Disabled = Boolean(pos.tp1_price && pos.tp1_price < 0);
-            const tp1Px = tp1Disabled ? 0 : pos.tp1_price && pos.tp1_price > 0 ? pos.tp1_price : defaultTp1Px;
+            const tp1Disabled = !(pos.tp1_price && pos.tp1_price > 0);
+            const tp1Px = tp1Disabled ? 0 : pos.tp1_price!;
             const slLocked =
               pos.stop_loss > 0 &&
               (pos.side === 'LONG' ? pos.stop_loss > pos.entry_price : pos.stop_loss < pos.entry_price);
@@ -691,22 +691,26 @@ export const PriceChart: React.FC<Props> = ({
                     onUpdateBrackets && (
                       <button
                         type="button"
-                        title="Restore 50% partial profit target (TP1)"
-                        onClick={() => onUpdateBrackets(pos.id, { tp1_price: 0 })}
+                        title="Add optional 50% partial profit target (TP1)"
+                        onClick={() =>
+                          onUpdateBrackets(pos.id, {
+                            tp1_price: roundBracketPrice(defaultTp1Px, pos.entry_price),
+                          })
+                        }
                         className="rounded border border-cyan-400/40 bg-cyan-400/10 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300 hover:bg-cyan-400/20"
                       >
-                        + Restore TP1 (50%)
+                        + Add TP1 (50%)
                       </button>
                     )
                   ))}
                 {pos.take_profit > 0 ? (
                   <button
                     type="button"
-                    title="Click or drag the TP2 line on the chart to adjust full Take-Profit target"
+                    title="Click or drag the Target line on the chart to adjust full Take-Profit target"
                     onClick={() =>
                       setPendingBracket({
                         field: 'tp2',
-                        label: isChopScalp ? 'Target' : tp1Disabled ? 'TP2 (100% Target)' : 'TP2 (Runner)',
+                        label: isChopScalp ? 'Target' : tp1Disabled ? 'Target (1.5R)' : 'TP2 (Runner)',
                         oldPrice: pos.take_profit,
                         newPrice: pos.take_profit,
                         inputText: String(roundBracketPrice(pos.take_profit, pos.entry_price)),
@@ -714,7 +718,7 @@ export const PriceChart: React.FC<Props> = ({
                     }
                     className="rounded px-1 py-0.5 text-up transition-colors hover:bg-white/5"
                   >
-                    {isChopScalp ? 'Target' : tp1Disabled ? 'TP2 (100%)' : 'TP2 (Runner)'}{' '}
+                    {isChopScalp ? 'Target' : tp1Disabled ? 'Target (1.5R)' : 'TP2 (Runner)'}{' '}
                     <strong className="font-semibold underline decoration-dotted underline-offset-2">
                       {formatPrice(pos.take_profit)}
                     </strong>
@@ -724,11 +728,11 @@ export const PriceChart: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        const defTp = pos.side === 'LONG' ? pos.entry_price * (1 + (isMacro ? 0.029 : 0.0385)) : pos.entry_price * (1 - (isMacro ? 0.029 : 0.0385));
+                        const defTp = pos.side === 'LONG' ? pos.entry_price * (1 + (isMacro ? 0.0188 : 0.0248)) : pos.entry_price * (1 - (isMacro ? 0.0188 : 0.0248));
                         const r = roundBracketPrice(defTp, pos.entry_price);
                         setPendingBracket({
                           field: 'tp2',
-                          label: 'TP2 (Target)',
+                          label: 'Target (1.5R)',
                           oldPrice: 0,
                           newPrice: r,
                           inputText: String(r),
@@ -736,7 +740,7 @@ export const PriceChart: React.FC<Props> = ({
                       }}
                       className="rounded border border-up/40 bg-up/10 px-1.5 py-0.5 text-[10px] font-semibold text-up hover:bg-up/20"
                     >
-                      + Restore TP2
+                      + Restore Target
                     </button>
                   )
                 )}
@@ -955,7 +959,7 @@ export const PriceChart: React.FC<Props> = ({
               (k) => snap.product_id.startsWith(k)
             );
             const slPct = isMacro ? 0.0125 : 0.0165;
-            const tpPct = isMacro ? 0.029 : 0.0385;
+            const tpPct = isMacro ? 0.0188 : 0.0248;
             const slPx = side === 'LONG' ? px * (1 - slPct) : px * (1 + slPct);
             const tpPx = side === 'LONG' ? px * (1 + tpPct) : px * (1 - tpPct);
             const slNetUsd = -notional * slPct - rtFee;
@@ -1061,7 +1065,7 @@ export const PriceChart: React.FC<Props> = ({
           const isTp1 = pendingBracket.field === 'tp1';
           const isTp2 = pendingBracket.field === 'tp2';
           const isRemoving = Boolean(pendingBracket.remove);
-          const tp1Disabled = Boolean(pos.tp1_price && pos.tp1_price < 0);
+          const tp1Disabled = !(pos.tp1_price && pos.tp1_price > 0);
           const slLocked =
             pos.stop_loss > 0 &&
             (pos.side === 'LONG' ? pos.stop_loss > pos.entry_price : pos.stop_loss < pos.entry_price);
@@ -1550,7 +1554,7 @@ export const PriceChart: React.FC<Props> = ({
                 : pos.side === 'LONG'
                   ? pos.entry_price * (1 + tp1Pct)
                   : pos.entry_price * (1 - tp1Pct);
-            const tp1Disabled = Boolean(pos.tp1_price && pos.tp1_price < 0);
+            const tp1Disabled = !(pos.tp1_price && pos.tp1_price > 0);
             const baseTp1Px = tp1Disabled ? 0 : pos.tp1_price && pos.tp1_price > 0 ? pos.tp1_price : defaultTp1Px;
             const effSlPx =
               draggingBracket?.field === 'stop'
@@ -1593,7 +1597,7 @@ export const PriceChart: React.FC<Props> = ({
               ...(slLocked || tp1Disabled
                 ? []
                 : ([[isChopScalp ? 'Fee-Lock (+0.65%)' : 'TP1 (50% Out)', effTp1Px, C.tp1, 'tp1', baseTp1Px]] as [string, number, string, BracketKey | null, number][])),
-              [isChopScalp ? 'Target' : tp1Active ? 'TP2 (Runner)' : 'TP2 (100% Target)', effTp2Px, C.up, 'tp2', pos.take_profit],
+              [isChopScalp ? 'Target' : tp1Active ? 'TP2 (Runner)' : 'Target (1.5R)', effTp2Px, C.up, 'tp2', pos.take_profit],
             ];
             return { levels, tp1Active, effTp1Px };
           })()
@@ -1610,7 +1614,7 @@ export const PriceChart: React.FC<Props> = ({
                   ? ((v - pos.entry_price) / pos.entry_price) * 100
                   : null;
               const fullQty = pos.base_quantity || pos.contracts * (pos.contract_size || 1);
-              const tp1Disabled = Boolean(pos.tp1_price && pos.tp1_price < 0);
+              const tp1Disabled = !(pos.tp1_price && pos.tp1_price > 0);
               const slLocked =
                 pos.stop_loss > 0 &&
                 (pos.side === 'LONG' ? pos.stop_loss > pos.entry_price : pos.stop_loss < pos.entry_price);

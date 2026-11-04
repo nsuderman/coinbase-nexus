@@ -1402,7 +1402,10 @@ class AlgoTraderEngine:
         fut_bp = float((bal.get("futures_buying_power") or {}).get("value") or 0.0)
         daily_rpnl = float((bal.get("daily_realized_pnl") or {}).get("value") or 0.0)
         total_init_margin = float((bal.get("initial_margin") or {}).get("value") or 0.0)
-        live_cap = round(tot_usd if tot_usd > 10.0 else (fut_bp if fut_bp > 10.0 else 283.52), 2)
+        if tot_usd <= 10.0 and fut_bp <= 10.0:
+            # Transient CFM balance_summary timeout/empty response — do not overwrite portfolio equity with a fallback stub
+            return self.get_portfolio_summary()
+        live_cap = round(tot_usd if tot_usd > 10.0 else fut_bp, 2)
 
         async with self._lock:
             existing_list = list_positions()

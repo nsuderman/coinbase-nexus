@@ -12,6 +12,7 @@ export const TradeView: React.FC<{ nexus: Nexus; onAskAbout: (pid: string) => vo
   nexus,
   onAskAbout,
 }) => {
+  const [confirmScaleId, setConfirmScaleId] = React.useState<string | null>(null);
   const snap =
     nexus.scanner.find((s) => s.product_id === nexus.selectedProduct) ?? nexus.chartData?.snapshot;
   const positions = nexus.portfolio?.positions ?? [];
@@ -30,6 +31,12 @@ export const TradeView: React.FC<{ nexus: Nexus; onAskAbout: (pid: string) => vo
               nexus.scanner.find((s) => s.product_id === p.product_id)?.root_symbol ||
               p.product_id.split('-')[0];
             const up = p.unrealized_pnl >= 0;
+            const csize = p.contract_size || 1;
+            const oldC = p.contracts || 1;
+            const oldQty = p.base_quantity || oldC * csize;
+            const addNotional = csize * p.mark_price;
+            const addMargin = addNotional / (p.leverage || 4);
+            const newAvg = (p.entry_price * oldQty + p.mark_price * csize) / (oldQty + csize);
             return (
               <div
                 key={p.id}
@@ -61,17 +68,45 @@ export const TradeView: React.FC<{ nexus: Nexus; onAskAbout: (pid: string) => vo
                     {formatUsd(p.unrealized_pnl, { sign: true })} ({formatPct(p.unrealized_pnl_pct)})
                   </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    nexus.scaleInPosition(p.id, 1);
-                  }}
-                  title={`Add +1 contract to ${p.display_name} (${formatUsd(p.mark_price * (p.contract_size || 1), { decimals: 0 })} notional) & update Entry/SL/TP`}
-                  className="ml-0.5 rounded border border-accent/40 bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent transition-colors hover:bg-accent/25"
-                >
-                  +1x
-                </button>
+                {confirmScaleId === p.id ? (
+                  <div
+                    className="ml-1 flex items-center gap-1 rounded border border-accent/50 bg-accent/15 px-1.5 py-0.5 text-[10px]"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <span className="num text-fg-2">
+                      {oldC}x→{oldC + 1}x · Avg {formatPrice(newAvg)} · +{formatUsd(addMargin, { decimals: 0 })}m
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmScaleId(null);
+                        nexus.scaleInPosition(p.id, 1);
+                      }}
+                      className="rounded bg-accent px-1.5 py-0.5 font-semibold text-bg hover:opacity-90"
+                    >
+                      Confirm +1x
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmScaleId(null)}
+                      className="px-1 text-fg-3 hover:text-fg"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setConfirmScaleId(p.id);
+                    }}
+                    title={`Preview adding +1 contract to ${p.display_name} (${formatUsd(addNotional, { decimals: 0 })} notional)`}
+                    className="ml-0.5 rounded border border-accent/40 bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent transition-colors hover:bg-accent/25"
+                  >
+                    +1x
+                  </button>
+                )}
               </div>
             );
           })}

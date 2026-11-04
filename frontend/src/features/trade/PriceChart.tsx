@@ -54,6 +54,11 @@ export const PriceChart: React.FC<Props> = ({
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [fitBracket, setFitBracket] = useState<boolean>(true);
   const [scalingBusy, setScalingBusy] = useState<boolean>(false);
+  const [pendingAction, setPendingAction] = useState<
+    | { mode: 'scale'; contracts: number }
+    | { mode: 'open'; side: 'LONG' | 'SHORT'; contracts: number }
+    | null
+  >(null);
   const dragRef = useRef<{ startX: number; startOffset: number; step: number } | null>(null);
   const nowMs = useNow(1000);
   const candleCountdown = useMemo(() => {
@@ -95,6 +100,7 @@ export const PriceChart: React.FC<Props> = ({
   useEffect(() => {
     setPanOffset(0);
     setHover(null);
+    setPendingAction(null);
   }, [chartData?.product_id, timeframe]);
 
   const zoomBy = (factor: number, anchorRatio = 0.85) => {
@@ -203,32 +209,36 @@ export const PriceChart: React.FC<Props> = ({
               <button
                 type="button"
                 disabled={scalingBusy}
-                title={`Add +1 contract (${formatUsd(pos.mark_price * (pos.contract_size || 1), { decimals: 0 })} notional) to ${pos.display_name} and update Entry/SL/TP`}
-                onClick={async () => {
-                  setScalingBusy(true);
-                  try {
-                    await onScaleIn(pos.id, 1);
-                  } finally {
-                    setScalingBusy(false);
-                  }
-                }}
-                className="flex h-5 items-center rounded bg-accent/25 px-1.5 text-[11px] font-semibold text-accent transition-colors hover:bg-accent/40 disabled:opacity-40"
+                title={`Preview adding +1 contract (${formatUsd(pos.mark_price * (pos.contract_size || 1), { decimals: 0 })} notional) to ${pos.display_name}`}
+                onClick={() =>
+                  setPendingAction((prev) =>
+                    prev?.mode === 'scale' && prev.contracts === 1 ? null : { mode: 'scale', contracts: 1 }
+                  )
+                }
+                className={cn(
+                  'flex h-5 items-center rounded px-1.5 text-[11px] font-semibold transition-colors disabled:opacity-40',
+                  pendingAction?.mode === 'scale' && pendingAction.contracts === 1
+                    ? 'bg-accent text-bg font-bold shadow-sm'
+                    : 'bg-accent/25 text-accent hover:bg-accent/40'
+                )}
               >
-                {scalingBusy ? '…' : '+1x'}
+                +1x
               </button>
               <button
                 type="button"
                 disabled={scalingBusy}
-                title={`Add +2 contracts (${formatUsd(pos.mark_price * (pos.contract_size || 1) * 2, { decimals: 0 })} notional) to ${pos.display_name} and update Entry/SL/TP`}
-                onClick={async () => {
-                  setScalingBusy(true);
-                  try {
-                    await onScaleIn(pos.id, 2);
-                  } finally {
-                    setScalingBusy(false);
-                  }
-                }}
-                className="flex h-5 items-center rounded bg-accent/15 px-1.5 text-[11px] font-semibold text-accent transition-colors hover:bg-accent/30 disabled:opacity-40"
+                title={`Preview adding +2 contracts (${formatUsd(pos.mark_price * (pos.contract_size || 1) * 2, { decimals: 0 })} notional) to ${pos.display_name}`}
+                onClick={() =>
+                  setPendingAction((prev) =>
+                    prev?.mode === 'scale' && prev.contracts === 2 ? null : { mode: 'scale', contracts: 2 }
+                  )
+                }
+                className={cn(
+                  'flex h-5 items-center rounded px-1.5 text-[11px] font-semibold transition-colors disabled:opacity-40',
+                  pendingAction?.mode === 'scale' && pendingAction.contracts === 2
+                    ? 'bg-accent text-bg font-bold shadow-sm'
+                    : 'bg-accent/15 text-accent hover:bg-accent/30'
+                )}
               >
                 +2x
               </button>
@@ -255,32 +265,36 @@ export const PriceChart: React.FC<Props> = ({
             <button
               type="button"
               disabled={scalingBusy}
-              title={`Open 1x LONG on ${chartData.snapshot.display_name} (${formatUsd(chartData.snapshot.price * (chartData.snapshot.contract_size || 1), { decimals: 0 })} notional)`}
-              onClick={async () => {
-                setScalingBusy(true);
-                try {
-                  await onOpenContracts(chartData.product_id, 'LONG', 1);
-                } finally {
-                  setScalingBusy(false);
-                }
-              }}
-              className="flex h-7 items-center gap-1 rounded-md border border-up/40 bg-up/10 px-2 text-xs font-semibold text-up transition-colors hover:bg-up/20 disabled:opacity-40"
+              title={`Preview opening 1x LONG on ${chartData.snapshot.display_name} (${formatUsd(chartData.snapshot.price * (chartData.snapshot.contract_size || 1), { decimals: 0 })} notional)`}
+              onClick={() =>
+                setPendingAction((prev) =>
+                  prev?.mode === 'open' && prev.side === 'LONG' ? null : { mode: 'open', side: 'LONG', contracts: 1 }
+                )
+              }
+              className={cn(
+                'flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-semibold transition-colors disabled:opacity-40',
+                pendingAction?.mode === 'open' && pendingAction.side === 'LONG'
+                  ? 'border-up bg-up text-bg font-bold shadow-sm'
+                  : 'border-up/40 bg-up/10 text-up hover:bg-up/20'
+              )}
             >
               <span>+1x Long</span>
             </button>
             <button
               type="button"
               disabled={scalingBusy}
-              title={`Open 1x SHORT on ${chartData.snapshot.display_name} (${formatUsd(chartData.snapshot.price * (chartData.snapshot.contract_size || 1), { decimals: 0 })} notional)`}
-              onClick={async () => {
-                setScalingBusy(true);
-                try {
-                  await onOpenContracts(chartData.product_id, 'SHORT', 1);
-                } finally {
-                  setScalingBusy(false);
-                }
-              }}
-              className="flex h-7 items-center gap-1 rounded-md border border-down/40 bg-down/10 px-2 text-xs font-semibold text-down transition-colors hover:bg-down/20 disabled:opacity-40"
+              title={`Preview opening 1x SHORT on ${chartData.snapshot.display_name} (${formatUsd(chartData.snapshot.price * (chartData.snapshot.contract_size || 1), { decimals: 0 })} notional)`}
+              onClick={() =>
+                setPendingAction((prev) =>
+                  prev?.mode === 'open' && prev.side === 'SHORT' ? null : { mode: 'open', side: 'SHORT', contracts: 1 }
+                )
+              }
+              className={cn(
+                'flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-semibold transition-colors disabled:opacity-40',
+                pendingAction?.mode === 'open' && pendingAction.side === 'SHORT'
+                  ? 'border-down bg-down text-bg font-bold shadow-sm'
+                  : 'border-down/40 bg-down/10 text-down hover:bg-down/20'
+              )}
             >
               <span>+1x Short</span>
             </button>
@@ -581,6 +595,178 @@ export const PriceChart: React.FC<Props> = ({
         </div>
         {toolbar}
       </header>
+
+      {pendingAction &&
+        (() => {
+          if (pendingAction.mode === 'scale' && pos && onScaleIn) {
+            const addC = pendingAction.contracts;
+            const csize = pos.contract_size || chartData.snapshot.contract_size || 1;
+            const oldC = pos.contracts || 1;
+            const oldQty = pos.base_quantity || oldC * csize;
+            const addQty = addC * csize;
+            const newC = oldC + addC;
+            const newQty = oldQty + addQty;
+            const px = chartData.snapshot.price || pos.mark_price;
+            const addNotional = addQty * px;
+            const lev = pos.leverage || 4;
+            const addMargin = addNotional / lev;
+            const addFee = addNotional * 0.0011;
+            const newEntry = (pos.entry_price * oldQty + px * addQty) / newQty;
+            const slDistPct =
+              pos.stop_loss > 0 && pos.entry_price > 0
+                ? Math.abs(pos.entry_price - pos.stop_loss) / pos.entry_price
+                : 0.0125;
+            const tpDistPct =
+              pos.take_profit > 0 && pos.entry_price > 0
+                ? Math.abs(pos.take_profit - pos.entry_price) / pos.entry_price
+                : 0.022;
+            const newSl = pos.side === 'LONG' ? newEntry * (1 - slDistPct) : newEntry * (1 + slDistPct);
+            const newTp = pos.side === 'LONG' ? newEntry * (1 + tpDistPct) : newEntry * (1 - tpDistPct);
+            const newSlNetUsd =
+              (pos.side === 'LONG' ? (newSl - newEntry) * newQty : (newEntry - newSl) * newQty) -
+              (newEntry + newSl) * newQty * 0.0011;
+            const newTpNetUsd =
+              (pos.side === 'LONG' ? (newTp - newEntry) * newQty : (newEntry - newTp) * newQty) -
+              (newEntry + newTp) * newQty * 0.0011;
+
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-accent/35 bg-accent/[0.08] px-3 py-2 text-xs sm:px-4">
+                <div className="num flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="font-semibold text-accent">
+                    Confirm Scale-In (+{addC}x {pos.side} @ {formatPrice(px)}):
+                  </span>
+                  <span className="text-fg-2">
+                    Size <strong className="text-fg">{oldC}x → {newC}x</strong>{' '}
+                    <span className="text-fg-3">
+                      (+{formatUsd(addNotional, { decimals: 0 })} notional · +{formatUsd(addMargin, { decimals: 0 })} margin · {formatUsd(addFee)} fee)
+                    </span>
+                  </span>
+                  <span className="text-fg-2">
+                    Avg Entry <strong className="text-fg">{formatPrice(pos.entry_price)} → {formatPrice(newEntry)}</strong>
+                  </span>
+                  <span className="text-down">
+                    New Stop <strong className="font-semibold">{formatPrice(newSl)}</strong>{' '}
+                    <span>({formatUsd(newSlNetUsd, { sign: true })})</span>
+                  </span>
+                  <span className="text-up">
+                    New Target <strong className="font-semibold">{formatPrice(newTp)}</strong>{' '}
+                    <span>({formatUsd(newTpNetUsd, { sign: true })})</span>
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={scalingBusy}
+                    onClick={async () => {
+                      setScalingBusy(true);
+                      try {
+                        await onScaleIn(pos.id, addC);
+                        setPendingAction(null);
+                      } finally {
+                        setScalingBusy(false);
+                      }
+                    }}
+                    className="rounded border border-accent bg-accent px-2.5 py-1 text-xs font-semibold text-bg transition-opacity hover:opacity-90 disabled:opacity-40"
+                  >
+                    {scalingBusy ? 'Submitting…' : `Confirm +${addC}x`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={scalingBusy}
+                    onClick={() => setPendingAction(null)}
+                    className="rounded border border-line bg-bg-2 px-2 py-1 text-xs text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          if (pendingAction.mode === 'open' && onOpenContracts) {
+            const addC = pendingAction.contracts;
+            const side = pendingAction.side;
+            const snap = chartData.snapshot;
+            const csize = snap.contract_size || 1;
+            const px = snap.price;
+            const qty = addC * csize;
+            const notional = qty * px;
+            const lev = 4;
+            const margin = notional / lev;
+            const fee = notional * 0.0011;
+            const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'SLR', 'GOL', 'PAU', 'OIL', 'COP', 'NAT'].some(
+              (k) => snap.product_id.startsWith(k)
+            );
+            const slPct = isMacro ? 0.0125 : 0.0165;
+            const tpPct = isMacro ? 0.022 : 0.0285;
+            const slPx = side === 'LONG' ? px * (1 - slPct) : px * (1 + slPct);
+            const tpPx = side === 'LONG' ? px * (1 + tpPct) : px * (1 - tpPct);
+            const slNetUsd = -notional * slPct - fee * 2;
+            const tpNetUsd = notional * tpPct - fee * 2;
+
+            return (
+              <div
+                className={cn(
+                  'flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-xs sm:px-4',
+                  side === 'LONG' ? 'border-up/35 bg-up/[0.08]' : 'border-down/35 bg-down/[0.08]'
+                )}
+              >
+                <div className="num flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className={cn('font-semibold', side === 'LONG' ? 'text-up' : 'text-down')}>
+                    Confirm New {addC}x {side} {snap.display_name} @ {formatPrice(px)}:
+                  </span>
+                  <span className="text-fg-2">
+                    Notional <strong className="text-fg">{formatUsd(notional, { decimals: 0 })}</strong>{' '}
+                    <span className="text-fg-3">
+                      ({formatUsd(margin, { decimals: 0 })} margin @ {lev}x · {formatUsd(fee)} fee)
+                    </span>
+                  </span>
+                  <span className="text-down">
+                    Stop (-{(slPct * 100).toFixed(2)}%){' '}
+                    <strong className="font-semibold">{formatPrice(slPx)}</strong>{' '}
+                    <span>({formatUsd(slNetUsd, { sign: true })})</span>
+                  </span>
+                  <span className="text-up">
+                    Target (+{(tpPct * 100).toFixed(2)}%){' '}
+                    <strong className="font-semibold">{formatPrice(tpPx)}</strong>{' '}
+                    <span>({formatUsd(tpNetUsd, { sign: true })})</span>
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={scalingBusy}
+                    onClick={async () => {
+                      setScalingBusy(true);
+                      try {
+                        await onOpenContracts(chartData.product_id, side, addC);
+                        setPendingAction(null);
+                      } finally {
+                        setScalingBusy(false);
+                      }
+                    }}
+                    className={cn(
+                      'rounded px-2.5 py-1 text-xs font-semibold text-bg transition-opacity hover:opacity-90 disabled:opacity-40',
+                      side === 'LONG' ? 'bg-up' : 'bg-down'
+                    )}
+                  >
+                    {scalingBusy ? 'Submitting…' : `Confirm ${addC}x ${side === 'LONG' ? 'Long' : 'Short'}`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={scalingBusy}
+                    onClick={() => setPendingAction(null)}
+                    className="rounded border border-line bg-bg-2 px-2 py-1 text-xs text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          return null;
+        })()}
 
       <svg
         ref={svgRef}

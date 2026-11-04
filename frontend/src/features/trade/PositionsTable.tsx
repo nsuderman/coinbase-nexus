@@ -28,6 +28,7 @@ export const PositionsTable: React.FC<{
   const now = useNow(5000);
   const [confirmFlatten, setConfirmFlatten] = useState(false);
   const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null);
+  const [confirmScaleId, setConfirmScaleId] = useState<string | null>(null);
   const [confirmCancelOrderId, setConfirmCancelOrderId] = useState<string | null>(null);
   const [coolOnCancel, setCoolOnCancel] = useState(true);
   const positions = nexus.portfolio?.positions ?? [];
@@ -503,12 +504,52 @@ export const PositionsTable: React.FC<{
                               Cancel
                             </Button>
                           </div>
+                        ) : confirmScaleId === p.id ? (
+                          (() => {
+                            const csize = p.contract_size || 1;
+                            const oldC = p.contracts || 1;
+                            const oldQty = p.base_quantity || oldC * csize;
+                            const addNotional = csize * p.mark_price;
+                            const addMargin = addNotional / (p.leverage || 4);
+                            const newAvg = (p.entry_price * oldQty + p.mark_price * csize) / (oldQty + csize);
+                            const slDistPct =
+                              p.stop_loss > 0 && p.entry_price > 0
+                                ? Math.abs(p.entry_price - p.stop_loss) / p.entry_price
+                                : 0.0125;
+                            const newSl =
+                              p.side === 'LONG' ? newAvg * (1 - slDistPct) : newAvg * (1 + slDistPct);
+                            return (
+                              <div className="flex items-center gap-1.5">
+                                <span className="num text-[10px] text-fg-2">
+                                  {oldC}x→{oldC + 1}x · Avg <strong className="text-fg">{formatPrice(newAvg)}</strong> · SL{' '}
+                                  <strong className="text-down">{formatPrice(newSl)}</strong> · +{formatUsd(addMargin, { decimals: 0 })}m
+                                </span>
+                                <Button
+                                  size="xs"
+                                  variant="secondary"
+                                  onClick={() => {
+                                    setConfirmScaleId(null);
+                                    nexus.scaleInPosition(p.id, 1);
+                                  }}
+                                  className="border-accent/50 bg-accent/15 text-accent hover:bg-accent/25"
+                                >
+                                  Confirm +1x
+                                </Button>
+                                <Button size="xs" variant="ghost" onClick={() => setConfirmScaleId(null)}>
+                                  Cancel
+                                </Button>
+                              </div>
+                            );
+                          })()
                         ) : (
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
-                              title={`Add +1 contract (${formatUsd(p.mark_price * (p.contract_size || 1), { decimals: 0 })} notional) & update Entry/SL/TP`}
-                              onClick={() => nexus.scaleInPosition(p.id, 1)}
+                              title={`Preview adding +1 contract (${formatUsd(p.mark_price * (p.contract_size || 1), { decimals: 0 })} notional) & update Entry/SL/TP`}
+                              onClick={() => {
+                                setConfirmCloseId(null);
+                                setConfirmScaleId(p.id);
+                              }}
                               className="rounded border border-accent/40 bg-accent/15 px-2 py-1 text-[11px] font-semibold text-accent transition-colors hover:bg-accent/25"
                             >
                               +1x
@@ -517,6 +558,7 @@ export const PositionsTable: React.FC<{
                               label="Close position"
                               size="sm"
                               onClick={() => {
+                                setConfirmScaleId(null);
                                 setCoolOnCancel(true);
                                 setConfirmCloseId(p.id);
                               }}

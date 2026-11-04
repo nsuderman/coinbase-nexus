@@ -2463,21 +2463,21 @@ class AlgoTraderEngine:
             cand_z = float(cand.get("z_score") or 0.0)
             cand_vel_1h = float(cand.get("velocity_15m_pct") or 0.0)
             cand_vel_2h = float(cand.get("velocity_2h_pct") or 0.0)
-            # Multi-Timeframe Alignment + VCP vs Non-VCP Anti-Chase Gate:
-            # Confirmed VCP setups can break out up to 0.85% from EMA9 (Z <= 1.90, RSI 30-70).
-            # Non-VCP momentum setups must be within 0.72% of EMA9 (Z <= 1.65, RSI 32.5-67.5, Conviction >= 60, RVOL >= 1.20x).
+            # Multi-Timeframe Alignment + VCP vs Non-VCP Anti-Chase Gate (calibrated for 15m structural candles: 2.25h EMA9, 7.5h VWAP):
+            # Confirmed VCP setups can break out up to 1.35% from 15m EMA9 (Z <= 1.90, RSI 30-70).
+            # Non-VCP momentum setups must be within 1.15% of 15m EMA9 and 2.10% of 7.5h VWAP (Z <= 1.65, RSI 32.5-67.5, Conviction >= 60, RVOL >= 1.20x).
             cand_vwap_dev = abs(float(cand.get("vwap_dev_pct") or 0.0))
             cand_ema9_dist = abs(float(cand.get("ema9_dist_pct") or 0.0))
             req_conv_thresh = min_alpha if (is_vcp_cand or is_chop_scalp_cand) else max(60.0, min_alpha)
-            max_ema9_dist = 0.85 if is_vcp_cand else 0.72
-            max_vwap_dev = 1.85 if is_vcp_cand else 1.45
+            max_ema9_dist = 1.35 if is_vcp_cand else 1.15
+            max_vwap_dev = 2.40 if is_vcp_cand else 2.10
             max_entry_z = 1.90 if is_vcp_cand else 1.65
             max_entry_rsi = 70.0 if is_vcp_cand else 67.5
             min_entry_rsi = 30.0 if is_vcp_cand else 32.5
             exhausted = (
                 cand_vwap_dev > max_vwap_dev
                 or cand_ema9_dist > max_ema9_dist
-                or abs(cand_vel_2h) > 4.20
+                or abs(cand_vel_2h) > 4.50
                 or (
                     side == "LONG"
                     and (

@@ -633,30 +633,30 @@ class QuantEngine:
             and hmm_confidence >= 75.0
             and er_20 >= 0.28
             and relative_volume >= 1.35
-            and abs(vwap_dev_pct) <= 0.95
-            and abs(ema9_dist_pct) <= 0.42
-            and abs(vel_2h) <= 2.40
+            and abs(vwap_dev_pct) <= 2.10
+            and abs(ema9_dist_pct) <= 1.20
+            and abs(vel_2h) <= 4.50
         )
         in_bull_ema9_value_zone = (
             hmm_state == "BULL"
-            and -0.18 <= ema9_dist_pct <= 0.55
-            and 0.0 <= z_score <= 1.35
-            and 50.0 <= rsi_14 <= 66.5
+            and -0.25 <= ema9_dist_pct <= 0.95
+            and 0.0 <= z_score <= 1.55
+            and 50.0 <= rsi_14 <= 67.5
         )
         in_bear_ema9_value_zone = (
             hmm_state == "BEAR"
-            and -0.55 <= ema9_dist_pct <= 0.18
-            and -1.35 <= z_score <= 0.0
-            and 33.5 <= rsi_14 <= 50.0
+            and -0.95 <= ema9_dist_pct <= 0.25
+            and -1.55 <= z_score <= 0.0
+            and 32.5 <= rsi_14 <= 50.0
         )
         z_taper_ceil = 2.05 if is_high_rvol_breakout else 1.75
         if in_bull_ema9_value_zone:
-            f_zscore = _clamp(28.0 + (1.35 - abs_z) * 12.0 + (rsi_14 - 50.0) * 0.70)
+            f_zscore = _clamp(28.0 + (1.55 - abs_z) * 12.0 + (rsi_14 - 50.0) * 0.70)
         elif in_bear_ema9_value_zone:
-            f_zscore = _clamp(-(28.0 + (1.35 - abs_z) * 12.0) + (rsi_14 - 50.0) * 0.70)
+            f_zscore = _clamp(-(28.0 + (1.55 - abs_z) * 12.0) + (rsi_14 - 50.0) * 0.70)
         elif abs_z <= 1.25:
             raw_fz = z_score * 20.0 + (rsi_14 - 50.0) * 0.75
-            if abs(ema9_dist_pct) > 0.65:
+            if abs(ema9_dist_pct) > 1.20:
                 raw_fz *= 0.45
             f_zscore = _clamp(raw_fz)
         elif abs_z <= z_taper_ceil:

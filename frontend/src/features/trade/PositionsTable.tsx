@@ -309,7 +309,7 @@ export const PositionsTable: React.FC<{
                 const feeBeProg = bracketProgress(p.side, feeBePx, p.mark_price, p.stop_loss, p.take_profit).entry;
                 const aboveFeeBe =
                   p.side === 'LONG' ? p.mark_price >= feeBePx : p.mark_price <= feeBePx;
-                const tp1Pct = isChopScalp ? 0.0065 : isGold ? 0.005919 : isMacro ? 0.0075 : 0.0090;
+                const tp1Pct = isChopScalp ? 0.0065 : isGold ? 0.0095 : isMacro ? 0.0125 : 0.0165;
                 const defaultTp1Px =
                   isGold && p.side === 'LONG' && p.entry_price >= 3900 && p.entry_price <= 3955
                     ? 3960.0

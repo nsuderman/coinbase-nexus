@@ -436,9 +436,9 @@ class AlgoTraderEngine:
             elif is_gold_p and side == "LONG" and 3900.0 <= entry <= 3955.0:
                 tp1_trig = ((3960.0 - entry) / entry) * 100.0
             else:
-                tp1_trig = 0.592 if is_gold_p else (0.75 if is_macro_p else 0.90)
-            tp2_trig = 999999.0 if tp1_disabled else (1.50 if is_macro_p else 1.80)
-            tp3_trig = 999999.0 if tp1_disabled else (2.30 if is_macro_p else 2.80)
+                tp1_trig = 0.95 if is_gold_p else (1.25 if is_macro_p else 1.65)
+            tp2_trig = 999999.0 if tp1_disabled else (2.10 if is_macro_p else 2.75)
+            tp3_trig = 999999.0 if tp1_disabled else (2.90 if is_macro_p else 3.85)
 
             tp_stage = 0
             tp_frac = 0.0
@@ -877,9 +877,9 @@ class AlgoTraderEngine:
                 default_tp_cap = max(1.50 if is_macro_perp else 1.95, min(2.20 if is_macro_perp else 2.85, round(vcp_t1 * 1.35, 2)))
             else:
                 default_sl_cap = 1.25 if is_macro_perp else 1.65
-                default_tp_cap = 2.20 if is_macro_perp else 2.85
-            sl_pct = min(default_sl_cap, float(stop_loss_pct or self.config.get("stop_loss_pct") or default_sl_cap)) / 100.0
-            tp_pct = min(default_tp_cap, float(take_profit_pct or self.config.get("take_profit_pct") or default_tp_cap)) / 100.0
+                default_tp_cap = 2.90 if is_macro_perp else 3.85
+            sl_pct = min(default_sl_cap, float(stop_loss_pct or default_sl_cap)) / 100.0
+            tp_pct = min(default_tp_cap, float(take_profit_pct or default_tp_cap)) / 100.0
 
             if side == "LONG":
                 sl_price = round(price * (1.0 - sl_pct), 6)
@@ -1052,7 +1052,7 @@ class AlgoTraderEngine:
                 or str(meta.get("root_symbol") or "") in {"CHN", "TEK", "US5", "AIP", "DEF", "MC", "GOL", "PAU", "SLR", "COP", "CL", "NGS", "PLT", "PLD"}
             )
             default_sl_pct = 0.0125 if is_macro_perp else 0.0165
-            default_tp_pct = 0.0220 if is_macro_perp else 0.0285
+            default_tp_pct = 0.0290 if is_macro_perp else 0.0385
             sl_dist_pct = (
                 abs(old_entry - old_sl) / old_entry
                 if (old_sl > 0 and old_entry > 0 and ((side == "LONG" and old_sl < old_entry) or (side == "SHORT" and old_sl > old_entry)))
@@ -1893,9 +1893,9 @@ class AlgoTraderEngine:
                     tp_pct = 0.0125
                 else:
                     default_sl_cap = 1.25 if is_macro_perp else 1.65
-                    default_tp_cap = 2.20 if is_macro_perp else 2.85
-                    sl_pct = min(default_sl_cap, float(self.config.get("stop_loss_pct") or default_sl_cap)) / 100.0
-                    tp_pct = min(default_tp_cap, float(self.config.get("take_profit_pct") or default_tp_cap)) / 100.0
+                    default_tp_cap = 2.90 if is_macro_perp else 3.85
+                    sl_pct = default_sl_cap / 100.0
+                    tp_pct = default_tp_cap / 100.0
                 default_sl = round(entry_px * (1.0 - sl_pct if side == "LONG" else 1.0 + sl_pct), 6)
                 default_tp = round(entry_px * (1.0 + tp_pct if side == "LONG" else 1.0 - tp_pct), 6)
                 has_prev_same_side = bool(prev and prev.get("side") == side)
@@ -3077,7 +3077,7 @@ class AlgoTraderEngine:
                             side=act,
                             leverage=float(last_dec.get("recommended_leverage") or 4.0),
                             stop_loss_pct=None if cur_is_vcp else min(1.65, max(0.85, float(last_dec.get("stop_loss_pct") or 1.50))),
-                            take_profit_pct=None if cur_is_vcp else min(2.85, max(1.80, float(last_dec.get("take_profit_pct") or 2.60))),
+                            take_profit_pct=None if cur_is_vcp else min(3.85, max(2.60, float(last_dec.get("take_profit_pct") or 3.60))),
                             strategy_id=spark_strat_label,
                             rationale=f"[DGX Spark {conv:.0f}%] {last_dec['thesis']}",
                             spark_conviction=conv,

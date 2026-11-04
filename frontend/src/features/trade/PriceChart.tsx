@@ -595,7 +595,7 @@ export const PriceChart: React.FC<Props> = ({
               pos.side === 'LONG' ? pos.mark_price >= feeBePx : pos.mark_price <= feeBePx;
             const slAboveFeeBe =
               pos.side === 'LONG' ? pos.stop_loss >= feeBePx : pos.stop_loss <= feeBePx;
-            const tp1Pct = isChopScalp ? 0.0065 : isGold ? 0.005919 : isMacro ? 0.0075 : 0.0090;
+            const tp1Pct = isChopScalp ? 0.0065 : isGold ? 0.0095 : isMacro ? 0.0125 : 0.0165;
             const defaultTp1Px =
               isGold && pos.side === 'LONG' && pos.entry_price >= 3900 && pos.entry_price <= 3955
                 ? 3960.0
@@ -724,7 +724,7 @@ export const PriceChart: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        const defTp = pos.side === 'LONG' ? pos.entry_price * (1 + (isMacro ? 0.022 : 0.0285)) : pos.entry_price * (1 - (isMacro ? 0.022 : 0.0285));
+                        const defTp = pos.side === 'LONG' ? pos.entry_price * (1 + (isMacro ? 0.029 : 0.0385)) : pos.entry_price * (1 - (isMacro ? 0.029 : 0.0385));
                         const r = roundBracketPrice(defTp, pos.entry_price);
                         setPendingBracket({
                           field: 'tp2',
@@ -792,7 +792,7 @@ export const PriceChart: React.FC<Props> = ({
               pos.product_id.startsWith(k)
             );
             const isChopScalp = pos.strategy_id === 'CHOP_RANGE_SCALP';
-            const defTp1Pct = isChopScalp ? 0.0065 : isGold ? 0.005919 : isMacro ? 0.0075 : 0.009;
+            const defTp1Pct = isChopScalp ? 0.0065 : isGold ? 0.0095 : isMacro ? 0.0125 : 0.0165;
             const oldTp1 =
               pos.tp1_price && pos.tp1_price > 0
                 ? pos.tp1_price
@@ -955,7 +955,7 @@ export const PriceChart: React.FC<Props> = ({
               (k) => snap.product_id.startsWith(k)
             );
             const slPct = isMacro ? 0.0125 : 0.0165;
-            const tpPct = isMacro ? 0.022 : 0.0285;
+            const tpPct = isMacro ? 0.029 : 0.0385;
             const slPx = side === 'LONG' ? px * (1 - slPct) : px * (1 + slPct);
             const tpPx = side === 'LONG' ? px * (1 + tpPct) : px * (1 - tpPct);
             const slNetUsd = -notional * slPct - rtFee;
@@ -1543,7 +1543,7 @@ export const PriceChart: React.FC<Props> = ({
                 : pos.entry_price;
             const aboveFeeBe =
               pos.side === 'LONG' ? pos.mark_price >= feeBePx : pos.mark_price <= feeBePx;
-            const tp1Pct = isChopScalp ? 0.0065 : isGold ? 0.005919 : isMacro ? 0.0075 : 0.0090;
+            const tp1Pct = isChopScalp ? 0.0065 : isGold ? 0.0095 : isMacro ? 0.0125 : 0.0165;
             const defaultTp1Px =
               isGold && pos.side === 'LONG' && pos.entry_price >= 3900 && pos.entry_price <= 3955
                 ? 3960.0
@@ -1646,7 +1646,7 @@ export const PriceChart: React.FC<Props> = ({
                   pos.product_id.startsWith(k)
                 );
                 const isChopScalp = pos.strategy_id === 'CHOP_RANGE_SCALP';
-                const tp1Pct = isChopScalp ? 0.0065 : isGold ? 0.005919 : isMacro ? 0.0075 : 0.0090;
+                const tp1Pct = isChopScalp ? 0.0065 : isGold ? 0.0095 : isMacro ? 0.0125 : 0.0165;
                 const defaultTp1Px =
                   isGold && pos.side === 'LONG' && pos.entry_price >= 3900 && pos.entry_price <= 3955
                     ? 3960.0

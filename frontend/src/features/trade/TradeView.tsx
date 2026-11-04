@@ -31,33 +31,48 @@ export const TradeView: React.FC<{ nexus: Nexus; onAskAbout: (pid: string) => vo
               p.product_id.split('-')[0];
             const up = p.unrealized_pnl >= 0;
             return (
-              <button
+              <div
                 key={p.id}
-                type="button"
-                onClick={() => nexus.selectProduct(p.product_id)}
                 className={cn(
-                  'flex items-center gap-2 rounded-md border px-2.5 py-1 text-xs transition-colors',
+                  'flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors',
                   active
                     ? 'border-amber-400/60 bg-amber-400/15 text-fg shadow-sm'
                     : 'border-line bg-panel/80 text-fg-2 hover:border-line-strong hover:bg-hover'
                 )}
               >
-                <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400" />
-                <CoinMark symbol={root} size={18} />
-                <span className="font-medium text-fg">{p.display_name}</span>
-                <span
-                  className={cn(
-                    'rounded px-1 py-0.5 text-[10px] font-semibold',
-                    p.side === 'LONG' ? 'bg-up/15 text-up' : 'bg-down/15 text-down'
-                  )}
+                <button
+                  type="button"
+                  onClick={() => nexus.selectProduct(p.product_id)}
+                  className="flex items-center gap-2 text-left"
                 >
-                  {p.side} {p.leverage}x
-                </span>
-                <span className="num text-fg-3">{formatPrice(p.mark_price)}</span>
-                <span className={cn('num font-semibold', up ? 'text-up' : 'text-down')}>
-                  {formatUsd(p.unrealized_pnl, { sign: true })} ({formatPct(p.unrealized_pnl_pct)})
-                </span>
-              </button>
+                  <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400" />
+                  <CoinMark symbol={root} size={18} />
+                  <span className="font-medium text-fg">{p.display_name}</span>
+                  <span
+                    className={cn(
+                      'rounded px-1 py-0.5 text-[10px] font-semibold',
+                      p.side === 'LONG' ? 'bg-up/15 text-up' : 'bg-down/15 text-down'
+                    )}
+                  >
+                    {p.contracts ? `${p.contracts}x ` : ''}{p.side} {p.leverage}x
+                  </span>
+                  <span className="num text-fg-3">{formatPrice(p.mark_price)}</span>
+                  <span className={cn('num font-semibold', up ? 'text-up' : 'text-down')}>
+                    {formatUsd(p.unrealized_pnl, { sign: true })} ({formatPct(p.unrealized_pnl_pct)})
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    nexus.scaleInPosition(p.id, 1);
+                  }}
+                  title={`Add +1 contract to ${p.display_name} (${formatUsd(p.mark_price * (p.contract_size || 1), { decimals: 0 })} notional) & update Entry/SL/TP`}
+                  className="ml-0.5 rounded border border-accent/40 bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent transition-colors hover:bg-accent/25"
+                >
+                  +1x
+                </button>
+              </div>
             );
           })}
         </div>
@@ -70,6 +85,15 @@ export const TradeView: React.FC<{ nexus: Nexus; onAskAbout: (pid: string) => vo
             timeframe={nexus.timeframe}
             onTimeframe={nexus.setTimeframe}
             positions={nexus.portfolio?.positions ?? []}
+            onScaleIn={nexus.scaleInPosition}
+            onOpenContracts={(pid, side, contracts) => {
+              const s = nexus.scanner.find((x) => x.product_id === pid) ?? nexus.chartData?.snapshot;
+              const unitNotional = (s?.price || 0) * (s?.contract_size || 1);
+              return nexus.openOrder(pid, side, {
+                notional_usd: unitNotional > 0 ? unitNotional * contracts : undefined,
+                rationale: `Manual Chart +${contracts}x ${side} Setup`,
+              });
+            }}
           />
           <PositionsTable nexus={nexus} />
         </div>

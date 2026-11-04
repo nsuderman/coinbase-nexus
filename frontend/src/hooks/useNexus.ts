@@ -626,6 +626,30 @@ export function useNexus(enabled: boolean) {
     [toast]
   );
 
+  const scaleInPosition = useCallback(
+    async (posId: string, contracts = 1) => {
+      try {
+        const { ok, data } = await postJson(`/api/orders/scale-in/${posId}`, { contracts });
+        if (!ok) {
+          toast(`Scale-in rejected — ${data.detail || 'unknown error'}`, 'down');
+          return;
+        }
+        if (data.portfolio) setPortfolio(data.portfolio);
+        if (Array.isArray(data.trades)) setTrades(data.trades);
+        const p = data.position;
+        if (p) {
+          toast(
+            `Added +${contracts}x on ${p.display_name} (Now ${p.contracts}x · Avg $${Number(p.entry_price).toFixed(4)})`,
+            'up'
+          );
+        }
+      } catch (e: any) {
+        toast(`Scale-in failed — ${e.message}`, 'down');
+      }
+    },
+    [toast]
+  );
+
   const cancelOrder = useCallback(
     async (orderId: string, cooldown = true) => {
       const { ok, data } = await postJson(`/api/orders/cancel/${orderId}`, { cooldown });
@@ -730,6 +754,7 @@ export function useNexus(enabled: boolean) {
     setTimeframe,
     openOrder,
     closePosition,
+    scaleInPosition,
     cancelOrder,
     reversePosition,
     flattenAll,

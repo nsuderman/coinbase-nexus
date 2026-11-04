@@ -433,6 +433,35 @@ async def api_close_order(
     }
 
 
+class ScaleInOrderRequest(BaseModel):
+    contracts: float = 1.0
+
+
+@app.post("/api/orders/scale-in/{pos_id}")
+async def api_scale_in_order(
+    pos_id: str,
+    body: ScaleInOrderRequest | None = None,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    try:
+        contracts = float(body.contracts if body else 1.0)
+        pos = await algo_trader.add_contracts_to_position(
+            pos_id=pos_id,
+            contracts_to_add=contracts,
+            user_email=user.email,
+        )
+        if algo_trader.config.get("trading_mode") == "LIVE":
+            await algo_trader.sync_live_cfm_positions()
+        return {
+            "ok": True,
+            "position": pos,
+            "portfolio": algo_trader.get_portfolio_summary(),
+            "trades": list_trades(60),
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/orders/reverse/{pos_id}")
 async def api_reverse_order(
     pos_id: str,

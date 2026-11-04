@@ -504,17 +504,27 @@ export const PositionsTable: React.FC<{
                             </Button>
                           </div>
                         ) : (
-                          <IconButton
-                            label="Close position"
-                            size="sm"
-                            onClick={() => {
-                              setCoolOnCancel(true);
-                              setConfirmCloseId(p.id);
-                            }}
-                            className="hover:text-down"
-                          >
-                            <X />
-                          </IconButton>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              title={`Add +1 contract (${formatUsd(p.mark_price * (p.contract_size || 1), { decimals: 0 })} notional) & update Entry/SL/TP`}
+                              onClick={() => nexus.scaleInPosition(p.id, 1)}
+                              className="rounded border border-accent/40 bg-accent/15 px-2 py-1 text-[11px] font-semibold text-accent transition-colors hover:bg-accent/25"
+                            >
+                              +1x
+                            </button>
+                            <IconButton
+                              label="Close position"
+                              size="sm"
+                              onClick={() => {
+                                setCoolOnCancel(true);
+                                setConfirmCloseId(p.id);
+                              }}
+                              className="hover:text-down"
+                            >
+                              <X />
+                            </IconButton>
+                          </div>
                         )}
                       </div>
                     </td>

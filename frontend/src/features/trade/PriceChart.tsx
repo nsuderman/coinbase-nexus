@@ -27,9 +27,18 @@ interface Props {
   timeframe: Timeframe;
   onTimeframe: (tf: Timeframe) => void;
   positions: Position[];
+  onScaleIn?: (posId: string, contracts: number) => Promise<void>;
+  onOpenContracts?: (productId: string, side: 'LONG' | 'SHORT', contracts: number) => Promise<void>;
 }
 
-export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe, positions }) => {
+export const PriceChart: React.FC<Props> = ({
+  chartData,
+  timeframe,
+  onTimeframe,
+  positions,
+  onScaleIn,
+  onOpenContracts,
+}) => {
   const { ref, width } = useMeasuredWidth(900);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [style, setStyle] = useState<'candles' | 'line'>('candles');
@@ -44,6 +53,7 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
   const [panOffset, setPanOffset] = useState<number>(0);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [fitBracket, setFitBracket] = useState<boolean>(true);
+  const [scalingBusy, setScalingBusy] = useState<boolean>(false);
   const dragRef = useRef<{ startX: number; startOffset: number; step: number } | null>(null);
   const nowMs = useNow(1000);
   const candleCountdown = useMemo(() => {
@@ -183,20 +193,99 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
           { value: 'line', label: 'Line' },
         ]}
       />
-      {pos && (
-        <button
-          type="button"
-          title="Toggle scaling the vertical Y-axis to fit Entry, Stop-Loss, and Take-Profit target lines"
-          onClick={() => setFitBracket((v) => !v)}
-          className={cn(
-            'flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors',
-            fitBracket
-              ? 'border-up/40 bg-up/10 text-up hover:bg-up/15'
-              : 'border-line text-fg-2 hover:border-line-strong hover:text-fg'
+      {pos ? (
+        <div className="flex items-center gap-1">
+          {onScaleIn && (
+            <div className="flex items-center gap-1 rounded-md border border-accent/40 bg-accent/10 px-1.5 py-0.5">
+              <span className="num px-1 text-[11px] font-semibold text-fg">
+                {pos.contracts ? `${pos.contracts}x` : formatUsd(pos.notional_usd, { decimals: 0 })}
+              </span>
+              <button
+                type="button"
+                disabled={scalingBusy}
+                title={`Add +1 contract (${formatUsd(pos.mark_price * (pos.contract_size || 1), { decimals: 0 })} notional) to ${pos.display_name} and update Entry/SL/TP`}
+                onClick={async () => {
+                  setScalingBusy(true);
+                  try {
+                    await onScaleIn(pos.id, 1);
+                  } finally {
+                    setScalingBusy(false);
+                  }
+                }}
+                className="flex h-5 items-center rounded bg-accent/25 px-1.5 text-[11px] font-semibold text-accent transition-colors hover:bg-accent/40 disabled:opacity-40"
+              >
+                {scalingBusy ? '…' : '+1x'}
+              </button>
+              <button
+                type="button"
+                disabled={scalingBusy}
+                title={`Add +2 contracts (${formatUsd(pos.mark_price * (pos.contract_size || 1) * 2, { decimals: 0 })} notional) to ${pos.display_name} and update Entry/SL/TP`}
+                onClick={async () => {
+                  setScalingBusy(true);
+                  try {
+                    await onScaleIn(pos.id, 2);
+                  } finally {
+                    setScalingBusy(false);
+                  }
+                }}
+                className="flex h-5 items-center rounded bg-accent/15 px-1.5 text-[11px] font-semibold text-accent transition-colors hover:bg-accent/30 disabled:opacity-40"
+              >
+                +2x
+              </button>
+            </div>
           )}
-        >
-          <span>SL/TP Fit</span>
-        </button>
+          <button
+            type="button"
+            title="Toggle scaling the vertical Y-axis to fit Entry, Stop-Loss, and Take-Profit target lines"
+            onClick={() => setFitBracket((v) => !v)}
+            className={cn(
+              'flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors',
+              fitBracket
+                ? 'border-up/40 bg-up/10 text-up hover:bg-up/15'
+                : 'border-line text-fg-2 hover:border-line-strong hover:text-fg'
+            )}
+          >
+            <span>SL/TP Fit</span>
+          </button>
+        </div>
+      ) : (
+        onOpenContracts &&
+        chartData && (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={scalingBusy}
+              title={`Open 1x LONG on ${chartData.snapshot.display_name} (${formatUsd(chartData.snapshot.price * (chartData.snapshot.contract_size || 1), { decimals: 0 })} notional)`}
+              onClick={async () => {
+                setScalingBusy(true);
+                try {
+                  await onOpenContracts(chartData.product_id, 'LONG', 1);
+                } finally {
+                  setScalingBusy(false);
+                }
+              }}
+              className="flex h-7 items-center gap-1 rounded-md border border-up/40 bg-up/10 px-2 text-xs font-semibold text-up transition-colors hover:bg-up/20 disabled:opacity-40"
+            >
+              <span>+1x Long</span>
+            </button>
+            <button
+              type="button"
+              disabled={scalingBusy}
+              title={`Open 1x SHORT on ${chartData.snapshot.display_name} (${formatUsd(chartData.snapshot.price * (chartData.snapshot.contract_size || 1), { decimals: 0 })} notional)`}
+              onClick={async () => {
+                setScalingBusy(true);
+                try {
+                  await onOpenContracts(chartData.product_id, 'SHORT', 1);
+                } finally {
+                  setScalingBusy(false);
+                }
+              }}
+              className="flex h-7 items-center gap-1 rounded-md border border-down/40 bg-down/10 px-2 text-xs font-semibold text-down transition-colors hover:bg-down/20 disabled:opacity-40"
+            >
+              <span>+1x Short</span>
+            </button>
+          </div>
+        )
       )}
       <Popover
         align="right"

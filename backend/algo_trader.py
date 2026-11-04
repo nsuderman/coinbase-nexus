@@ -960,6 +960,171 @@ class AlgoTraderEngine:
             )
             return pos
 
+    async def add_contracts_to_position(
+        self,
+        pos_id: str,
+        contracts_to_add: float = 1.0,
+        user_email: str = "manual",
+    ) -> dict[str, Any]:
+        """Manually add +N contracts to an existing open position and update Entry, Stop-Loss, Take-Profit, and PnL."""
+        async with self._lock:
+            positions = list_positions()
+            pos = next((p for p in positions if p["id"] == pos_id), None)
+            if not pos:
+                raise RuntimeError("Position not found or already closed.")
+
+            pid = pos["product_id"]
+            meta = INSTRUMENT_MAP[pid]
+            tk = market_hub.tickers.get(pid, {})
+            side = pos["side"]
+            price = float(tk.get("price") or pos["mark_price"] or 0.0)
+            if price <= 0:
+                raise RuntimeError(f"No live mark price available for {pid}.")
+
+            old_entry = float(pos["entry_price"])
+            old_qty = float(pos["base_quantity"])
+            old_contracts = float(pos["contracts"] or 1.0)
+            old_margin = float(pos["margin_used_usd"])
+            old_sl = float(pos.get("stop_loss") or 0.0)
+            old_tp = float(pos.get("take_profit") or 0.0)
+            eff_lev = float(pos["leverage"] or 1.0)
+            csize = float(pos["contract_size"] or meta.get("contract_size") or 1.0)
+
+            if pos["contract_type"] == "PERP_FUTURE":
+                add_contracts = max(1.0, float(round(contracts_to_add)))
+                add_qty = add_contracts * csize
+            else:
+                add_contracts = max(0.0001, float(contracts_to_add))
+                add_qty = round(old_qty * add_contracts, 6)
+
+            add_notional = add_qty * price
+            add_margin = add_notional / eff_lev
+            fee_rate = self._taker_fee_rate(pos["contract_type"])
+            add_fee = round(add_notional * fee_rate, 2)
+
+            port = get_kv("portfolio") or {}
+            if float(port.get("cash_balance") or 0.0) < (add_margin + add_fee):
+                raise RuntimeError(
+                    f"Insufficient available margin (${float(port.get('cash_balance') or 0.0):.2f}) to add +{int(add_contracts)}x {meta['display_name']} (${add_margin + add_fee:.2f} required)."
+                )
+
+            venue = "PAPER_SIM"
+            if self.config.get("trading_mode") == "LIVE" and settings.coinbase_configured:
+                order_side = "BUY" if side == "LONG" else "SELL"
+                live_res = await market_hub.place_live_coinbase_order(
+                    product_id=pid,
+                    side=order_side,
+                    base_size=add_contracts if pos["contract_type"] == "PERP_FUTURE" else add_qty,
+                    post_only=False,
+                    limit_price=price,
+                )
+                if not live_res.get("success"):
+                    err_msg = (
+                        (live_res.get("error_response") or {}).get("message")
+                        or (live_res.get("error_response") or {}).get("error")
+                        or live_res.get("error")
+                        or "Coinbase order rejected"
+                    )
+                    raise RuntimeError(f"Coinbase CFM rejected scale-in: {err_msg}")
+                venue = "COINBASE_LIVE"
+
+            new_qty = round(old_qty + add_qty, 6)
+            new_contracts = round(old_contracts + add_contracts, 4)
+            new_entry = round(((old_entry * old_qty) + (price * add_qty)) / new_qty, 6)
+            new_margin = round(old_margin + add_margin, 2)
+            prev_entry_fee = float(pos.get("entry_fee_usd") or round(old_entry * old_qty * fee_rate, 2))
+            total_entry_fee = round(prev_entry_fee + add_fee, 2)
+            exit_fee_est = round(price * new_qty * fee_rate, 2)
+            gross_upnl = ((price - new_entry) if side == "LONG" else (new_entry - price)) * new_qty
+
+            is_macro_perp = (
+                float(meta.get("max_leverage") or 5.0) >= 12.0
+                or str(meta.get("root_symbol") or "") in {"CHN", "TEK", "US5", "AIP", "DEF", "MC", "GOL", "PAU", "SLR", "COP", "CL", "NGS", "PLT", "PLD"}
+            )
+            default_sl_pct = 0.0125 if is_macro_perp else 0.0165
+            default_tp_pct = 0.0220 if is_macro_perp else 0.0285
+            sl_dist_pct = (
+                abs(old_entry - old_sl) / old_entry
+                if (old_sl > 0 and old_entry > 0 and ((side == "LONG" and old_sl < old_entry) or (side == "SHORT" and old_sl > old_entry)))
+                else default_sl_pct
+            )
+            tp_dist_pct = (
+                abs(old_tp - old_entry) / old_entry
+                if (old_tp > 0 and old_entry > 0)
+                else default_tp_pct
+            )
+            if side == "LONG":
+                new_sl = round(new_entry * (1.0 - sl_dist_pct), 6)
+                new_tp = round(new_entry * (1.0 + tp_dist_pct), 6)
+            else:
+                new_sl = round(new_entry * (1.0 + sl_dist_pct), 6)
+                new_tp = round(new_entry * (1.0 - tp_dist_pct), 6)
+
+            pos["entry_price"] = new_entry
+            pos["contracts"] = new_contracts
+            pos["base_quantity"] = new_qty
+            pos["margin_used_usd"] = new_margin
+            pos["mark_price"] = price
+            pos["notional_usd"] = round(price * new_qty, 2)
+            pos["entry_fee_usd"] = total_entry_fee
+            pos["round_trip_fee_usd"] = round(total_entry_fee + exit_fee_est, 2)
+            pos["gross_unrealized_pnl"] = round(gross_upnl, 2)
+            pos["unrealized_pnl"] = round(gross_upnl - total_entry_fee - exit_fee_est, 2)
+            pos["unrealized_pnl_pct"] = round((pos["unrealized_pnl"] / new_margin) * 100.0, 2) if new_margin > 0 else 0.0
+            pos["stop_loss"] = new_sl
+            pos["take_profit"] = new_tp
+            pos["updated_at"] = time.time()
+            upsert_position(pos)
+
+            port["cash_balance"] = round(float(port.get("cash_balance") or 0.0) - add_margin - add_fee, 2)
+            port["total_fees"] = round(float(port.get("total_fees") or 0.0) + add_fee, 2)
+            set_kv("portfolio", port)
+
+            now = time.time()
+            snap = quant_engine.snapshots.get(pid, {})
+            reason = f"Manual Pyramid Add-On (+{int(add_contracts)}x @ ${price:.4g} -> {int(new_contracts)}x Avg ${new_entry:.4g}) by {user_email}"
+            trade_rec = {
+                "id": f"trd-{int(now * 1000)}-{secrets.token_hex(3)}",
+                "product_id": pid,
+                "display_name": meta["display_name"],
+                "contract_type": meta["contract_type"],
+                "action": f"OPEN_{side}",
+                "side": "BUY" if side == "LONG" else "SELL",
+                "position_side": side,
+                "price": price,
+                "base_quantity": round(add_qty, 6),
+                "contracts": round(add_contracts, 4),
+                "notional_usd": round(add_notional, 2),
+                "leverage": round(eff_lev, 2),
+                "fee_usd": add_fee,
+                "realized_pnl": 0.0,
+                "realized_pnl_pct": 0.0,
+                "strategy_id": pos["strategy_id"],
+                "alpha_score": float(snap.get("alpha_score") or pos["alpha_score"]),
+                "spark_conviction": float(snap.get("conviction_abs") or pos["spark_conviction"]),
+                "rationale": reason,
+                "venue": venue,
+                "created_at": now,
+            }
+            insert_trade(trade_rec)
+            self.last_trade_ts = now
+
+            ev = self._log_event(
+                "EXECUTION",
+                "SUCCESS",
+                f"Added +{int(add_contracts)}x to {side} {meta['display_name']} @ ${price:.4g} (Now {int(new_contracts)}x · Avg ${new_entry:.4g})",
+                {"trade": trade_rec, "position": pos},
+            )
+            await self._broadcast(
+                {
+                    "type": "algo_event",
+                    "event": ev,
+                    "portfolio": self.get_portfolio_summary(),
+                    "trade": trade_rec,
+                }
+            )
+            return pos
+
     async def close_position(
         self, pos_id: str, reason: str = "Manual Close"
     ) -> dict[str, Any] | None:

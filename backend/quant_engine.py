@@ -779,11 +779,13 @@ class QuantEngine:
             and len(candles) >= 15
             and price > 0
         ):
-            # 1) 15m 12-Bar Liquidity-Sweep Reclaim ("Stop-Hunt Bounce") in Chop (ER_14 <= 0.28, BBW >= 0.85%, RVOL >= 1.15x)
-            if er_14_15m <= 0.28 and bb_width_pct >= 0.85 and relative_volume >= 1.15:
+            # 1) 15m 12-Bar Liquidity-Sweep Reclaim ("Stop-Hunt Bounce") in Chop (ER_14 <= 0.28, BBW >= 0.85%, 1.15x <= RVOL <= 2.60x)
+            if er_14_15m <= 0.28 and bb_width_pct >= 0.85 and 1.15 <= relative_volume <= 2.60:
                 prev_12_low = min(float(c["low"]) for c in candles[-14:-2])
                 prev_12_high = max(float(c["high"]) for c in candles[-14:-2])
                 b1, b2 = candles[-1], candles[-2]
+                b1_green = float(b1["close"]) > float(b1["open"])
+                b1_red = float(b1["close"]) < float(b1["open"])
                 for b_chk in (b1, b2):
                     b_hi = float(b_chk["high"])
                     b_lo = float(b_chk["low"])
@@ -799,6 +801,8 @@ class QuantEngine:
                     if (
                         swept_low
                         and price > prev_12_low
+                        and b1_green
+                        and flow_impulse >= -12.0
                         and (b_cl > b_op or lw_ratio >= 0.55)
                         and lw_ratio >= 0.35
                         and rsi_14 <= 45.0
@@ -810,6 +814,8 @@ class QuantEngine:
                     elif (
                         swept_high
                         and price < prev_12_high
+                        and b1_red
+                        and flow_impulse <= 12.0
                         and (b_cl < b_op or uw_ratio >= 0.55)
                         and uw_ratio >= 0.35
                         and rsi_14 >= 55.0
@@ -818,8 +824,8 @@ class QuantEngine:
                         chop_scalp_side = "SHORT"
                         chop_scalp_tag = f"Chop Sweep Reject (Wick {uw_ratio*100:.0f}%, ER {er_14_15m:.2f}), "
                         break
-            # 2) Pure Flat Chop Connors RSI-3 Snapback (ER_14 <= 0.16, BBW >= 0.75%)
-            if not is_chop_scalp and er_14_15m <= 0.16 and bb_width_pct >= 0.75 and len(closes) >= 50:
+            # 2) Pure Flat Chop Connors RSI-3 Snapback (ER_14 <= 0.16, BBW >= 0.75%, RVOL <= 2.40x)
+            if not is_chop_scalp and er_14_15m <= 0.16 and bb_width_pct >= 0.75 and relative_volume <= 2.40 and len(closes) >= 50:
                 ema50_val = sum(closes[-50:]) / 50.0
                 rsi_3_val = _compute_rsi(closes, 3)
                 b_last = candles[-1]
@@ -827,6 +833,7 @@ class QuantEngine:
                     price >= ema50_val * 0.994
                     and rsi_3_val < 14.0
                     and z_score <= -1.0
+                    and flow_impulse >= -12.0
                     and float(b_last["close"]) > float(b_last["open"])
                 ):
                     is_chop_scalp = True
@@ -836,6 +843,7 @@ class QuantEngine:
                     price <= ema50_val * 1.006
                     and rsi_3_val > 86.0
                     and z_score >= 1.0
+                    and flow_impulse <= 12.0
                     and float(b_last["close"]) < float(b_last["open"])
                 ):
                     is_chop_scalp = True

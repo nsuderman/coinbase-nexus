@@ -2392,6 +2392,7 @@ class AlgoTraderEngine:
         is_intraday_cyc, sched_lev_cyc, _ = self._cde_margin_schedule()
 
         chop_scalp_open_count = sum(1 for p in positions if p.get("strategy_id") == "CHOP_RANGE_SCALP")
+        btc_alpha_now = float((quant_engine.snapshots.get("BIP-20DEC30-CDE") or {}).get("alpha_score") or 0.0)
         annotated: list[tuple[dict[str, Any], str]] = []
         for cand in candidates:
             side = cand["recommended_side"]
@@ -2411,10 +2412,21 @@ class AlgoTraderEngine:
             is_us_equity_index = cand["product_id"] in ("TEK-19DEC30-CDE", "AIP-19DEC30-CDE", "DEF-19DEC30-CDE", "US5-19DEC30-CDE", "MC-17DEC26-CDE")
             us_equity_off_hours = is_us_equity_index and (utc_hour >= 21.0 or utc_hour < 14.6)
             is_vcp_cand = bool(cand.get("is_vcp")) or str(cand.get("regime") or "").startswith("VCP_MINERVINI")
+            chop_crypto_dir_ok = not is_crypto_cand or (
+                (side == "LONG" and crypto_shorts == 0 and btc_alpha_now > -15.0)
+                and (side == "SHORT" and crypto_longs == 0 and btc_alpha_now < 15.0)
+                if False
+                else (
+                    (crypto_shorts == 0 and btc_alpha_now > -15.0)
+                    if side == "LONG"
+                    else (crypto_longs == 0 and btc_alpha_now < 15.0)
+                )
+            )
             is_chop_scalp_cand = (
                 bool(cand.get("is_chop_scalp"))
                 and strat_id == "CHOP_RANGE_SCALP"
                 and not is_vcp_cand
+                and chop_crypto_dir_ok
                 and chop_scalp_open_count < 2
                 and len(open_by_pid) < max(1, max_pos - 1)
             )

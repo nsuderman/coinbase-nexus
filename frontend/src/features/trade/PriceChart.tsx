@@ -1292,6 +1292,14 @@ export const PriceChart: React.FC<Props> = ({
                         : `${formatUsd(oldNetUsd, { sign: true })} → Off`
                       : `${formatUsd(oldNetUsd, { sign: true })} → ${formatUsd(newNetUsd, { sign: true })}`}
                   </div>
+                  {!isRemoving && isTp1 && pos.take_profit > 0 && (
+                    <div className="mt-0.5 text-[10px] text-fg-3">
+                      Total w/ TP2 Runner: {formatUsd(oldNetUsd + fullTp2NetUsd * 0.5, { sign: true })} →{' '}
+                      <span className="font-semibold text-up">
+                        {formatUsd(newNetUsd + fullTp2NetUsd * 0.5, { sign: true })}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -1665,7 +1673,7 @@ export const PriceChart: React.FC<Props> = ({
                   ? ` (Now ${formatUsd(pos.unrealized_pnl, { sign: true })})`
                   : pctFromEntry !== null
                     ? dragKey === 'tp2' && tp1Active
-                      ? ` (${pctFromEntry >= 0 ? '+' : ''}${pctFromEntry.toFixed(2)}% · ${formatUsd(netUsdAtV, { sign: true })} runner · ${formatUsd(tp1SliceNet + netUsdAtV, { sign: true })} total)`
+                      ? ` (${pctFromEntry >= 0 ? '+' : ''}${pctFromEntry.toFixed(2)}% · ${formatUsd(tp1SliceNet + netUsdAtV, { sign: true })} total · ${formatUsd(netUsdAtV, { sign: true })} runner)`
                       : ` (${pctFromEntry >= 0 ? '+' : ''}${pctFromEntry.toFixed(2)}% · ${formatUsd(Math.abs(netUsdAtV) < 0.01 ? 0 : netUsdAtV, { sign: true })})`
                     : '';
               const isBeingDragged =

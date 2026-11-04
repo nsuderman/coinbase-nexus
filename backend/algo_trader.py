@@ -347,9 +347,28 @@ class AlgoTraderEngine:
     async def on_price_tick(self, product_id: str, ticker: dict[str, Any]) -> None:
         """Real-time sub-second mark-to-market & Stop-Loss/Take-Profit check."""
         self.risk_checks_count += 1
-        self.last_risk_check_ts = time.time()
-        price = float(ticker.get("price") or 0.0)
-        if price <= 0:
+        now = time.time()
+        self.last_risk_check_ts = now
+        raw_price = float(ticker.get("price") or 0.0)
+        if raw_price <= 0:
+            return
+        bb = float(ticker.get("best_bid") or 0.0)
+        ba = float(ticker.get("best_ask") or 0.0)
+        if bb > 0 and ba >= bb:
+            mid = (bb + ba) * 0.5
+            # Guard against anomalous outlier prints outside live BBO
+            if (ba - bb) / mid <= 0.006 and (raw_price < bb * 0.9985 or raw_price > ba * 1.0015):
+                price = round(mid, 6)
+            else:
+                price = raw_price
+        else:
+            price = raw_price
+
+        if not hasattr(self, "_in_flight_pos_ids"):
+            self._in_flight_pos_ids: set[str] = set()
+        if not hasattr(self, "_recently_closed_ts"):
+            self._recently_closed_ts: dict[str, float] = {}
+        if now - self._recently_closed_ts.get(product_id, 0.0) < 15.0:
             return
 
         positions = [p for p in list_positions() if p["product_id"] == product_id]
@@ -357,7 +376,7 @@ class AlgoTraderEngine:
             return
 
         for pos in positions:
-            if pos["id"] in getattr(self, "_in_flight_pos_ids", set()):
+            if pos["id"] in self._in_flight_pos_ids:
                 continue
             entry = float(pos["entry_price"])
             side = pos["side"]
@@ -506,31 +525,64 @@ class AlgoTraderEngine:
 
             upsert_position(pos)
 
-            # Check Stop-Loss / Take-Profit triggers
+            # Check Stop-Loss / Take-Profit triggers (with 3.5s flash-wick debounce on Stop-Loss)
+            if not hasattr(self, "_sl_breach_since"):
+                self._sl_breach_since: dict[str, float] = {}
             sl = float(pos["stop_loss"])
             tp = float(pos["take_profit"])
+            pid_key = pos["id"]
             if side == "LONG":
                 if price <= sl:
-                    await self.close_position(
-                        pos["id"],
-                        reason=f"Risk Guardian Stop-Loss triggered at ${price:.4g} (SL ${sl:.4g})",
-                    )
-                elif price >= tp:
-                    await self.close_position(
-                        pos["id"],
-                        reason=f"Risk Guardian Take-Profit target hit at ${price:.4g} (TP ${tp:.4g})",
-                    )
+                    first_breach = self._sl_breach_since.get(pid_key)
+                    if first_breach is None:
+                        self._sl_breach_since[pid_key] = now
+                    elif now - first_breach >= 3.5:
+                        self._sl_breach_since.pop(pid_key, None)
+                        self._in_flight_pos_ids.add(pid_key)
+                        try:
+                            await self.close_position(
+                                pid_key,
+                                reason=f"Risk Guardian Stop-Loss triggered at ${price:.4g} (SL ${sl:.4g})",
+                            )
+                        finally:
+                            self._in_flight_pos_ids.discard(pid_key)
+                else:
+                    self._sl_breach_since.pop(pid_key, None)
+                    if price >= tp:
+                        self._in_flight_pos_ids.add(pid_key)
+                        try:
+                            await self.close_position(
+                                pid_key,
+                                reason=f"Risk Guardian Take-Profit target hit at ${price:.4g} (TP ${tp:.4g})",
+                            )
+                        finally:
+                            self._in_flight_pos_ids.discard(pid_key)
             else:  # SHORT
                 if price >= sl:
-                    await self.close_position(
-                        pos["id"],
-                        reason=f"Risk Guardian Short Stop-Loss triggered at ${price:.4g} (SL ${sl:.4g})",
-                    )
-                elif price <= tp:
-                    await self.close_position(
-                        pos["id"],
-                        reason=f"Risk Guardian Short Take-Profit target hit at ${price:.4g} (TP ${tp:.4g})",
-                    )
+                    first_breach = self._sl_breach_since.get(pid_key)
+                    if first_breach is None:
+                        self._sl_breach_since[pid_key] = now
+                    elif now - first_breach >= 3.5:
+                        self._sl_breach_since.pop(pid_key, None)
+                        self._in_flight_pos_ids.add(pid_key)
+                        try:
+                            await self.close_position(
+                                pid_key,
+                                reason=f"Risk Guardian Short Stop-Loss triggered at ${price:.4g} (SL ${sl:.4g})",
+                            )
+                        finally:
+                            self._in_flight_pos_ids.discard(pid_key)
+                else:
+                    self._sl_breach_since.pop(pid_key, None)
+                    if price <= tp:
+                        self._in_flight_pos_ids.add(pid_key)
+                        try:
+                            await self.close_position(
+                                pid_key,
+                                reason=f"Risk Guardian Short Take-Profit target hit at ${price:.4g} (TP ${tp:.4g})",
+                            )
+                        finally:
+                            self._in_flight_pos_ids.discard(pid_key)
 
     async def open_position(
         self,
@@ -900,6 +952,13 @@ class AlgoTraderEngine:
                 return None
 
             pid = pos["product_id"]
+            now_chk = time.time()
+            if not hasattr(self, "_recently_closed_ts"):
+                self._recently_closed_ts = {}
+            if now_chk - self._recently_closed_ts.get(pid, 0.0) < 15.0:
+                delete_position(pos_id)
+                return None
+            self._recently_closed_ts[pid] = now_chk
             tk = market_hub.tickers.get(pid, {})
             side = pos["side"]
             exit_price = float(
@@ -1060,6 +1119,13 @@ class AlgoTraderEngine:
                 return None
 
             pid = pos["product_id"]
+            now_chk = time.time()
+            if not hasattr(self, "_recently_closed_ts"):
+                self._recently_closed_ts = {}
+            if now_chk - self._recently_closed_ts.get(pid, 0.0) < 15.0:
+                delete_position(pos_id)
+                return None
+            self._recently_closed_ts[pid] = now_chk
             tk = market_hub.tickers.get(pid, {})
             side = pos["side"]
             exit_price = float(
@@ -1480,6 +1546,8 @@ class AlgoTraderEngine:
                 pid = str(rp.get("product_id") or "")
                 contracts = float(rp.get("number_of_contracts") or 0.0)
                 if not pid or contracts <= 0:
+                    continue
+                if now - getattr(self, "_recently_closed_ts", {}).get(pid, 0.0) < 12.0:
                     continue
                 seen_pids.add(pid)
                 side_raw = str(rp.get("side") or "LONG").upper()
@@ -2333,7 +2401,7 @@ class AlgoTraderEngine:
             is_dead_overnight_utc = 4.0 <= utc_hour < 12.5  # 10:00 PM - 6:30 AM CT
             is_dead_trough_utc = 7.0 <= utc_hour < 11.5     # 1:00 AM - 5:30 AM CT (lowest liquidity trough)
             is_us_equity_index = cand["product_id"] in ("TEK-19DEC30-CDE", "AIP-19DEC30-CDE", "DEF-19DEC30-CDE", "US5-19DEC30-CDE", "MC-17DEC26-CDE")
-            us_equity_off_hours = is_us_equity_index and (utc_hour >= 21.0 or utc_hour < 13.5)
+            us_equity_off_hours = is_us_equity_index and (utc_hour >= 21.0 or utc_hour < 14.6)
             is_vcp_cand = bool(cand.get("is_vcp")) or str(cand.get("regime") or "").startswith("VCP_MINERVINI")
             is_chop_scalp_cand = (
                 bool(cand.get("is_chop_scalp"))

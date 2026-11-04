@@ -394,28 +394,28 @@ class AlgoTraderEngine:
                 float(p_meta.get("max_leverage") or 5.0) >= 12.0
                 or str(p_meta.get("root_symbol") or "") in {"CHN", "TEK", "US5", "AIP", "DEF", "MC", "GOL", "PAU", "SLR", "COP", "CL", "NGS", "PLT", "PLD"}
             )
-            tp1_trig = 0.50 if is_macro_p else 0.60
-            tp2_trig = 1.15 if is_macro_p else 1.40
-            tp3_trig = 2.00 if is_macro_p else 2.60
+            tp1_trig = 0.75 if is_macro_p else 0.90
+            tp2_trig = 1.50 if is_macro_p else 1.80
+            tp3_trig = 2.30 if is_macro_p else 2.80
 
             tp_stage = 0
             tp_frac = 0.0
             tp_sl_lock = 0.0
             runner_tp_mult = 0.045
-            if raw_move_pct >= tp3_trig and locked_sl_pct < (1.50 if is_macro_p else 1.95):
+            if raw_move_pct >= tp3_trig and locked_sl_pct < (1.30 if is_macro_p else 1.60):
                 tp_stage = 3
                 tp_frac = 0.50
-                tp_sl_lock = 0.0165 if is_macro_p else 0.0215
+                tp_sl_lock = 0.0135 if is_macro_p else 0.0165
                 runner_tp_mult = 0.060 if is_macro_p else 0.085
-            elif raw_move_pct >= tp2_trig and locked_sl_pct < (0.65 if is_macro_p else 0.80):
+            elif raw_move_pct >= tp2_trig and locked_sl_pct < (0.55 if is_macro_p else 0.70):
                 tp_stage = 2
                 tp_frac = 0.50
-                tp_sl_lock = 0.0070 if is_macro_p else 0.0085
+                tp_sl_lock = 0.0060 if is_macro_p else 0.0075
                 runner_tp_mult = 0.045 if is_macro_p else 0.065
-            elif raw_move_pct >= tp1_trig and locked_sl_pct < 0.18 and pos["id"] not in self._tp1_banked_ids:
+            elif raw_move_pct >= tp1_trig and locked_sl_pct < 0.12 and pos["id"] not in self._tp1_banked_ids:
                 tp_stage = 1
                 tp_frac = 0.50
-                tp_sl_lock = 0.0020
+                tp_sl_lock = 0.0015
                 runner_tp_mult = 0.030 if is_macro_p else 0.045
 
             # If full Take-Profit target is already reached on this tick, let full close_position handle 100% exit
@@ -450,26 +450,23 @@ class AlgoTraderEngine:
                     self._in_flight_pos_ids.discard(pos["id"])
                 continue
 
-            # 2. Aziz Hybrid Stop-Loss Ratchet (protects break-even at +0.68% pre-TP1, then gives the 50% Runner wide room):
-            #    - Pre-TP1 (HWM >= +0.68%): lock Break-Even+ (+0.18% gross) so a +0.70%..+0.94% winner NEVER turns into a loss
-            #    - Post-TP1 Runner (50% already banked, floor at +0.30%): wide 0.75% trail -> 0.60% at +1.50% -> 0.45% at +2.15%
+            # 2. Aziz Hybrid Stop-Loss Ratchet (gives the 50% Runner wide breathing room):
+            #    - Post-TP1 Runner (50% already banked, floor at +0.15%): wide 1.00% trail at +1.50% -> 0.85% at +2.20% -> 0.70% at +3.00%
             hwm_move_pct = (
                 ((hwm - entry) / entry) * 100.0
                 if side == "LONG"
                 else ((entry - hwm) / entry) * 100.0
             ) if entry > 0 else 0.0
 
-            has_banked_tp1 = (pos["id"] in self._tp1_banked_ids) or (locked_sl_pct >= 0.25)
+            has_banked_tp1 = (pos["id"] in self._tp1_banked_ids) or (locked_sl_pct >= 0.12)
             trail_pct = 0.0
             if has_banked_tp1:
-                if hwm_move_pct >= 2.15:
-                    trail_pct = 0.45 / 100.0
+                if hwm_move_pct >= 3.00:
+                    trail_pct = 0.70 / 100.0
+                elif hwm_move_pct >= 2.20:
+                    trail_pct = 0.85 / 100.0
                 elif hwm_move_pct >= 1.50:
-                    trail_pct = 0.60 / 100.0
-                elif hwm_move_pct >= 1.05:
-                    trail_pct = 0.75 / 100.0
-            elif hwm_move_pct >= 0.68:
-                trail_pct = 0.50 / 100.0
+                    trail_pct = 1.00 / 100.0
 
             if trail_pct > 0.0:
                 if side == "LONG":

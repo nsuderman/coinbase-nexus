@@ -444,7 +444,17 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
             const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT', 'ugi'].some((k) =>
               pos.product_id.startsWith(k)
             );
-            const tp1Pct = isGold ? 0.005919 : isMacro ? 0.0075 : 0.0090;
+            const isChopScalp = pos.strategy_id === 'CHOP_RANGE_SCALP';
+            const entryFeeRate =
+              pos.entry_fee_usd && pos.notional_usd > 0 ? pos.entry_fee_usd / pos.notional_usd : 0.0011;
+            const roundTripFeePct = entryFeeRate + 0.0011;
+            const feeBePx =
+              pos.side === 'LONG'
+                ? pos.entry_price * (1 + roundTripFeePct)
+                : pos.entry_price * (1 - roundTripFeePct);
+            const aboveFeeBe =
+              pos.side === 'LONG' ? pos.mark_price >= feeBePx : pos.mark_price <= feeBePx;
+            const tp1Pct = isChopScalp ? 0.0065 : isGold ? 0.005919 : isMacro ? 0.0075 : 0.0090;
             const tp1Px =
               isGold && pos.side === 'LONG' && pos.entry_price >= 3900 && pos.entry_price <= 3955
                 ? 3960.0
@@ -458,16 +468,19 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
                 <span className="text-fg-2">
                   Entry <strong className="font-semibold text-fg">{formatPrice(pos.entry_price)}</strong>
                 </span>
+                <span className={aboveFeeBe ? 'text-emerald-300' : 'text-amber-300'}>
+                  {aboveFeeBe ? '✓ Fee BE' : 'Fee BE'} <strong className="font-semibold">{formatPrice(feeBePx)}</strong>
+                </span>
                 <span className={slLocked ? 'text-up' : 'text-down'}>
                   {slLocked ? '🔒 Locked SL' : 'Stop'} <strong className="font-semibold">{formatPrice(pos.stop_loss)}</strong>
                 </span>
                 {!slLocked && (
                   <span className="text-cyan-300">
-                    TP1 (50%) <strong className="font-semibold">{formatPrice(tp1Px)}</strong>
+                    {isChopScalp ? 'Fee-Lock (+0.65%)' : 'TP1 (50%)'} <strong className="font-semibold">{formatPrice(tp1Px)}</strong>
                   </span>
                 )}
                 <span className="text-up">
-                  TP2 (Runner) <strong className="font-semibold">{formatPrice(pos.take_profit)}</strong>
+                  {isChopScalp ? 'Target' : 'TP2 (Runner)'} <strong className="font-semibold">{formatPrice(pos.take_profit)}</strong>
                 </span>
               </span>
             );
@@ -637,7 +650,17 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
             const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT', 'ugi'].some((k) =>
               pos.product_id.startsWith(k)
             );
-            const tp1Pct = isGold ? 0.005919 : isMacro ? 0.0075 : 0.0090;
+            const isChopScalp = pos.strategy_id === 'CHOP_RANGE_SCALP';
+            const entryFeeRate =
+              pos.entry_fee_usd && pos.notional_usd > 0 ? pos.entry_fee_usd / pos.notional_usd : 0.0011;
+            const roundTripFeePct = entryFeeRate + 0.0011;
+            const feeBePx =
+              pos.side === 'LONG'
+                ? pos.entry_price * (1 + roundTripFeePct)
+                : pos.entry_price * (1 - roundTripFeePct);
+            const aboveFeeBe =
+              pos.side === 'LONG' ? pos.mark_price >= feeBePx : pos.mark_price <= feeBePx;
+            const tp1Pct = isChopScalp ? 0.0065 : isGold ? 0.005919 : isMacro ? 0.0075 : 0.0090;
             const tp1Px =
               isGold && pos.side === 'LONG' && pos.entry_price >= 3900 && pos.entry_price <= 3955
                 ? 3960.0
@@ -650,9 +673,12 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
                 : pos.stop_loss < pos.entry_price;
             const levels: [string, number, string][] = [
               ['Entry', pos.entry_price, '#a4a4af'],
+              [aboveFeeBe ? '✓ Fee BE (2x Fees)' : 'Fee BE (2x Fees)', feeBePx, aboveFeeBe ? '#34d399' : '#f59e0b'],
               [slLocked ? 'Locked Profit SL' : 'Stop', pos.stop_loss, slLocked ? '#2ebd85' : C.down],
-              ...(slLocked ? [] : ([['TP1 (50% Out)', tp1Px, C.tp1]] as [string, number, string][])),
-              ['TP2 (Runner)', pos.take_profit, C.up],
+              ...(slLocked
+                ? []
+                : ([[isChopScalp ? 'Fee-Lock (+0.65%)' : 'TP1 (50% Out)', tp1Px, C.tp1]] as [string, number, string][])),
+              [isChopScalp ? 'Target' : 'TP2 (Runner)', pos.take_profit, C.up],
             ];
             return levels;
           })()

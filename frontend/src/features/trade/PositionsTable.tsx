@@ -288,7 +288,18 @@ export const PositionsTable: React.FC<{
                 const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT', 'ugi'].some((k) =>
                   p.product_id.startsWith(k)
                 );
-                const tp1Pct = isGold ? 0.005919 : isMacro ? 0.0075 : 0.0090;
+                const isChopScalp = p.strategy_id === 'CHOP_RANGE_SCALP';
+                const entryFeeRate =
+                  p.entry_fee_usd && p.notional_usd > 0 ? p.entry_fee_usd / p.notional_usd : 0.0011;
+                const roundTripFeePct = entryFeeRate + 0.0011;
+                const feeBePx =
+                  p.side === 'LONG'
+                    ? p.entry_price * (1 + roundTripFeePct)
+                    : p.entry_price * (1 - roundTripFeePct);
+                const feeBeProg = bracketProgress(p.side, feeBePx, p.mark_price, p.stop_loss, p.take_profit).entry;
+                const aboveFeeBe =
+                  p.side === 'LONG' ? p.mark_price >= feeBePx : p.mark_price <= feeBePx;
+                const tp1Pct = isChopScalp ? 0.0065 : isGold ? 0.005919 : isMacro ? 0.0075 : 0.0090;
                 const tp1Px =
                   isGold && p.side === 'LONG' && p.entry_price >= 3900 && p.entry_price <= 3955
                     ? 3960.0
@@ -373,35 +384,62 @@ export const PositionsTable: React.FC<{
                       <div className="text-fg">{formatPrice(p.mark_price)}</div>
                     </td>
                     <td className="px-3 py-2.5">
-                      <div className="relative h-1.5 w-40 rounded-full bg-gradient-to-r from-down/40 via-white/10 to-up/40">
+                      <div className="relative h-1.5 w-44 rounded-full bg-gradient-to-r from-down/40 via-white/10 to-up/40">
                         <span
                           className="absolute top-1/2 h-2.5 w-px -translate-y-1/2 bg-fg-3"
                           style={{ left: `${prog.entry}%` }}
                           title={`Entry ${formatPrice(p.entry_price)}`}
                         />
+                        <span
+                          className={cn(
+                            'absolute top-1/2 h-3 w-0.5 -translate-y-1/2',
+                            aboveFeeBe ? 'bg-emerald-400' : 'bg-amber-400'
+                          )}
+                          style={{ left: `${feeBeProg}%` }}
+                          title={`Fee Breakeven (Entry + Exit Fees · ${(roundTripFeePct * 100).toFixed(2)}%): ${formatPrice(feeBePx)}${aboveFeeBe ? ' ✓ Cleared' : ''}`}
+                        />
                         {!slLocked && (
                           <span
                             className="absolute top-1/2 h-2.5 w-0.5 -translate-y-1/2 bg-cyan-400"
                             style={{ left: `${tp1Prog}%` }}
-                            title={`TP1 (50% Scale-Out): ${formatPrice(tp1Px)}`}
+                            title={
+                              isChopScalp
+                                ? `Fee-Lock Trigger (+0.65% → locks SL at +0.30%): ${formatPrice(tp1Px)}`
+                                : `TP1 (50% Scale-Out): ${formatPrice(tp1Px)}`
+                            }
                           />
                         )}
                         <span
-                          className="absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-panel bg-fg"
+                          className={cn(
+                            'absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-panel',
+                            aboveFeeBe ? 'bg-up' : 'bg-fg'
+                          )}
                           style={{ left: `${prog.mark}%` }}
-                          title="Mark"
+                          title={`Mark ${formatPrice(p.mark_price)}`}
                         />
                       </div>
-                      <div className="num mt-1 flex w-40 justify-between text-[10px] text-fg-4">
+                      <div className="num mt-1 flex w-44 items-center justify-between text-[10px] text-fg-4">
                         <span className={slLocked ? 'font-semibold text-up' : ''} title={slLocked ? 'Profit-Locked Stop' : 'Stop-Loss'}>
                           {slLocked ? '🔒 ' : ''}{formatPrice(p.stop_loss)}
                         </span>
+                        <span
+                          className={cn(
+                            'font-medium',
+                            aboveFeeBe ? 'text-emerald-300' : 'text-amber-300/95'
+                          )}
+                          title={`Fee Breakeven (Both Sides · ${(roundTripFeePct * 100).toFixed(2)}%): ${formatPrice(feeBePx)}`}
+                        >
+                          {aboveFeeBe ? '✓BE ' : 'BE '}{formatPrice(feeBePx)}
+                        </span>
                         {!slLocked && (
-                          <span className="text-cyan-300/90" title="TP1 (50% Scale-Out)">
+                          <span
+                            className="text-cyan-300/90"
+                            title={isChopScalp ? 'Fee-Lock Trigger (+0.65%)' : 'TP1 (50% Scale-Out)'}
+                          >
                             {formatPrice(tp1Px)}
                           </span>
                         )}
-                        <span className="text-up/90" title="TP2 (Runner Target)">
+                        <span className="text-up/90" title="Target">
                           {formatPrice(p.take_profit)}
                         </span>
                       </div>

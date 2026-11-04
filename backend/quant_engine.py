@@ -557,9 +557,26 @@ class QuantEngine:
         self._hmm_posteriors[pid] = (p_bull, p_chop, p_bear)
 
         # Require active multi-timeframe alignment (24h/4h + 2h + 1h + 15m) so lagging 24h moves
-        # that have rolled over over the last 1-2 hours are classified as CHOP rather than BULL/BEAR
-        mtf_bull_aligned = vel_15m > 0.02 and vel_2h > 0.0 and ema_trend_bps >= 0.0 and z_score >= 0.0
-        mtf_bear_aligned = vel_15m < -0.02 and vel_2h < 0.0 and ema_trend_bps <= 0.0 and z_score <= 0.0
+        # that have rolled over over the last 1-2 hours are classified as CHOP rather than BULL/BEAR,
+        # while allowing healthy EMA21 pullbacks inside an established 1h/2h trend.
+        bull_pullback_aligned = (
+            vel_15m >= -0.35
+            and vel_2h >= 0.40
+            and price >= ema21
+            and ema_trend_bps >= 5.0
+            and ema_trend_1h_bps >= 0.0
+            and z_score >= 0.0
+        )
+        bear_pullback_aligned = (
+            vel_15m <= 0.35
+            and vel_2h <= -0.40
+            and price <= ema21
+            and ema_trend_bps <= -5.0
+            and ema_trend_1h_bps <= 0.0
+            and z_score <= 0.0
+        )
+        mtf_bull_aligned = (vel_15m > 0.02 or bull_pullback_aligned) and vel_2h > 0.0 and ema_trend_bps >= 0.0 and z_score >= 0.0
+        mtf_bear_aligned = (vel_15m < -0.02 or bear_pullback_aligned) and vel_2h < 0.0 and ema_trend_bps <= 0.0 and z_score <= 0.0
 
         if p_bull >= 0.50 and p_bull > p_bear and er_20 >= 0.25 and drift_norm > 0.15 and mtf_bull_aligned:
             hmm_state = "BULL"
@@ -622,24 +639,24 @@ class QuantEngine:
         )
         in_bull_ema9_value_zone = (
             hmm_state == "BULL"
-            and -0.18 <= ema9_dist_pct <= 0.35
-            and 0.0 <= z_score <= 1.25
+            and -0.18 <= ema9_dist_pct <= 0.55
+            and 0.0 <= z_score <= 1.35
             and 50.0 <= rsi_14 <= 66.5
         )
         in_bear_ema9_value_zone = (
             hmm_state == "BEAR"
-            and -0.35 <= ema9_dist_pct <= 0.18
-            and -1.25 <= z_score <= 0.0
+            and -0.55 <= ema9_dist_pct <= 0.18
+            and -1.35 <= z_score <= 0.0
             and 33.5 <= rsi_14 <= 50.0
         )
         z_taper_ceil = 2.05 if is_high_rvol_breakout else 1.75
         if in_bull_ema9_value_zone:
-            f_zscore = _clamp(28.0 + (1.25 - abs_z) * 12.0 + (rsi_14 - 50.0) * 0.70)
+            f_zscore = _clamp(28.0 + (1.35 - abs_z) * 12.0 + (rsi_14 - 50.0) * 0.70)
         elif in_bear_ema9_value_zone:
-            f_zscore = _clamp(-(28.0 + (1.25 - abs_z) * 12.0) + (rsi_14 - 50.0) * 0.70)
+            f_zscore = _clamp(-(28.0 + (1.35 - abs_z) * 12.0) + (rsi_14 - 50.0) * 0.70)
         elif abs_z <= 1.25:
             raw_fz = z_score * 20.0 + (rsi_14 - 50.0) * 0.75
-            if abs(ema9_dist_pct) > 0.42:
+            if abs(ema9_dist_pct) > 0.65:
                 raw_fz *= 0.45
             f_zscore = _clamp(raw_fz)
         elif abs_z <= z_taper_ceil:
@@ -874,16 +891,16 @@ class QuantEngine:
                 elif rsi_14 > 74.0 or z_score > 1.95:
                     exhaustion_mult = 0.72
         decel_mult = 1.0
-        bull_ema_pullback_ok = hmm_state == "BULL" and price >= ema21 and vel_5m >= -0.40
-        bear_ema_pullback_ok = hmm_state == "BEAR" and price <= ema21 and vel_5m <= 0.40
+        bull_ema_pullback_ok = hmm_state == "BULL" and price >= ema21 and vel_5m >= -0.40 and vel_15m >= -0.35 and vel_2h >= 0.40
+        bear_ema_pullback_ok = hmm_state == "BEAR" and price <= ema21 and vel_5m <= 0.40 and vel_15m <= 0.35 and vel_2h <= -0.40
         if alpha_raw > 0 and (
-            vel_15m <= 0.0
+            (vel_15m <= 0.0 and not bull_ema_pullback_ok)
             or vel_2h <= 0.0
             or (not bull_ema_pullback_ok and vel_5m < -0.05 and macd_hist_bps < 0.0)
         ):
             decel_mult = 0.45
         elif alpha_raw < 0 and (
-            vel_15m >= 0.0
+            (vel_15m >= 0.0 and not bear_ema_pullback_ok)
             or vel_2h >= 0.0
             or (not bear_ema_pullback_ok and vel_5m > 0.05 and macd_hist_bps > 0.0)
         ):

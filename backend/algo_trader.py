@@ -2465,15 +2465,15 @@ class AlgoTraderEngine:
             cand_vel_2h = float(cand.get("velocity_2h_pct") or 0.0)
             # Multi-Timeframe Alignment + VCP vs Non-VCP Anti-Chase Gate:
             # Confirmed VCP setups can break out up to 0.85% from EMA9 (Z <= 1.90, RSI 30-70).
-            # Non-VCP momentum setups must be within 0.50% of EMA9 (Z <= 1.45, RSI 36-64, Conviction >= 64, RVOL >= 1.20x).
+            # Non-VCP momentum setups must be within 0.72% of EMA9 (Z <= 1.65, RSI 32.5-67.5, Conviction >= 60, RVOL >= 1.20x).
             cand_vwap_dev = abs(float(cand.get("vwap_dev_pct") or 0.0))
             cand_ema9_dist = abs(float(cand.get("ema9_dist_pct") or 0.0))
-            req_conv_thresh = min_alpha if (is_vcp_cand or is_chop_scalp_cand) else max(64.0, min_alpha)
-            max_ema9_dist = 0.85 if is_vcp_cand else 0.50
-            max_vwap_dev = 1.85 if is_vcp_cand else 1.35
-            max_entry_z = 1.90 if is_vcp_cand else 1.45
-            max_entry_rsi = 70.0 if is_vcp_cand else 64.0
-            min_entry_rsi = 30.0 if is_vcp_cand else 36.0
+            req_conv_thresh = min_alpha if (is_vcp_cand or is_chop_scalp_cand) else max(60.0, min_alpha)
+            max_ema9_dist = 0.85 if is_vcp_cand else 0.72
+            max_vwap_dev = 1.85 if is_vcp_cand else 1.45
+            max_entry_z = 1.90 if is_vcp_cand else 1.65
+            max_entry_rsi = 70.0 if is_vcp_cand else 67.5
+            min_entry_rsi = 30.0 if is_vcp_cand else 32.5
             exhausted = (
                 cand_vwap_dev > max_vwap_dev
                 or cand_ema9_dist > max_ema9_dist
@@ -2485,7 +2485,7 @@ class AlgoTraderEngine:
                         or cand_rsi < 48.0
                         or cand_z > max_entry_z
                         or cand_z < 0.0
-                        or (cand_vel_1h <= -0.15 and cand_vel_2h <= 0.0)
+                        or (cand_vel_1h <= -0.35 and cand_vel_2h <= 0.0)
                     )
                 )
                 or (
@@ -2495,7 +2495,7 @@ class AlgoTraderEngine:
                         or cand_rsi > 52.0
                         or cand_z < -max_entry_z
                         or cand_z > 0.0
-                        or (cand_vel_1h >= 0.15 and cand_vel_2h >= 0.0)
+                        or (cand_vel_1h >= 0.35 and cand_vel_2h >= 0.0)
                     )
                 )
             )

@@ -764,25 +764,27 @@ class QuantEngine:
                 regime = "BALANCED_RANGE"
 
         # Standalone Fallback Chop Range Scalp (15m 12-Bar Liquidity-Sweep Reclaim or Pure-Chop RSI-3 Snapback)
-        # Only evaluates when hmm_state == "CHOP" and no VCP is active, on liquid CDE Perps with lot_usd >= $200.
+        # Only evaluates when hmm_state == "CHOP" and no VCP is active, on liquid CDE Perps with lot_usd >= $180.
         is_chop_scalp = False
         chop_scalp_side = ""
         chop_scalp_tag = ""
         lot_usd_val = price * float(tk.get("contract_size") or meta.get("contract_size") or 1.0)
+        er_14_15m = _compute_efficiency_ratio(closes, 14)
         if (
             hmm_state == "CHOP"
             and regime not in ("VCP_MINERVINI_UP", "VCP_MINERVINI_DOWN")
             and meta["contract_type"] == "PERP_FUTURE"
-            and lot_usd_val >= 200.0
-            and float(tk.get("quote_volume_24h") or 0.0) >= 6_000_000.0
+            and lot_usd_val >= 180.0
+            and float(tk.get("quote_volume_24h") or 0.0) >= 1_000_000.0
             and len(candles) >= 15
             and price > 0
         ):
-            # 1) 15m 12-Bar Liquidity-Sweep Reclaim ("Stop-Hunt Bounce") in Chop (ER <= 0.26, BBW >= 0.85%, RVOL >= 1.15x)
-            if er_20 <= 0.26 and bb_width_pct >= 0.85 and relative_volume >= 1.15:
+            # 1) 15m 12-Bar Liquidity-Sweep Reclaim ("Stop-Hunt Bounce") in Chop (ER_14 <= 0.28, BBW >= 0.85%, RVOL >= 1.15x)
+            if er_14_15m <= 0.28 and bb_width_pct >= 0.85 and relative_volume >= 1.15:
                 prev_12_low = min(float(c["low"]) for c in candles[-14:-2])
                 prev_12_high = max(float(c["high"]) for c in candles[-14:-2])
-                for b_chk in (candles[-1], candles[-2]):
+                b1, b2 = candles[-1], candles[-2]
+                for b_chk in (b1, b2):
                     b_hi = float(b_chk["high"])
                     b_lo = float(b_chk["low"])
                     b_op = float(b_chk["open"])
@@ -792,30 +794,32 @@ class QuantEngine:
                         continue
                     lw_ratio = (min(b_op, b_cl) - b_lo) / b_rng
                     uw_ratio = (b_hi - max(b_op, b_cl)) / b_rng
+                    swept_low = min(float(b1["low"]), float(b2["low"])) <= prev_12_low * 1.0012
+                    swept_high = max(float(b1["high"]), float(b2["high"])) >= prev_12_high * 0.9988
                     if (
-                        b_lo < prev_12_low
+                        swept_low
                         and price > prev_12_low
-                        and b_cl > b_op
-                        and lw_ratio >= 0.36
+                        and (b_cl > b_op or lw_ratio >= 0.55)
+                        and lw_ratio >= 0.35
                         and rsi_14 <= 45.0
                     ):
                         is_chop_scalp = True
                         chop_scalp_side = "LONG"
-                        chop_scalp_tag = f"Chop Sweep Reclaim (Wick {lw_ratio*100:.0f}%, ER {er_20:.2f}), "
+                        chop_scalp_tag = f"Chop Sweep Reclaim (Wick {lw_ratio*100:.0f}%, ER {er_14_15m:.2f}), "
                         break
                     elif (
-                        b_hi > prev_12_high
+                        swept_high
                         and price < prev_12_high
-                        and b_cl < b_op
-                        and uw_ratio >= 0.36
+                        and (b_cl < b_op or uw_ratio >= 0.55)
+                        and uw_ratio >= 0.35
                         and rsi_14 >= 55.0
                     ):
                         is_chop_scalp = True
                         chop_scalp_side = "SHORT"
-                        chop_scalp_tag = f"Chop Sweep Reject (Wick {uw_ratio*100:.0f}%, ER {er_20:.2f}), "
+                        chop_scalp_tag = f"Chop Sweep Reject (Wick {uw_ratio*100:.0f}%, ER {er_14_15m:.2f}), "
                         break
-            # 2) Pure Flat Chop Connors RSI-3 Snapback (ER <= 0.16, BBW >= 0.75%)
-            if not is_chop_scalp and er_20 <= 0.16 and bb_width_pct >= 0.75 and len(closes) >= 50:
+            # 2) Pure Flat Chop Connors RSI-3 Snapback (ER_14 <= 0.16, BBW >= 0.75%)
+            if not is_chop_scalp and er_14_15m <= 0.16 and bb_width_pct >= 0.75 and len(closes) >= 50:
                 ema50_val = sum(closes[-50:]) / 50.0
                 rsi_3_val = _compute_rsi(closes, 3)
                 b_last = candles[-1]
@@ -827,7 +831,7 @@ class QuantEngine:
                 ):
                     is_chop_scalp = True
                     chop_scalp_side = "LONG"
-                    chop_scalp_tag = f"Flat-Chop RSI3={rsi_3_val:.0f} Snapback (ER {er_20:.2f}), "
+                    chop_scalp_tag = f"Flat-Chop RSI3={rsi_3_val:.0f} Snapback (ER {er_14_15m:.2f}), "
                 elif (
                     price <= ema50_val * 1.006
                     and rsi_3_val > 86.0
@@ -836,7 +840,7 @@ class QuantEngine:
                 ):
                     is_chop_scalp = True
                     chop_scalp_side = "SHORT"
-                    chop_scalp_tag = f"Flat-Chop RSI3={rsi_3_val:.0f} Snapback (ER {er_20:.2f}), "
+                    chop_scalp_tag = f"Flat-Chop RSI3={rsi_3_val:.0f} Snapback (ER {er_14_15m:.2f}), "
 
         # Dampen raw alpha when HMM detects sideways CHOP, when 15m RSI/Z-score is genuinely overextended
         # (unless confirmed by High-RVOL Breakout Ignition), or when short-term velocity rolls over

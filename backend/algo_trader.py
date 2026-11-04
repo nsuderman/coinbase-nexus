@@ -2330,10 +2330,9 @@ class AlgoTraderEngine:
                 not has_live_bbo
                 or not has_real_candles
                 or spread > max_spread_bps
-                or rvol < min_rvol_req
                 or us_equity_off_hours
                 or (
-                    qvol < 6_000_000
+                    qvol < 1_000_000
                     if is_deriv
                     else (qvol < 500_000 if c_cat == "FX / Macro" else qvol < 2_500_000)
                 )
@@ -2418,7 +2417,7 @@ class AlgoTraderEngine:
                 status = "SPOT_NO_SHORT"
             elif cand["contract_type"] == "SPOT" and not allow_spot:
                 status = "SPOT_DISABLED"
-            elif cand["conviction_abs"] < req_conv_thresh:
+            elif cand["conviction_abs"] < req_conv_thresh or rvol < min_rvol_req:
                 status = "BELOW_THRESHOLD"
             elif in_chop:
                 status = "REGIME_CHOP"

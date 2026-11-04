@@ -1039,8 +1039,6 @@ class AlgoTraderEngine:
             if pos["contract_type"] == "PERP_FUTURE" and contracts < 2.0:
                 if new_sl is not None:
                     pos["stop_loss"] = new_sl
-                if new_tp is not None:
-                    pos["take_profit"] = new_tp
                 upsert_position(pos)
                 return None
 

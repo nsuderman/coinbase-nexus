@@ -698,6 +698,7 @@ class QuantEngine:
             vcp_src = candles_1h if len(candles_1h) >= 28 else candles
             is_vcp_coil = False
             vcp_boost = 0.0
+            vcp_tag = ""
             if len(vcp_src) >= 28 and price > 0:
                 v_highs = [float(c["high"]) for c in vcp_src[-28:]]
                 v_lows = [float(c["low"]) for c in vcp_src[-28:]]
@@ -707,6 +708,7 @@ class QuantEngine:
                 if t1_r > 0 and t3_r < t1_r * 0.78 and t3_r <= t2_r * 0.92:
                     is_vcp_coil = True
                     vcp_boost = min(9.5, (1.0 - (t3_r / t1_r)) * 14.0)
+                    vcp_tag = f"VCP {t1_r:.1f}%→{t2_r:.1f}%→{t3_r:.1f}%, "
             alpha_raw = (
                 f_momentum * 0.46
                 + f_zscore * 0.22
@@ -798,9 +800,10 @@ class QuantEngine:
             recommended_side = "LONG" if alpha_score >= 0 else "SHORT"
 
         direction_word = "LONG" if alpha_score >= 0 else "SHORT"
+        vcp_prefix = vcp_tag if regime in ("VCP_MINERVINI_UP", "VCP_MINERVINI_DOWN") else ""
         quant_summary = (
             f"{meta['display_name']} [{regime}]: Alpha {alpha_score:+.1f} ({signal}) | "
-            f"Z={z_score:+.2f}σ, RSI={rsi_14:.1f}, OBI={obi_pct:+.1f}%, "
+            f"{vcp_prefix}Z={z_score:+.2f}σ, RSI={rsi_14:.1f}, OBI={obi_pct:+.1f}%, "
             f"TapeΔ={tape_delta_pct:+.1f}%, RVOL={relative_volume:.2f}x, RV={realized_vol_ann:.1f}% → Favor {direction_word}"
         )
 

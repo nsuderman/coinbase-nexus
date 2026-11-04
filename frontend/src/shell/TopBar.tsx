@@ -469,7 +469,7 @@ const ChampionsCupPopover: React.FC<{ nexus: Nexus; onOpenPortfolio: () => void 
       <div className="mt-2.5 grid grid-cols-2 gap-2">
         <div className="rounded-md border border-line bg-canvas p-2.5">
           <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-fg-3">
-            <span>PnL Notional (Realized)</span>
+            <span>PnL Notional</span>
             {cup.rank_notional && <span className="num font-semibold text-amber-300">No. {cup.rank_notional}</span>}
           </div>
           <div className={cn('num mt-0.5 text-base font-bold', cup.net_pnl_usd >= 0 ? 'text-up' : 'text-down')}>
@@ -482,7 +482,7 @@ const ChampionsCupPopover: React.FC<{ nexus: Nexus; onOpenPortfolio: () => void 
 
         <div className="rounded-md border border-line bg-canvas p-2.5">
           <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-fg-3">
-            <span>PnL Percent (Realized)</span>
+            <span>PnL Percent</span>
             {cup.rank_pct && <span className="num font-semibold text-amber-300">No. {cup.rank_pct}</span>}
           </div>
           <div className={cn('num mt-0.5 text-base font-bold', cup.return_pct >= 0 ? 'text-up' : 'text-down')}>

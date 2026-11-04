@@ -929,8 +929,8 @@ def get_champions_cup_telemetry(
         net_pnl_usd = round(float(total_equity) - baseline_eq, 2)
     realized_equity = round(baseline_eq + net_pnl_usd, 2)
     return_pct = round((net_pnl_usd / baseline_eq) * 100.0, 2) if baseline_eq > 0 else 0.0
-    rank_notional = int(state.get("rank_notional") or 556)
-    rank_pct = int(state.get("rank_pct") or 679)
+    rank_notional = int(state.get("rank_notional") or 1784)
+    rank_pct = int(state.get("rank_pct") or 1588)
 
     venue = _active_venue()
     with _lock:

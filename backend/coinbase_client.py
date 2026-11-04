@@ -1404,7 +1404,7 @@ class CoinbaseMarketHub:
                     headers={"Authorization": f"Bearer {ord_tok}"},
                 ),
                 client.get(
-                    f"{REST_BASE}{fil_path}?limit=50",
+                    f"{REST_BASE}{fil_path}?limit=100",
                     headers={"Authorization": f"Bearer {fil_tok}"},
                 ),
                 return_exceptions=True,
@@ -1420,7 +1420,38 @@ class CoinbaseMarketHub:
                 open_orders = r_ord.json().get("orders") or []
             fills = []
             if not isinstance(r_fil, Exception) and r_fil.status_code == 200:
-                fills = r_fil.json().get("fills") or []
+                fil_json = r_fil.json()
+                fills = fil_json.get("fills") or []
+                if not hasattr(self, "_cached_comp_fills"):
+                    self._cached_comp_fills: dict[str, dict[str, Any]] = {}
+                    cursor = str(fil_json.get("cursor") or "")
+                    for _ in range(3):
+                        if not cursor or not fills:
+                            break
+                        if str(fills[-1].get("trade_time") or "") < "2026-11-04T00:00:00Z":
+                            break
+                        p_tok = build_cdp_jwt("GET", fil_path)
+                        r_p2 = await client.get(
+                            f"{REST_BASE}{fil_path}?limit=100&cursor={cursor}",
+                            headers={"Authorization": f"Bearer {p_tok}"},
+                        )
+                        if r_p2.status_code != 200:
+                            break
+                        p2_json = r_p2.json()
+                        p2_fills = p2_json.get("fills") or []
+                        if not p2_fills:
+                            break
+                        fills.extend(p2_fills)
+                        cursor = str(p2_json.get("cursor") or "")
+                for fl in fills:
+                    fid = str(fl.get("entry_id") or fl.get("trade_id") or f"{fl.get('order_id')}_{fl.get('trade_time')}")
+                    if fid and str(fl.get("trade_time") or "") >= "2026-11-03T00:00:00Z":
+                        self._cached_comp_fills[fid] = fl
+                fills = sorted(
+                    self._cached_comp_fills.values(),
+                    key=lambda x: str(x.get("trade_time") or ""),
+                    reverse=True,
+                )
             return {
                 "ok": True,
                 "positions": positions,

@@ -333,7 +333,7 @@ export const PortfolioView: React.FC<{ nexus: Nexus; onOpenMarket?: (pid: string
           <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
             <div className="rounded-md border border-line bg-canvas/80 p-3">
               <div className="flex items-center justify-between text-2xs uppercase tracking-wider text-fg-3">
-                <span>PnL Notional (Realized)</span>
+                <span>PnL Notional</span>
                 {p.champions_cup.rank_notional && (
                   <span className="num rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
                     No. {p.champions_cup.rank_notional}
@@ -355,7 +355,7 @@ export const PortfolioView: React.FC<{ nexus: Nexus; onOpenMarket?: (pid: string
 
             <div className="rounded-md border border-line bg-canvas/80 p-3">
               <div className="flex items-center justify-between text-2xs uppercase tracking-wider text-fg-3">
-                <span>PnL Percent (Realized)</span>
+                <span>PnL Percent</span>
                 {p.champions_cup.rank_pct && (
                   <span className="num rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
                     No. {p.champions_cup.rank_pct}

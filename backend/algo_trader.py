@@ -340,7 +340,7 @@ class AlgoTraderEngine:
                 total_equity=total_equity,
                 initial_cap=initial_cap,
                 open_cde_notional=gross_notional,
-                realized_pnl=realized_pnl,
+                realized_pnl=round(realized_pnl + open_gross_upnl - open_entry_fees, 2),
             ),
         }
 
@@ -511,9 +511,9 @@ class AlgoTraderEngine:
                     ):
                         pos["take_profit"] = runner_tp_target
                 else:
-                    be_trigger_pct = 0.42 if is_macro_p else 0.58
-                    if not has_banked_tp1 and hwm_move_pct >= be_trigger_pct and locked_sl_pct < 0.22:
-                        be_sl = round(entry * (1.0 + 0.0024 if side == "LONG" else 1.0 - 0.0024), 6)
+                    be_trigger_pct = 0.55 if is_macro_p else 0.82
+                    if not has_banked_tp1 and hwm_move_pct >= be_trigger_pct and locked_sl_pct < 0.28:
+                        be_sl = round(entry * (1.0 + 0.0032 if side == "LONG" else 1.0 - 0.0032), 6)
                         if (side == "LONG" and be_sl > pos["stop_loss"]) or (side == "SHORT" and be_sl < pos["stop_loss"]):
                             pos["stop_loss"] = be_sl
 
@@ -1789,10 +1789,28 @@ class AlgoTraderEngine:
                 2,
             )
             live_closed_fees = round(max(0.0, live_today_fees - live_open_fees), 2)
-            # Note: Coinbase's total_usd_balance (live_cap) is settled cash balance; do NOT add live_open_fees
-            # so opening/holding positions never shifts realized_pnl.
-            comp_cfm_offset = float(get_kv("champions_cup_cfm_offset") or -70.64)
-            cur_realized_eq = round(live_cap + daily_rpnl + comp_cfm_offset, 2)
+            comp_fut_fills = [
+                f for f in raw_fills
+                if f.get("product_type") == "FUTURE"
+                and str(f.get("trade_time") or "") >= "2026-11-04T00:00:00Z"
+            ]
+            comp_today_fees = round(
+                sum(
+                    float(
+                        (fl.get("commission_detail_total") or {}).get("total_commission")
+                        or fl.get("commission")
+                        or 0.0
+                    )
+                    for fl in comp_fut_fills
+                ),
+                2,
+            )
+            comp_closed_fees = round(max(0.0, comp_today_fees - live_open_fees), 2)
+            funding_pnl = float((bal.get("funding_pnl") or {}).get("value") or 0.0)
+            # On Coinbase CFM, total_usd_balance (live_cap) is start-of-session cash and daily_realized_pnl (daily_rpnl)
+            # is GROSS realized PnL before commissions. Subtracting comp_closed_fees + funding_pnl gives exact closed-trade
+            # realized equity, and adding (open_gross_upnl - open_entry_fees) matches Coinbase's leaderboard to the cent.
+            cur_realized_eq = round(live_cap + daily_rpnl + funding_pnl - comp_closed_fees, 2)
 
             port = get_kv("portfolio") or {
                 "initial_capital": live_cap,
@@ -1862,21 +1880,6 @@ class AlgoTraderEngine:
                     }
                 )
             if comp_start_eq > 10.0 and now >= champions_cup_start_ts:
-                comp_fut_fills = [
-                    f for f in today_fut_fills
-                    if str(f.get("trade_time") or "") >= "2026-11-04T00:00:00Z"
-                ]
-                comp_today_fees = round(
-                    sum(
-                        float(
-                            (fl.get("commission_detail_total") or {}).get("total_commission")
-                            or fl.get("commission")
-                            or 0.0
-                        )
-                        for fl in comp_fut_fills
-                    ),
-                    2,
-                )
                 port["total_fees"] = comp_today_fees
                 port["realized_pnl"] = round(cur_realized_eq - comp_start_eq, 2)
             elif live_today_fees > 0:

@@ -527,18 +527,28 @@ export const PortfolioView: React.FC<{ nexus: Nexus; onOpenMarket?: (pid: string
       <PositionsTable nexus={nexus} onOpenMarket={onOpenMarket} />
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        <Panel className="xl:col-span-6" title="PnL by strategy" description="Total Net PnL (Realized + Open uPnL)">
+        <Panel className="xl:col-span-6" title="PnL by strategy" description="Total Net PnL · Win Rate · Realized + Open uPnL">
           <PnlBars
             rows={(a?.by_strategy ?? [])
               .filter((s) => s.closed > 0 || s.entries > 0)
               .sort((x, y) => y.net_pnl - x.net_pnl)
-              .map((s: any) => ({
-                label: s.strategy_id.replace(/_/g, ' ').toLowerCase(),
-                value: s.net_pnl,
-                gross: s.gross_pnl,
-                fees: s.fees_usd,
-                sub: `Realized ${formatUsd(s.realized_pnl ?? s.net_pnl, { sign: true })} · Open ${formatUsd(s.unrealized_pnl ?? 0, { sign: true })} · fees −${formatUsd(s.fees_usd)}`,
-              }))}
+              .map((s: any) => {
+                const winRate = s.closed > 0 ? Math.round((s.wins / s.closed) * 100) : null;
+                const wlBadge = s.closed > 0 ? `${s.wins}W·${s.losses}L (${winRate}%) · ` : '';
+                return {
+                  label: s.strategy_id === 'VCP_MINERVINI'
+                    ? 'VCP Minervini (High-RVOL)'
+                    : s.strategy_id === 'SPARK_NEURAL_ALPHA'
+                    ? 'DGX Spark Neural Alpha'
+                    : s.strategy_id === 'VOL_BREAKOUT_PERP'
+                    ? 'Vol Breakout Perp'
+                    : s.strategy_id.replace(/_/g, ' ').toLowerCase(),
+                  value: s.net_pnl,
+                  gross: s.gross_pnl,
+                  fees: s.fees_usd,
+                  sub: `${wlBadge}Realized ${formatUsd(s.realized_pnl ?? s.net_pnl, { sign: true })} · Open ${formatUsd(s.unrealized_pnl ?? 0, { sign: true })} · fees −${formatUsd(s.fees_usd)}`,
+                };
+              })}
           />
         </Panel>
 

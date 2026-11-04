@@ -1509,6 +1509,24 @@ class AlgoTraderEngine:
                     resolved_sl = default_sl
 
                 snap = quant_engine.snapshots.get(pid, {})
+                orig_open_trd = None
+                if not prev:
+                    try:
+                        from backend.db import get_conn
+                        with get_conn() as c_op:
+                            r_op = c_op.execute(
+                                "SELECT strategy_id, alpha_score, spark_conviction, rationale, created_at FROM trades WHERE product_id = ? AND action LIKE 'OPEN_%' ORDER BY created_at DESC LIMIT 1",
+                                (pid,),
+                            ).fetchone()
+                            if r_op:
+                                orig_open_trd = dict(r_op)
+                    except Exception:
+                        orig_open_trd = None
+                fallback_strat = (
+                    "VCP_MINERVINI"
+                    if (snap.get("is_vcp") or str(snap.get("regime") or "").startswith("VCP_MINERVINI"))
+                    else (snap.get("dominant_strategy") or "COINBASE_CFM_LIVE")
+                )
                 pos_obj = {
                     "id": prev["id"] if prev else f"pos-live-{pid.lower()}",
                     "product_id": pid,
@@ -1532,15 +1550,15 @@ class AlgoTraderEngine:
                         if (prev and side == "LONG")
                         else (min(float(prev["high_watermark_price"]), mark_px) if prev else mark_px)
                     ),
-                    "strategy_id": prev.get("strategy_id") if prev else (snap.get("dominant_strategy") or "COINBASE_CFM_LIVE"),
-                    "alpha_score": float(snap.get("alpha_score") or (prev.get("alpha_score") if prev else 0.0)),
-                    "spark_conviction": float(snap.get("conviction_abs") or (prev.get("spark_conviction") if prev else 70.0)),
+                    "strategy_id": prev.get("strategy_id") if prev else ((orig_open_trd or {}).get("strategy_id") or fallback_strat),
+                    "alpha_score": float((orig_open_trd or {}).get("alpha_score") or snap.get("alpha_score") or (prev.get("alpha_score") if prev else 0.0)),
+                    "spark_conviction": float((orig_open_trd or {}).get("spark_conviction") or snap.get("conviction_abs") or (prev.get("spark_conviction") if prev else 70.0)),
                     "spark_rationale": (
                         prev.get("spark_rationale")
                         if prev
-                        else (snap.get("quant_summary") or f"Synced live Coinbase CFM {side} contract ({contracts:g}x @ ${entry_px:,.2f})")
+                        else ((orig_open_trd or {}).get("rationale") or snap.get("quant_summary") or f"Synced live Coinbase CFM {side} contract ({contracts:g}x @ ${entry_px:,.2f})")
                     ),
-                    "opened_at": float(prev["opened_at"]) if prev else now,
+                    "opened_at": float(prev["opened_at"]) if prev else float((orig_open_trd or {}).get("created_at") or now),
                     "updated_at": now,
                 }
                 upsert_position(pos_obj)
@@ -2695,10 +2713,15 @@ class AlgoTraderEngine:
                 report["exits"] += 1
                 rotated_from = lag["display_name"]
             try:
+                exec_strat_id = (
+                    "VCP_MINERVINI"
+                    if (cand.get("is_vcp") or str(cand.get("regime") or "").startswith("VCP_MINERVINI"))
+                    else cand["dominant_strategy"]
+                )
                 new_pos = await self.open_position(
                     product_id=pid,
                     side=c_side,
-                    strategy_id=cand["dominant_strategy"],
+                    strategy_id=exec_strat_id,
                     rationale=cand["quant_summary"],
                     spark_conviction=cand["conviction_abs"],
                 )

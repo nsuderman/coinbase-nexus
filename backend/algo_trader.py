@@ -2293,7 +2293,12 @@ class AlgoTraderEngine:
             is_dead_trough_utc = 7.0 <= utc_hour < 11.5     # 1:00 AM - 5:30 AM CT (lowest liquidity trough)
             is_us_equity_index = cand["product_id"] in ("TEK-19DEC30-CDE", "AIP-19DEC30-CDE", "DEF-19DEC30-CDE", "US5-19DEC30-CDE", "MC-17DEC26-CDE")
             us_equity_off_hours = is_us_equity_index and (utc_hour >= 21.0 or utc_hour < 13.5)
-            min_rvol_req = 1.85 if is_dead_trough_utc else (1.50 if is_dead_overnight_utc else 1.10)
+            is_vcp_cand = bool(cand.get("is_vcp")) or str(cand.get("regime") or "").startswith("VCP_MINERVINI")
+            min_rvol_req = (
+                (1.20 if is_dead_trough_utc else 1.10)
+                if is_vcp_cand
+                else (1.85 if is_dead_trough_utc else (1.50 if is_dead_overnight_utc else 1.20))
+            )
             illiquid = (
                 not has_live_bbo
                 or not has_real_candles
@@ -2327,18 +2332,14 @@ class AlgoTraderEngine:
             # Multi-Timeframe Alignment + VCP vs Non-VCP Anti-Chase Gate:
             # Confirmed VCP setups can break out up to 0.85% from EMA9 (Z <= 1.90, RSI 30-70).
             # Non-VCP momentum setups must be within 0.50% of EMA9 (Z <= 1.45, RSI 36-64, Conviction >= 64, RVOL >= 1.20x).
-            is_vcp_cand = bool(cand.get("is_vcp")) or str(cand.get("regime") or "").startswith("VCP_MINERVINI")
             cand_vwap_dev = abs(float(cand.get("vwap_dev_pct") or 0.0))
             cand_ema9_dist = abs(float(cand.get("ema9_dist_pct") or 0.0))
             req_conv_thresh = min_alpha if is_vcp_cand else max(64.0, min_alpha)
-            req_rvol_thresh = min_rvol_req if is_vcp_cand else max(1.20, min_rvol_req)
             max_ema9_dist = 0.85 if is_vcp_cand else 0.50
             max_vwap_dev = 1.85 if is_vcp_cand else 1.35
             max_entry_z = 1.90 if is_vcp_cand else 1.45
             max_entry_rsi = 70.0 if is_vcp_cand else 64.0
             min_entry_rsi = 30.0 if is_vcp_cand else 36.0
-            if rvol < req_rvol_thresh:
-                illiquid = True
             exhausted = (
                 cand_vwap_dev > max_vwap_dev
                 or cand_ema9_dist > max_ema9_dist
@@ -2434,10 +2435,11 @@ class AlgoTraderEngine:
         annotated.sort(key=lambda cs: _vcp_volume_priority(cs[0]), reverse=True)
 
         def _finalize_candidates() -> None:
+            pool = [cs for cs in annotated if allow_spot or cs[0]["contract_type"] != "SPOT"]
             ranked = sorted(
-                annotated,
+                pool,
                 key=lambda cs: (
-                    0 if cs[1] in ("LOW_LIQUIDITY", "SPOT_NO_SHORT", "NO_PRICE") else 1,
+                    0 if cs[1] in ("LOW_LIQUIDITY", "SPOT_NO_SHORT", "SPOT_DISABLED", "NO_PRICE") else 1,
                     _vcp_volume_priority(cs[0]),
                 ),
                 reverse=True,

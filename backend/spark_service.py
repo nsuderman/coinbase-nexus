@@ -198,11 +198,19 @@ class DGXSparkService:
         def _is_vcp_snap(s: dict[str, Any]) -> bool:
             return bool(s.get("is_vcp")) or str(s.get("regime") or "").startswith("VCP_MINERVINI")
 
+        from backend.db import get_kv
+        allow_spot = bool((get_kv("algo_config") or {}).get("allow_spot", False))
+        positions = list_positions()
+        open_pids = {p["product_id"] for p in positions}
+        open_roots = {str(quant_engine.snapshots.get(p["product_id"], {}).get("root_symbol") or "") for p in positions}
+
         liquid_snaps = [
             s
             for s in all_snaps
             if s.get("has_live_bbo")
             and s.get("has_real_candles")
+            and s.get("product_id") not in open_pids
+            and str(s.get("root_symbol") or "") not in open_roots
             and float(s.get("conviction_abs") or 0.0) >= (54.0 if _is_vcp_snap(s) else 64.0)
             and float(s.get("rvol") or s.get("relative_volume") or 1.0) >= (1.10 if _is_vcp_snap(s) else 1.20)
             and abs(float(s.get("ema9_dist_pct") or 0.0)) <= (0.85 if _is_vcp_snap(s) else 0.50)
@@ -258,7 +266,8 @@ class DGXSparkService:
                     )
                 )
                 or (
-                    s.get("contract_type") == "SPOT"
+                    allow_spot
+                    and s.get("contract_type") == "SPOT"
                     and s.get("recommended_side") == "LONG"
                     and float(s.get("quote_volume_24h") or 0.0) >= (
                         500_000.0 if s.get("category") == "FX / Macro" else 2_500_000.0
@@ -278,7 +287,6 @@ class DGXSparkService:
             reverse=True,
         )
         top_setups = ranked[:8]
-        positions = list_positions()
 
         def _fmt_snap(s: dict[str, Any]) -> str:
             rt_fee_bps = 2.0 if s["contract_type"] == "PERP_FUTURE" else 5.0

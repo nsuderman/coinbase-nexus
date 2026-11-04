@@ -1067,6 +1067,16 @@ class AlgoTraderEngine:
                 new_sl = round(new_entry * (1.0 + sl_dist_pct), 6)
                 new_tp = round(new_entry * (1.0 - tp_dist_pct), 6)
 
+            old_tp1 = float(pos.get("tp1_price") or self.custom_tp1_by_pid.get(pid) or 0.0)
+            if old_tp1 > 0 and old_entry > 0:
+                tp1_dist_pct = abs(old_tp1 - old_entry) / old_entry
+                new_tp1 = round(
+                    new_entry * (1.0 + tp1_dist_pct) if side == "LONG" else new_entry * (1.0 - tp1_dist_pct),
+                    6,
+                )
+                pos["tp1_price"] = new_tp1
+                self.custom_tp1_by_pid[pid] = new_tp1
+
             pos["entry_price"] = new_entry
             pos["contracts"] = new_contracts
             pos["base_quantity"] = new_qty

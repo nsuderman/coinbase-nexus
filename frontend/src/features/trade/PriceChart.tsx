@@ -728,6 +728,31 @@ export const PriceChart: React.FC<Props> = ({
               pos.take_profit > 0 && pos.entry_price > 0
                 ? Math.abs(pos.take_profit - pos.entry_price) / pos.entry_price
                 : 0.022;
+            const isGold = pos.product_id.startsWith('PAU') || pos.product_id.startsWith('GOL');
+            const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'SLR', 'GOL', 'PAU', 'OIL', 'COP', 'NAT'].some((k) =>
+              pos.product_id.startsWith(k)
+            );
+            const isChopScalp = pos.strategy_id === 'CHOP_RANGE_SCALP';
+            const defTp1Pct = isChopScalp ? 0.0065 : isGold ? 0.005919 : isMacro ? 0.0075 : 0.009;
+            const oldTp1 =
+              pos.tp1_price && pos.tp1_price > 0
+                ? pos.tp1_price
+                : pos.side === 'LONG'
+                  ? pos.entry_price * (1 + defTp1Pct)
+                  : pos.entry_price * (1 - defTp1Pct);
+            const tp1DistPct =
+              oldTp1 > 0 && pos.entry_price > 0 ? Math.abs(oldTp1 - pos.entry_price) / pos.entry_price : defTp1Pct;
+            const newTp1 = pos.side === 'LONG' ? newEntry * (1 + tp1DistPct) : newEntry * (1 - tp1DistPct);
+            const oldTp1NetUsd =
+              (pos.side === 'LONG'
+                ? (oldTp1 - pos.entry_price) * (oldQty * 0.5)
+                : (pos.entry_price - oldTp1) * (oldQty * 0.5)) -
+              oldRtFee * 0.5;
+            const newTp1NetUsd =
+              (pos.side === 'LONG'
+                ? (newTp1 - newEntry) * (newQty * 0.5)
+                : (newEntry - newTp1) * (newQty * 0.5)) -
+              newRtFee * 0.5;
             const newSl = pos.side === 'LONG' ? newEntry * (1 - slDistPct) : newEntry * (1 + slDistPct);
             const newTp = pos.side === 'LONG' ? newEntry * (1 + tpDistPct) : newEntry * (1 - tpDistPct);
             const oldSlNetUsd =
@@ -782,7 +807,7 @@ export const PriceChart: React.FC<Props> = ({
                     </button>
                   </div>
                 </div>
-                <div className="num grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+                <div className="num grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
                   <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
                     <div className="text-[10px] text-fg-3">Contracts (Size)</div>
                     <div className="mt-0.5 font-semibold text-fg">
@@ -832,7 +857,16 @@ export const PriceChart: React.FC<Props> = ({
                     </div>
                   </div>
                   <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
-                    <div className="text-[10px] text-fg-3">New Target (+{(tpDistPct * 100).toFixed(2)}%)</div>
+                    <div className="text-[10px] text-fg-3">New TP1 (50% Out · +{(tp1DistPct * 100).toFixed(2)}%)</div>
+                    <div className="mt-0.5 font-semibold text-cyan-300">
+                      {formatPrice(oldTp1)} → {formatPrice(newTp1)}
+                    </div>
+                    <div className="text-[10px] text-cyan-300/80">
+                      50% Net {formatUsd(oldTp1NetUsd, { sign: true })} → {formatUsd(newTp1NetUsd, { sign: true })}
+                    </div>
+                  </div>
+                  <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
+                    <div className="text-[10px] text-fg-3">New TP2 (+{(tpDistPct * 100).toFixed(2)}%)</div>
                     <div className="mt-0.5 font-semibold text-up">
                       {formatPrice(pos.take_profit)} → {formatPrice(newTp)}
                     </div>

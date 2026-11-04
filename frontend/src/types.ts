@@ -93,6 +93,7 @@ export interface Position {
   margin_used_usd: number;
   stop_loss: number;
   take_profit: number;
+  tp1_price?: number;
   high_watermark_price: number;
   unrealized_pnl: number;
   gross_unrealized_pnl?: number;

@@ -21,6 +21,15 @@ const C = {
 };
 
 type Indicator = 'ema' | 'vwap' | 'bb' | 'rsi';
+type BracketKey = 'stop' | 'tp1' | 'tp2';
+
+const roundBracketPrice = (raw: number, refPx: number): number => {
+  const v = Math.max(0.00001, raw);
+  if (refPx >= 1000) return Number(v.toFixed(2));
+  if (refPx >= 10) return Number(v.toFixed(3));
+  if (refPx >= 1) return Number(v.toFixed(4));
+  return Number(v.toFixed(5));
+};
 
 interface Props {
   chartData: ChartSeriesData | null;
@@ -29,6 +38,10 @@ interface Props {
   positions: Position[];
   onScaleIn?: (posId: string, contracts: number) => Promise<void>;
   onOpenContracts?: (productId: string, side: 'LONG' | 'SHORT', contracts: number) => Promise<void>;
+  onUpdateBrackets?: (
+    posId: string,
+    brackets: { stop_loss?: number; take_profit?: number; tp1_price?: number }
+  ) => Promise<void>;
 }
 
 export const PriceChart: React.FC<Props> = ({
@@ -38,6 +51,7 @@ export const PriceChart: React.FC<Props> = ({
   positions,
   onScaleIn,
   onOpenContracts,
+  onUpdateBrackets,
 }) => {
   const { ref, width } = useMeasuredWidth(900);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -59,6 +73,19 @@ export const PriceChart: React.FC<Props> = ({
     | { mode: 'open'; side: 'LONG' | 'SHORT'; contracts: number }
     | null
   >(null);
+  const [draggingBracket, setDraggingBracket] = useState<{
+    field: BracketKey;
+    label: string;
+    oldPrice: number;
+    currentPrice: number;
+  } | null>(null);
+  const [pendingBracket, setPendingBracket] = useState<{
+    field: BracketKey;
+    label: string;
+    oldPrice: number;
+    newPrice: number;
+    inputText: string;
+  } | null>(null);
   const dragRef = useRef<{ startX: number; startOffset: number; step: number } | null>(null);
   const nowMs = useNow(1000);
   const candleCountdown = useMemo(() => {
@@ -101,6 +128,8 @@ export const PriceChart: React.FC<Props> = ({
     setPanOffset(0);
     setHover(null);
     setPendingAction(null);
+    setDraggingBracket(null);
+    setPendingBracket(null);
   }, [chartData?.product_id, timeframe]);
 
   const zoomBy = (factor: number, anchorRatio = 0.85) => {
@@ -566,12 +595,13 @@ export const PriceChart: React.FC<Props> = ({
             const slAboveFeeBe =
               pos.side === 'LONG' ? pos.stop_loss >= feeBePx : pos.stop_loss <= feeBePx;
             const tp1Pct = isChopScalp ? 0.0065 : isGold ? 0.005919 : isMacro ? 0.0075 : 0.0090;
-            const tp1Px =
+            const defaultTp1Px =
               isGold && pos.side === 'LONG' && pos.entry_price >= 3900 && pos.entry_price <= 3955
                 ? 3960.0
                 : pos.side === 'LONG'
                   ? pos.entry_price * (1 + tp1Pct)
                   : pos.entry_price * (1 - tp1Pct);
+            const tp1Px = pos.tp1_price && pos.tp1_price > 0 ? pos.tp1_price : defaultTp1Px;
             const slLocked =
               pos.side === 'LONG' ? pos.stop_loss > pos.entry_price : pos.stop_loss < pos.entry_price;
             return (
@@ -589,17 +619,68 @@ export const PriceChart: React.FC<Props> = ({
                     <span className="text-[10px] opacity-80">({formatUsd(rtFeeUsd)} fees)</span>
                   </span>
                 )}
-                <span className={slLocked ? 'text-up' : 'text-down'}>
-                  {slLocked ? '🔒 Locked SL' : 'Stop'} <strong className="font-semibold">{formatPrice(pos.stop_loss)}</strong>
-                </span>
+                <button
+                  type="button"
+                  title="Click or drag the Stop line on the chart to adjust Stop-Loss"
+                  onClick={() =>
+                    setPendingBracket({
+                      field: 'stop',
+                      label: slLocked ? 'Locked Profit SL' : 'Stop-Loss (SL)',
+                      oldPrice: pos.stop_loss,
+                      newPrice: pos.stop_loss,
+                      inputText: String(roundBracketPrice(pos.stop_loss, pos.entry_price)),
+                    })
+                  }
+                  className={cn(
+                    'rounded px-1 py-0.5 transition-colors hover:bg-white/5',
+                    slLocked ? 'text-up' : 'text-down'
+                  )}
+                >
+                  {slLocked ? '🔒 Locked SL' : 'Stop'}{' '}
+                  <strong className="font-semibold underline decoration-dotted underline-offset-2">
+                    {formatPrice(pos.stop_loss)}
+                  </strong>
+                </button>
                 {!slLocked && (
-                  <span className="text-cyan-300">
-                    {isChopScalp ? 'Fee-Lock (+0.65%)' : 'TP1 (50%)'} <strong className="font-semibold">{formatPrice(tp1Px)}</strong>
-                  </span>
+                  <button
+                    type="button"
+                    title="Click or drag the TP1 line on the chart to adjust 50% scale-out target"
+                    onClick={() =>
+                      setPendingBracket({
+                        field: 'tp1',
+                        label: isChopScalp ? 'Fee-Lock Trigger' : 'TP1 (50% Scale-Out)',
+                        oldPrice: tp1Px,
+                        newPrice: tp1Px,
+                        inputText: String(roundBracketPrice(tp1Px, pos.entry_price)),
+                      })
+                    }
+                    className="rounded px-1 py-0.5 text-cyan-300 transition-colors hover:bg-white/5"
+                  >
+                    {isChopScalp ? 'Fee-Lock (+0.65%)' : 'TP1 (50%)'}{' '}
+                    <strong className="font-semibold underline decoration-dotted underline-offset-2">
+                      {formatPrice(tp1Px)}
+                    </strong>
+                  </button>
                 )}
-                <span className="text-up">
-                  {isChopScalp ? 'Target' : 'TP2 (Runner)'} <strong className="font-semibold">{formatPrice(pos.take_profit)}</strong>
-                </span>
+                <button
+                  type="button"
+                  title="Click or drag the TP2 line on the chart to adjust full Take-Profit target"
+                  onClick={() =>
+                    setPendingBracket({
+                      field: 'tp2',
+                      label: isChopScalp ? 'Target' : 'TP2 (Full Target)',
+                      oldPrice: pos.take_profit,
+                      newPrice: pos.take_profit,
+                      inputText: String(roundBracketPrice(pos.take_profit, pos.entry_price)),
+                    })
+                  }
+                  className="rounded px-1 py-0.5 text-up transition-colors hover:bg-white/5"
+                >
+                  {isChopScalp ? 'Target' : 'TP2 (Runner)'}{' '}
+                  <strong className="font-semibold underline decoration-dotted underline-offset-2">
+                    {formatPrice(pos.take_profit)}
+                  </strong>
+                </button>
               </span>
             );
           })()}
@@ -879,17 +960,187 @@ export const PriceChart: React.FC<Props> = ({
           return null;
         })()}
 
+      {pendingBracket &&
+        pos &&
+        onUpdateBrackets &&
+        (() => {
+          const qty = pos.base_quantity || (pos.contracts || 1) * (pos.contract_size || 1);
+          const isTp1 = pendingBracket.field === 'tp1';
+          const effQty = isTp1 ? qty * 0.5 : qty;
+          const entryFeeUsd =
+            pos.entry_fee_usd && pos.entry_fee_usd > 0 ? pos.entry_fee_usd : pos.entry_price * qty * 0.0011;
+          const fullRtFee =
+            pos.round_trip_fee_usd && pos.round_trip_fee_usd > 0
+              ? pos.round_trip_fee_usd
+              : entryFeeUsd + pos.entry_price * qty * 0.0011;
+          const effFee = isTp1 ? fullRtFee * 0.5 : fullRtFee;
+          const oldPx = pendingBracket.oldPrice;
+          const newPx = pendingBracket.newPrice;
+          const oldPctEntry = pos.entry_price > 0 ? ((oldPx - pos.entry_price) / pos.entry_price) * 100 : 0;
+          const newPctEntry = pos.entry_price > 0 ? ((newPx - pos.entry_price) / pos.entry_price) * 100 : 0;
+          const markPx = chartData.snapshot.price || pos.mark_price;
+          const newPctMark = markPx > 0 ? ((newPx - markPx) / markPx) * 100 : 0;
+          const oldGross =
+            pos.side === 'LONG' ? (oldPx - pos.entry_price) * effQty : (pos.entry_price - oldPx) * effQty;
+          const newGross =
+            pos.side === 'LONG' ? (newPx - pos.entry_price) * effQty : (pos.entry_price - newPx) * effQty;
+          const oldNetUsd = oldGross - effFee;
+          const newNetUsd = newGross - effFee;
+          const toneCol =
+            pendingBracket.field === 'stop'
+              ? 'border-down/45 text-down'
+              : pendingBracket.field === 'tp1'
+                ? 'border-cyan-400/45 text-cyan-300'
+                : 'border-up/45 text-up';
+
+          const nudgePct = (deltaPct: number) => {
+            const next = roundBracketPrice(newPx * (1 + deltaPct / 100), pos.entry_price);
+            setPendingBracket((prev) =>
+              prev ? { ...prev, newPrice: next, inputText: String(next) } : null
+            );
+          };
+
+          return (
+            <div className={cn('border-b bg-bg-2/95 px-3 py-3 text-xs shadow-lg sm:px-4', toneCol.split(' ')[0])}>
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={cn(
+                      'rounded px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide',
+                      pendingBracket.field === 'stop'
+                        ? 'bg-down/20 text-down'
+                        : pendingBracket.field === 'tp1'
+                          ? 'bg-cyan-400/20 text-cyan-300'
+                          : 'bg-up/20 text-up'
+                    )}
+                  >
+                    Confirm {pendingBracket.label} Move
+                  </span>
+                  <span className="font-semibold text-fg">
+                    {pos.display_name} ({pos.contracts || 1}x {pos.side}) · Drag line or type exact price:
+                  </span>
+                  <div className="num flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => nudgePct(-0.25)}
+                      className="rounded border border-line bg-panel px-1.5 py-0.5 text-[11px] text-fg-2 hover:border-line-strong hover:text-fg"
+                    >
+                      −0.25%
+                    </button>
+                    <input
+                      type="text"
+                      value={pendingBracket.inputText}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const parsed = Number(raw);
+                        setPendingBracket((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                inputText: raw,
+                                newPrice: Number.isFinite(parsed) && parsed > 0 ? parsed : prev.newPrice,
+                              }
+                            : null
+                        );
+                      }}
+                      className="num w-28 rounded border border-line-strong bg-panel px-2 py-0.5 text-xs font-bold text-fg focus:border-accent focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => nudgePct(0.25)}
+                      className="rounded border border-line bg-panel px-1.5 py-0.5 text-[11px] text-fg-2 hover:border-line-strong hover:text-fg"
+                    >
+                      +0.25%
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={scalingBusy || newPx <= 0}
+                    onClick={async () => {
+                      setScalingBusy(true);
+                      try {
+                        await onUpdateBrackets(pos.id, {
+                          ...(pendingBracket.field === 'stop' ? { stop_loss: newPx } : {}),
+                          ...(pendingBracket.field === 'tp1' ? { tp1_price: newPx } : {}),
+                          ...(pendingBracket.field === 'tp2' ? { take_profit: newPx } : {}),
+                        });
+                        setPendingBracket(null);
+                      } finally {
+                        setScalingBusy(false);
+                      }
+                    }}
+                    className={cn(
+                      'rounded-md px-3 py-1 text-xs font-bold text-bg shadow-sm transition-opacity hover:opacity-90 disabled:opacity-40',
+                      pendingBracket.field === 'stop'
+                        ? 'bg-down'
+                        : pendingBracket.field === 'tp1'
+                          ? 'bg-cyan-400'
+                          : 'bg-up'
+                    )}
+                  >
+                    {scalingBusy ? 'Saving…' : `Confirm ${pendingBracket.label} @ ${formatPrice(newPx)}`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={scalingBusy}
+                    onClick={() => setPendingBracket(null)}
+                    className="rounded-md border border-line bg-panel px-2.5 py-1 text-xs text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+              <div className="num grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
+                  <div className="text-[10px] text-fg-3">Level Price (Before → After)</div>
+                  <div className="mt-0.5 font-semibold text-fg">
+                    {formatPrice(oldPx)} → <span className={toneCol.split(' ')[1]}>{formatPrice(newPx)}</span>
+                  </div>
+                </div>
+                <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
+                  <div className="text-[10px] text-fg-3">% From Avg Entry ({formatPrice(pos.entry_price)})</div>
+                  <div className="mt-0.5 font-semibold text-fg">
+                    {oldPctEntry >= 0 ? '+' : ''}
+                    {oldPctEntry.toFixed(2)}% →{' '}
+                    <span className={toneCol.split(' ')[1]}>
+                      {newPctEntry >= 0 ? '+' : ''}
+                      {newPctEntry.toFixed(2)}%
+                    </span>
+                  </div>
+                </div>
+                <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
+                  <div className="text-[10px] text-fg-3">% From Live Mark ({formatPrice(markPx)})</div>
+                  <div className="mt-0.5 font-semibold text-fg">
+                    {newPctMark >= 0 ? '+' : ''}
+                    {newPctMark.toFixed(2)}% ({formatPrice(Math.abs(newPx - markPx))} away)
+                  </div>
+                </div>
+                <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
+                  <div className="text-[10px] text-fg-3">
+                    {isTp1 ? 'Net Profit on 50% Scale-Out (after Fees)' : 'Net PnL at Level (after 2x Fees)'}
+                  </div>
+                  <div className={cn('mt-0.5 font-semibold', newNetUsd >= 0 ? 'text-up' : 'text-down')}>
+                    {formatUsd(oldNetUsd, { sign: true })} → {formatUsd(newNetUsd, { sign: true })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
       <svg
         ref={svgRef}
         width={width}
         height={g.height}
         className={cn(
           'block max-w-full select-none touch-pan-y',
-          isDragging ? 'cursor-grabbing' : 'cursor-grab'
+          draggingBracket ? 'cursor-ns-resize' : isDragging ? 'cursor-grabbing' : 'cursor-grab'
         )}
         onDoubleClick={resetView}
         onMouseDown={(e) => {
-          if (e.button !== 0) return;
+          if (e.button !== 0 || draggingBracket) return;
           dragRef.current = {
             startX: e.clientX,
             startOffset: clampedOffset,
@@ -898,16 +1149,53 @@ export const PriceChart: React.FC<Props> = ({
           setIsDragging(true);
         }}
         onMouseUp={() => {
+          if (draggingBracket) {
+            const rounded = roundBracketPrice(
+              draggingBracket.currentPrice,
+              pos?.entry_price || chartData.snapshot.price
+            );
+            setPendingBracket({
+              field: draggingBracket.field,
+              label: draggingBracket.label,
+              oldPrice: draggingBracket.oldPrice,
+              newPrice: rounded,
+              inputText: String(rounded),
+            });
+            setDraggingBracket(null);
+          }
           dragRef.current = null;
           setIsDragging(false);
         }}
         onMouseLeave={() => {
+          if (draggingBracket) {
+            const rounded = roundBracketPrice(
+              draggingBracket.currentPrice,
+              pos?.entry_price || chartData.snapshot.price
+            );
+            setPendingBracket({
+              field: draggingBracket.field,
+              label: draggingBracket.label,
+              oldPrice: draggingBracket.oldPrice,
+              newPrice: rounded,
+              inputText: String(rounded),
+            });
+            setDraggingBracket(null);
+          }
           dragRef.current = null;
           setIsDragging(false);
           setHover(null);
         }}
         onMouseMove={(e) => {
           const r = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
+          const localY = e.clientY - r.top;
+          if (draggingBracket) {
+            const clampedY = Math.max(g.priceTop + 4, Math.min(g.priceTop + g.priceH - 4, localY));
+            const rawPx = g.minP + ((g.priceTop + g.priceH - clampedY) / g.priceH) * (g.maxP - g.minP);
+            const nextPx = roundBracketPrice(rawPx, pos?.entry_price || chartData.snapshot.price);
+            setDraggingBracket((prev) => (prev ? { ...prev, currentPrice: nextPx } : null));
+            setHover({ idx: hover?.idx ?? bars.length - 1, y: localY });
+            return;
+          }
           if (dragRef.current) {
             const dx = e.clientX - dragRef.current.startX;
             const deltaBars = Math.round(dx / dragRef.current.step);
@@ -919,10 +1207,10 @@ export const PriceChart: React.FC<Props> = ({
           }
           const px = e.clientX - r.left - g.padL;
           const idx = Math.max(0, Math.min(bars.length - 1, Math.floor(px / g.step)));
-          setHover({ idx, y: e.clientY - r.top });
+          setHover({ idx, y: localY });
         }}
         onTouchStart={(e) => {
-          if (e.touches.length === 1) {
+          if (e.touches.length === 1 && !draggingBracket) {
             dragRef.current = {
               startX: e.touches[0].clientX,
               startOffset: clampedOffset,
@@ -932,6 +1220,15 @@ export const PriceChart: React.FC<Props> = ({
           }
         }}
         onTouchMove={(e) => {
+          if (e.touches.length === 1 && draggingBracket && svgRef.current) {
+            const r = svgRef.current.getBoundingClientRect();
+            const localY = e.touches[0].clientY - r.top;
+            const clampedY = Math.max(g.priceTop + 4, Math.min(g.priceTop + g.priceH - 4, localY));
+            const rawPx = g.minP + ((g.priceTop + g.priceH - clampedY) / g.priceH) * (g.maxP - g.minP);
+            const nextPx = roundBracketPrice(rawPx, pos?.entry_price || chartData.snapshot.price);
+            setDraggingBracket((prev) => (prev ? { ...prev, currentPrice: nextPx } : null));
+            return;
+          }
           if (e.touches.length === 1 && dragRef.current) {
             const dx = e.touches[0].clientX - dragRef.current.startX;
             const deltaBars = Math.round(dx / dragRef.current.step);
@@ -943,6 +1240,20 @@ export const PriceChart: React.FC<Props> = ({
           }
         }}
         onTouchEnd={() => {
+          if (draggingBracket) {
+            const rounded = roundBracketPrice(
+              draggingBracket.currentPrice,
+              pos?.entry_price || chartData.snapshot.price
+            );
+            setPendingBracket({
+              field: draggingBracket.field,
+              label: draggingBracket.label,
+              oldPrice: draggingBracket.oldPrice,
+              newPrice: rounded,
+              inputText: String(rounded),
+            });
+            setDraggingBracket(null);
+          }
           dragRef.current = null;
           setIsDragging(false);
         }}
@@ -1057,36 +1368,55 @@ export const PriceChart: React.FC<Props> = ({
             const aboveFeeBe =
               pos.side === 'LONG' ? pos.mark_price >= feeBePx : pos.mark_price <= feeBePx;
             const tp1Pct = isChopScalp ? 0.0065 : isGold ? 0.005919 : isMacro ? 0.0075 : 0.0090;
-            const tp1Px =
+            const defaultTp1Px =
               isGold && pos.side === 'LONG' && pos.entry_price >= 3900 && pos.entry_price <= 3955
                 ? 3960.0
                 : pos.side === 'LONG'
                   ? pos.entry_price * (1 + tp1Pct)
                   : pos.entry_price * (1 - tp1Pct);
+            const baseTp1Px = pos.tp1_price && pos.tp1_price > 0 ? pos.tp1_price : defaultTp1Px;
+            const effSlPx =
+              draggingBracket?.field === 'stop'
+                ? draggingBracket.currentPrice
+                : pendingBracket?.field === 'stop'
+                  ? pendingBracket.newPrice
+                  : pos.stop_loss;
+            const effTp1Px =
+              draggingBracket?.field === 'tp1'
+                ? draggingBracket.currentPrice
+                : pendingBracket?.field === 'tp1'
+                  ? pendingBracket.newPrice
+                  : baseTp1Px;
+            const effTp2Px =
+              draggingBracket?.field === 'tp2'
+                ? draggingBracket.currentPrice
+                : pendingBracket?.field === 'tp2'
+                  ? pendingBracket.newPrice
+                  : pos.take_profit;
             const slLocked =
               pos.side === 'LONG'
-                ? pos.stop_loss > pos.entry_price
-                : pos.stop_loss < pos.entry_price;
+                ? effSlPx > pos.entry_price
+                : effSlPx < pos.entry_price;
             const slAboveFeeBe =
               pos.side === 'LONG'
-                ? pos.stop_loss >= feeBePx
-                : pos.stop_loss <= feeBePx;
+                ? effSlPx >= feeBePx
+                : effSlPx <= feeBePx;
             const feeBeLabel = `${aboveFeeBe ? '✓ Fee BE' : 'Fee BE'} (2x Fees · ${formatUsd(rtFeeUsd)})`;
-            const levels: [string, number, string][] = [
-              ['Entry', pos.entry_price, '#a4a4af'],
+            const levels: [string, number, string, BracketKey | null, number][] = [
+              ['Entry', pos.entry_price, '#a4a4af', null, pos.entry_price],
               ...(slAboveFeeBe
                 ? []
-                : ([[feeBeLabel, feeBePx, aboveFeeBe ? '#34d399' : '#f59e0b']] as [string, number, string][])),
-              [slLocked ? 'Locked Profit SL' : 'Stop', pos.stop_loss, slLocked ? '#2ebd85' : C.down],
+                : ([[feeBeLabel, feeBePx, aboveFeeBe ? '#34d399' : '#f59e0b', null, feeBePx]] as [string, number, string, BracketKey | null, number][])),
+              [slLocked ? 'Locked Profit SL' : 'Stop', effSlPx, slLocked ? '#2ebd85' : C.down, 'stop', pos.stop_loss],
               ...(slLocked
                 ? []
-                : ([[isChopScalp ? 'Fee-Lock (+0.65%)' : 'TP1 (50% Out)', tp1Px, C.tp1]] as [string, number, string][])),
-              [isChopScalp ? 'Target' : 'TP2 (Runner)', pos.take_profit, C.up],
+                : ([[isChopScalp ? 'Fee-Lock (+0.65%)' : 'TP1 (50% Out)', effTp1Px, C.tp1, 'tp1', baseTp1Px]] as [string, number, string, BracketKey | null, number][])),
+              [isChopScalp ? 'Target' : 'TP2 (Runner)', effTp2Px, C.up, 'tp2', pos.take_profit],
             ];
             return levels;
           })()
             .filter(([, v]) => v > 0)
-            .map(([label, v, col]) => {
+            .map(([label, v, col, dragKey, origPx]) => {
               const inside = inRange(v);
               const clampedY = inside
                 ? g.y(v)
@@ -1097,17 +1427,19 @@ export const PriceChart: React.FC<Props> = ({
                 pos.entry_price > 0 && label !== 'Entry'
                   ? ((v - pos.entry_price) / pos.entry_price) * 100
                   : null;
-              const qty = pos.base_quantity || pos.contracts * (pos.contract_size || 1);
+              const fullQty = pos.base_quantity || pos.contracts * (pos.contract_size || 1);
+              const qty = dragKey === 'tp1' ? fullQty * 0.5 : fullQty;
               const grossAtV =
                 pos.side === 'LONG' ? (v - pos.entry_price) * qty : (pos.entry_price - v) * qty;
               const entryFeeUsd =
                 pos.entry_fee_usd && pos.entry_fee_usd > 0
                   ? pos.entry_fee_usd
-                  : pos.entry_price * qty * 0.0011;
-              const rtFeeUsd =
+                  : pos.entry_price * fullQty * 0.0011;
+              const fullRtFeeUsd =
                 pos.round_trip_fee_usd && pos.round_trip_fee_usd > 0
                   ? pos.round_trip_fee_usd
-                  : entryFeeUsd + v * qty * 0.0011;
+                  : entryFeeUsd + v * fullQty * 0.0011;
+              const rtFeeUsd = dragKey === 'tp1' ? fullRtFeeUsd * 0.5 : fullRtFeeUsd;
               const netUsdAtV = grossAtV - rtFeeUsd;
               const pctStr =
                 label === 'Entry'
@@ -1115,23 +1447,80 @@ export const PriceChart: React.FC<Props> = ({
                   : pctFromEntry !== null
                     ? ` (${pctFromEntry >= 0 ? '+' : ''}${pctFromEntry.toFixed(2)}% · ${formatUsd(Math.abs(netUsdAtV) < 0.01 ? 0 : netUsdAtV, { sign: true })})`
                     : '';
+              const isBeingDragged =
+                dragKey !== null && (draggingBracket?.field === dragKey || pendingBracket?.field === dragKey);
+              const startBracketDrag = (e: React.MouseEvent | React.TouchEvent) => {
+                if (!dragKey || !onUpdateBrackets) return;
+                e.stopPropagation();
+                setPendingAction(null);
+                setDraggingBracket({
+                  field: dragKey,
+                  label,
+                  oldPrice: origPx,
+                  currentPrice: v,
+                });
+              };
               return (
-                <g key={label}>
+                <g key={label} className={dragKey && onUpdateBrackets ? 'cursor-ns-resize' : undefined}>
                   <line
                     x1={g.padL}
                     x2={g.padL + g.plotW}
                     y1={clampedY}
                     y2={clampedY}
                     stroke={col}
-                    strokeDasharray={inside ? '5 4' : '2 4'}
-                    strokeOpacity={inside ? '0.8' : '0.55'}
+                    strokeWidth={isBeingDragged ? '2' : '1.1'}
+                    strokeDasharray={isBeingDragged ? '3 2' : inside ? '5 4' : '2 4'}
+                    strokeOpacity={isBeingDragged ? '1' : inside ? '0.82' : '0.55'}
                   />
+                  {dragKey && onUpdateBrackets && (
+                    <>
+                      <line
+                        x1={g.padL}
+                        x2={g.padL + g.plotW}
+                        y1={clampedY}
+                        y2={clampedY}
+                        stroke="transparent"
+                        strokeWidth="14"
+                        onMouseDown={startBracketDrag}
+                        onTouchStart={startBracketDrag}
+                      />
+                      <g
+                        onMouseDown={startBracketDrag}
+                        onTouchStart={startBracketDrag}
+                        transform={`translate(${g.padL + g.plotW - 58}, ${clampedY - 8})`}
+                      >
+                        <rect
+                          x={0}
+                          y={0}
+                          width={54}
+                          height={16}
+                          rx={3}
+                          fill="#12141a"
+                          stroke={col}
+                          strokeOpacity="0.65"
+                          strokeWidth="1"
+                        />
+                        <text
+                          x={27}
+                          y={11}
+                          fill={col}
+                          fontSize="9.5"
+                          fontWeight="700"
+                          textAnchor="middle"
+                        >
+                          ↕ Drag
+                        </text>
+                      </g>
+                    </>
+                  )}
                   <text
                     x={g.padL + 6}
                     y={clampedY - 4}
                     fill={col}
                     fontSize="10.5"
                     fontWeight="600"
+                    onMouseDown={dragKey && onUpdateBrackets ? startBracketDrag : undefined}
+                    onTouchStart={dragKey && onUpdateBrackets ? startBracketDrag : undefined}
                   >
                     {!inside ? (v >= g.maxP ? '▲ ' : '▼ ') : ''}
                     {label} {pos.side === 'LONG' ? '↑' : '↓'} {formatPrice(v)}

@@ -310,12 +310,13 @@ export const PositionsTable: React.FC<{
                 const aboveFeeBe =
                   p.side === 'LONG' ? p.mark_price >= feeBePx : p.mark_price <= feeBePx;
                 const tp1Pct = isChopScalp ? 0.0065 : isGold ? 0.005919 : isMacro ? 0.0075 : 0.0090;
-                const tp1Px =
+                const defaultTp1Px =
                   isGold && p.side === 'LONG' && p.entry_price >= 3900 && p.entry_price <= 3955
                     ? 3960.0
                     : p.side === 'LONG'
                       ? p.entry_price * (1 + tp1Pct)
                       : p.entry_price * (1 - tp1Pct);
+                const tp1Px = p.tp1_price && p.tp1_price > 0 ? p.tp1_price : defaultTp1Px;
                 const tp1Prog = bracketProgress(p.side, tp1Px, p.mark_price, p.stop_loss, p.take_profit).entry;
                 const slLocked =
                   p.side === 'LONG' ? p.stop_loss > p.entry_price : p.stop_loss < p.entry_price;

@@ -650,6 +650,29 @@ export function useNexus(enabled: boolean) {
     [toast]
   );
 
+  const updatePositionBrackets = useCallback(
+    async (
+      posId: string,
+      brackets: { stop_loss?: number; take_profit?: number; tp1_price?: number }
+    ) => {
+      try {
+        const { ok, data } = await postJson(`/api/orders/brackets/${posId}`, brackets);
+        if (!ok) {
+          toast(`Bracket update failed — ${data.detail || 'unknown error'}`, 'down');
+          return;
+        }
+        if (data.portfolio) setPortfolio(data.portfolio);
+        const p = data.position;
+        if (p) {
+          toast(`Updated ${p.display_name} target/stop brackets`, 'up');
+        }
+      } catch (e: any) {
+        toast(`Bracket update failed — ${e.message}`, 'down');
+      }
+    },
+    [toast]
+  );
+
   const cancelOrder = useCallback(
     async (orderId: string, cooldown = true) => {
       const { ok, data } = await postJson(`/api/orders/cancel/${orderId}`, { cooldown });
@@ -755,6 +778,7 @@ export function useNexus(enabled: boolean) {
     openOrder,
     closePosition,
     scaleInPosition,
+    updatePositionBrackets,
     cancelOrder,
     reversePosition,
     flattenAll,

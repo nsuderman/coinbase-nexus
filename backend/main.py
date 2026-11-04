@@ -462,6 +462,35 @@ async def api_scale_in_order(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+class UpdateBracketsRequest(BaseModel):
+    stop_loss: float | None = None
+    take_profit: float | None = None
+    tp1_price: float | None = None
+
+
+@app.post("/api/orders/brackets/{pos_id}")
+async def api_update_brackets(
+    pos_id: str,
+    body: UpdateBracketsRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    try:
+        pos = await algo_trader.update_position_brackets(
+            pos_id=pos_id,
+            stop_loss=body.stop_loss,
+            take_profit=body.take_profit,
+            tp1_price=body.tp1_price,
+            user_email=user.email,
+        )
+        return {
+            "ok": True,
+            "position": pos,
+            "portfolio": algo_trader.get_portfolio_summary(),
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/orders/reverse/{pos_id}")
 async def api_reverse_order(
     pos_id: str,

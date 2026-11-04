@@ -61,6 +61,7 @@ class AlgoTraderEngine:
         self.last_squeeze_ts_by_side: dict[str, float] = dict(get_kv("last_squeeze_ts_by_side") or {})
         self.open_orders: list[dict[str, Any]] = list(get_kv("live_open_orders") or [])
         self.live_entry_fees_by_pid: dict[str, float] = dict(get_kv("live_entry_fees_by_pid") or {})
+        self.custom_tp1_by_pid: dict[str, float] = dict(get_kv("custom_tp1_by_pid") or {})
         saved_measures = get_kv("live_cfm_margin_measures") or {}
         self.live_intraday_measure: dict[str, Any] = dict(saved_measures.get("intraday") or {})
         self.live_overnight_measure: dict[str, Any] = dict(saved_measures.get("overnight") or {})
@@ -216,6 +217,9 @@ class AlgoTraderEngine:
             p["net_unrealized_pnl"] = n_upnl
             p["entry_fee_usd"] = e_fee
             p["round_trip_fee_usd"] = rt_fee
+            custom_tp1 = float(self.custom_tp1_by_pid.get(p["product_id"]) or 0.0)
+            if custom_tp1 > 0:
+                p["tp1_price"] = round(custom_tp1, 6)
             p["unrealized_pnl_pct"] = round(
                 (n_upnl / float(p["margin_used_usd"])) * 100.0
                 if float(p["margin_used_usd"]) > 0
@@ -423,7 +427,10 @@ class AlgoTraderEngine:
                 or str(p_meta.get("root_symbol") or "") in {"CHN", "TEK", "US5", "AIP", "DEF", "MC", "GOL", "PAU", "SLR", "COP", "CL", "NGS", "PLT", "PLD"}
             )
             is_gold_p = product_id in ("PAU-20DEC30-CDE", "GOL-25NOV26-CDE")
-            if is_gold_p and side == "LONG" and 3900.0 <= entry <= 3955.0:
+            custom_tp1_px = float(self.custom_tp1_by_pid.get(product_id) or 0.0)
+            if custom_tp1_px > 0 and entry > 0:
+                tp1_trig = (abs(custom_tp1_px - entry) / entry) * 100.0
+            elif is_gold_p and side == "LONG" and 3900.0 <= entry <= 3955.0:
                 tp1_trig = ((3960.0 - entry) / entry) * 100.0
             else:
                 tp1_trig = 0.592 if is_gold_p else (0.75 if is_macro_p else 0.90)
@@ -1125,6 +1132,56 @@ class AlgoTraderEngine:
             )
             return pos
 
+    async def update_position_brackets(
+        self,
+        pos_id: str,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
+        tp1_price: float | None = None,
+        user_email: str = "manual",
+    ) -> dict[str, Any]:
+        """Update Stop-Loss, TP1 (50% scale-out), and/or TP2 (full Take-Profit) on an open position."""
+        async with self._lock:
+            positions = list_positions()
+            pos = next((p for p in positions if p["id"] == pos_id), None)
+            if not pos:
+                raise RuntimeError("Position not found or already closed.")
+
+            pid = pos["product_id"]
+            changes: list[str] = []
+            if stop_loss is not None and stop_loss > 0:
+                old_sl = float(pos.get("stop_loss") or 0.0)
+                pos["stop_loss"] = round(float(stop_loss), 6)
+                changes.append(f"SL ${old_sl:.4g} → ${pos['stop_loss']:.4g}")
+            if take_profit is not None and take_profit > 0:
+                old_tp = float(pos.get("take_profit") or 0.0)
+                pos["take_profit"] = round(float(take_profit), 6)
+                changes.append(f"TP2 ${old_tp:.4g} → ${pos['take_profit']:.4g}")
+            if tp1_price is not None and tp1_price > 0:
+                self.custom_tp1_by_pid[pid] = round(float(tp1_price), 6)
+                set_kv("custom_tp1_by_pid", self.custom_tp1_by_pid)
+                pos["tp1_price"] = self.custom_tp1_by_pid[pid]
+                changes.append(f"TP1 → ${pos['tp1_price']:.4g}")
+
+            pos["updated_at"] = time.time()
+            upsert_position(pos)
+            set_kv("live_positions_saved", list_positions())
+
+            ev = self._log_event(
+                "RISK_GUARDIAN",
+                "INFO",
+                f"Updated {pos['display_name']} brackets ({', '.join(changes) or 'no change'}) by {user_email}",
+                {"position": pos},
+            )
+            await self._broadcast(
+                {
+                    "type": "algo_event",
+                    "event": ev,
+                    "portfolio": self.get_portfolio_summary(),
+                }
+            )
+            return pos
+
     async def close_position(
         self, pos_id: str, reason: str = "Manual Close"
     ) -> dict[str, Any] | None:
@@ -1141,6 +1198,9 @@ class AlgoTraderEngine:
                 self._recently_closed_ts = {}
             if now_chk - self._recently_closed_ts.get(pid, 0.0) < 15.0:
                 delete_position(pos_id)
+            if pid in self.custom_tp1_by_pid:
+                self.custom_tp1_by_pid.pop(pid, None)
+                set_kv("custom_tp1_by_pid", self.custom_tp1_by_pid)
                 return None
             self._recently_closed_ts[pid] = now_chk
             tk = market_hub.tickers.get(pid, {})
@@ -1203,6 +1263,9 @@ class AlgoTraderEngine:
                 venue = "COINBASE_LIVE"
 
             delete_position(pos_id)
+            if pid in self.custom_tp1_by_pid:
+                self.custom_tp1_by_pid.pop(pid, None)
+                set_kv("custom_tp1_by_pid", self.custom_tp1_by_pid)
 
             port = get_kv("portfolio")
             # entry_fee was already deducted from cash_balance when opened; return margin + gross_pnl - exit fee
@@ -1804,14 +1867,7 @@ class AlgoTraderEngine:
                 default_sl = round(entry_px * (1.0 - sl_pct if side == "LONG" else 1.0 + sl_pct), 6)
                 default_tp = round(entry_px * (1.0 + tp_pct if side == "LONG" else 1.0 - tp_pct), 6)
                 prev_tp = float(prev["take_profit"]) if (prev and prev.get("side") == side) else 0.0
-                prev_tp_dist = abs(prev_tp - entry_px) / entry_px if (prev_tp > 0 and entry_px > 0) else 1.0
-                pos_id_cand = prev["id"] if prev else f"pos-live-{pid.lower()}"
-                max_tp_cap_dist = (
-                    0.0135
-                    if resolved_strat == "CHOP_RANGE_SCALP"
-                    else (0.090 if pos_id_cand in self._tp1_banked_ids else (default_tp_cap * 1.35 / 100.0))
-                )
-                resolved_tp = prev_tp if (prev_tp > 0 and prev_tp_dist <= max_tp_cap_dist) else default_tp
+                resolved_tp = prev_tp if prev_tp > 0 else default_tp
                 prev_sl = float(prev["stop_loss"]) if (prev and prev.get("side") == side) else 0.0
                 if prev_sl > 0:
                     resolved_sl = prev_sl

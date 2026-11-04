@@ -122,6 +122,7 @@ export const TradeView: React.FC<{ nexus: Nexus; onAskAbout: (pid: string) => vo
             onTimeframe={nexus.setTimeframe}
             positions={nexus.portfolio?.positions ?? []}
             onScaleIn={nexus.scaleInPosition}
+            onUpdateBrackets={nexus.updatePositionBrackets}
             onOpenContracts={(pid, side, contracts) => {
               const s = nexus.scanner.find((x) => x.product_id === pid) ?? nexus.chartData?.snapshot;
               const unitNotional = (s?.price || 0) * (s?.contract_size || 1);

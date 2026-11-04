@@ -291,13 +291,21 @@ export const PositionsTable: React.FC<{
                   p.product_id.startsWith(k)
                 );
                 const isChopScalp = p.strategy_id === 'CHOP_RANGE_SCALP';
-                const entryFeeRate =
-                  p.entry_fee_usd && p.notional_usd > 0 ? p.entry_fee_usd / p.notional_usd : 0.0011;
-                const roundTripFeePct = entryFeeRate + 0.0011;
+                const qty = p.base_quantity || (p.contracts || 1) * (p.contract_size || 1);
+                const entryFeeUsd =
+                  p.entry_fee_usd && p.entry_fee_usd > 0 ? p.entry_fee_usd : p.entry_price * qty * 0.0011;
+                const rtFeeUsd =
+                  p.round_trip_fee_usd && p.round_trip_fee_usd > 0
+                    ? p.round_trip_fee_usd
+                    : entryFeeUsd + p.entry_price * qty * 0.0011;
+                const roundTripFeePct =
+                  p.entry_price > 0 && qty > 0 ? rtFeeUsd / (p.entry_price * qty) : 0.0022;
                 const feeBePx =
-                  p.side === 'LONG'
-                    ? p.entry_price * (1 + roundTripFeePct)
-                    : p.entry_price * (1 - roundTripFeePct);
+                  qty > 0
+                    ? p.side === 'LONG'
+                      ? p.entry_price + rtFeeUsd / qty
+                      : p.entry_price - rtFeeUsd / qty
+                    : p.entry_price;
                 const feeBeProg = bracketProgress(p.side, feeBePx, p.mark_price, p.stop_loss, p.take_profit).entry;
                 const aboveFeeBe =
                   p.side === 'LONG' ? p.mark_price >= feeBePx : p.mark_price <= feeBePx;
@@ -509,9 +517,17 @@ export const PositionsTable: React.FC<{
                             const csize = p.contract_size || 1;
                             const oldC = p.contracts || 1;
                             const oldQty = p.base_quantity || oldC * csize;
+                            const newQty = oldQty + csize;
+                            const oldNotional = oldQty * p.mark_price;
                             const addNotional = csize * p.mark_price;
+                            const newNotional = oldNotional + addNotional;
                             const addMargin = addNotional / (p.leverage || 4);
-                            const newAvg = (p.entry_price * oldQty + p.mark_price * csize) / (oldQty + csize);
+                            const newMargin = (p.margin_used_usd || oldNotional / (p.leverage || 4)) + addMargin;
+                            const newAvg = (p.entry_price * oldQty + p.mark_price * csize) / newQty;
+                            const addRtFee = (addNotional * 0.00095 + 0.11) * 2;
+                            const newRtFee = rtFeeUsd + addRtFee;
+                            const newFeeBe =
+                              p.side === 'LONG' ? newAvg + newRtFee / newQty : newAvg - newRtFee / newQty;
                             const slDistPct =
                               p.stop_loss > 0 && p.entry_price > 0
                                 ? Math.abs(p.entry_price - p.stop_loss) / p.entry_price
@@ -519,25 +535,45 @@ export const PositionsTable: React.FC<{
                             const newSl =
                               p.side === 'LONG' ? newAvg * (1 - slDistPct) : newAvg * (1 + slDistPct);
                             return (
-                              <div className="flex items-center gap-1.5">
-                                <span className="num text-[10px] text-fg-2">
-                                  {oldC}x→{oldC + 1}x · Avg <strong className="text-fg">{formatPrice(newAvg)}</strong> · SL{' '}
-                                  <strong className="text-down">{formatPrice(newSl)}</strong> · +{formatUsd(addMargin, { decimals: 0 })}m
-                                </span>
-                                <Button
-                                  size="xs"
-                                  variant="secondary"
-                                  onClick={() => {
-                                    setConfirmScaleId(null);
-                                    nexus.scaleInPosition(p.id, 1);
-                                  }}
-                                  className="border-accent/50 bg-accent/15 text-accent hover:bg-accent/25"
-                                >
-                                  Confirm +1x
-                                </Button>
-                                <Button size="xs" variant="ghost" onClick={() => setConfirmScaleId(null)}>
-                                  Cancel
-                                </Button>
+                              <div className="flex flex-col items-end gap-1 rounded-md border border-accent/40 bg-bg-2 p-2 text-[10px] shadow-md">
+                                <div className="num flex flex-wrap items-center justify-end gap-x-2.5 gap-y-0.5 text-fg-2">
+                                  <span>
+                                    Contracts <strong className="text-accent">{oldC}x → {oldC + 1}x</strong>
+                                  </span>
+                                  <span>
+                                    Notional <strong className="text-fg">{formatUsd(oldNotional, { decimals: 0 })} → {formatUsd(newNotional, { decimals: 0 })}</strong> (+{formatUsd(addNotional, { decimals: 0 })})
+                                  </span>
+                                  <span>
+                                    Margin <strong className="text-fg">{formatUsd(p.margin_used_usd, { decimals: 0 })} → {formatUsd(newMargin, { decimals: 0 })}</strong> (+{formatUsd(addMargin, { decimals: 0 })})
+                                  </span>
+                                </div>
+                                <div className="num flex flex-wrap items-center justify-end gap-x-2.5 gap-y-0.5 text-fg-2">
+                                  <span>
+                                    Avg <strong className="text-fg">{formatPrice(p.entry_price)} → {formatPrice(newAvg)}</strong>
+                                  </span>
+                                  <span>
+                                    Fee BE <strong className="text-amber-300">{formatPrice(feeBePx)} → {formatPrice(newFeeBe)}</strong> ({formatUsd(newRtFee)} fees)
+                                  </span>
+                                  <span>
+                                    SL <strong className="text-down">{formatPrice(p.stop_loss)} → {formatPrice(newSl)}</strong>
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 flex items-center gap-1.5">
+                                  <Button
+                                    size="xs"
+                                    variant="secondary"
+                                    onClick={() => {
+                                      setConfirmScaleId(null);
+                                      nexus.scaleInPosition(p.id, 1);
+                                    }}
+                                    className="border-accent bg-accent font-bold text-bg hover:opacity-90"
+                                  >
+                                    Confirm Add +1x ({formatUsd(addMargin, { decimals: 0 })} Margin)
+                                  </Button>
+                                  <Button size="xs" variant="ghost" onClick={() => setConfirmScaleId(null)}>
+                                    Cancel
+                                  </Button>
+                                </div>
                               </div>
                             );
                           })()

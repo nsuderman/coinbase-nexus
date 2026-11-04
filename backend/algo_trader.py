@@ -1716,6 +1716,12 @@ class AlgoTraderEngine:
                     rem_lots -= take_sz
                     if rem_lots <= 1e-6:
                         break
+                if rem_lots > 1e-6:
+                    meta_f = INSTRUMENT_MAP.get(pid_f, {})
+                    tk_f = market_hub.tickers.get(pid_f, {})
+                    csize_f = float(tk_f.get("contract_size") or meta_f.get("contract_size") or 1.0)
+                    ep_f = float(rp.get("avg_entry_price") or rp.get("current_price") or tk_f.get("price") or 0.0)
+                    acc_fee += (ep_f * rem_lots * csize_f * 0.00095) + (0.11 * rem_lots)
                 if acc_fee > 0:
                     new_live_fees_by_pid[pid_f] = round(acc_fee, 2)
             self.live_entry_fees_by_pid = new_live_fees_by_pid

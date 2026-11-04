@@ -544,17 +544,23 @@ export const PriceChart: React.FC<Props> = ({
           )}
           {pos && (() => {
             const isGold = pos.product_id.startsWith('PAU') || pos.product_id.startsWith('GOL');
-            const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT', 'ugi'].some((k) =>
+            const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'SLR', 'GOL', 'PAU', 'OIL', 'COP', 'NAT', 'ugi'].some((k) =>
               pos.product_id.startsWith(k)
             );
             const isChopScalp = pos.strategy_id === 'CHOP_RANGE_SCALP';
-            const entryFeeRate =
-              pos.entry_fee_usd && pos.notional_usd > 0 ? pos.entry_fee_usd / pos.notional_usd : 0.0011;
-            const roundTripFeePct = entryFeeRate + 0.0011;
+            const qty = pos.base_quantity || (pos.contracts || 1) * (pos.contract_size || 1);
+            const entryFeeUsd =
+              pos.entry_fee_usd && pos.entry_fee_usd > 0 ? pos.entry_fee_usd : pos.entry_price * qty * 0.0011;
+            const rtFeeUsd =
+              pos.round_trip_fee_usd && pos.round_trip_fee_usd > 0
+                ? pos.round_trip_fee_usd
+                : entryFeeUsd + pos.entry_price * qty * 0.0011;
             const feeBePx =
-              pos.side === 'LONG'
-                ? pos.entry_price * (1 + roundTripFeePct)
-                : pos.entry_price * (1 - roundTripFeePct);
+              qty > 0
+                ? pos.side === 'LONG'
+                  ? pos.entry_price + rtFeeUsd / qty
+                  : pos.entry_price - rtFeeUsd / qty
+                : pos.entry_price;
             const aboveFeeBe =
               pos.side === 'LONG' ? pos.mark_price >= feeBePx : pos.mark_price <= feeBePx;
             const slAboveFeeBe =
@@ -574,8 +580,13 @@ export const PriceChart: React.FC<Props> = ({
                   Entry <strong className="font-semibold text-fg">{formatPrice(pos.entry_price)}</strong>
                 </span>
                 {!slAboveFeeBe && (
-                  <span className={aboveFeeBe ? 'text-emerald-300' : 'text-amber-300'}>
-                    {aboveFeeBe ? '✓ Fee BE' : 'Fee BE'} <strong className="font-semibold">{formatPrice(feeBePx)}</strong>
+                  <span
+                    className={aboveFeeBe ? 'text-emerald-300' : 'text-amber-300'}
+                    title={`Exact 2x Round-Trip Fees across ${pos.contracts || 1}x contracts: ${formatUsd(rtFeeUsd)}`}
+                  >
+                    {aboveFeeBe ? '✓ Fee BE' : 'Fee BE'}{' '}
+                    <strong className="font-semibold">{formatPrice(feeBePx)}</strong>{' '}
+                    <span className="text-[10px] opacity-80">({formatUsd(rtFeeUsd)} fees)</span>
                   </span>
                 )}
                 <span className={slLocked ? 'text-up' : 'text-down'}>
@@ -607,11 +618,27 @@ export const PriceChart: React.FC<Props> = ({
             const newC = oldC + addC;
             const newQty = oldQty + addQty;
             const px = chartData.snapshot.price || pos.mark_price;
+            const oldNotional = oldQty * px;
             const addNotional = addQty * px;
+            const newNotional = oldNotional + addNotional;
             const lev = pos.leverage || 4;
+            const oldMargin = pos.margin_used_usd || oldNotional / lev;
             const addMargin = addNotional / lev;
-            const addFee = addNotional * 0.0011;
+            const newMargin = oldMargin + addMargin;
+            const oldEntryFee =
+              pos.entry_fee_usd && pos.entry_fee_usd > 0 ? pos.entry_fee_usd : pos.entry_price * oldQty * 0.0011;
+            const oldRtFee =
+              pos.round_trip_fee_usd && pos.round_trip_fee_usd > 0
+                ? pos.round_trip_fee_usd
+                : oldEntryFee + px * oldQty * 0.0011;
+            const addEntryFee = addNotional * 0.00095 + 0.11 * addC;
+            const addRtFee = addEntryFee * 2;
+            const newRtFee = oldRtFee + addRtFee;
             const newEntry = (pos.entry_price * oldQty + px * addQty) / newQty;
+            const oldFeeBe =
+              pos.side === 'LONG' ? pos.entry_price + oldRtFee / oldQty : pos.entry_price - oldRtFee / oldQty;
+            const newFeeBe =
+              pos.side === 'LONG' ? newEntry + newRtFee / newQty : newEntry - newRtFee / newQty;
             const slDistPct =
               pos.stop_loss > 0 && pos.entry_price > 0
                 ? Math.abs(pos.entry_price - pos.stop_loss) / pos.entry_price
@@ -622,62 +649,116 @@ export const PriceChart: React.FC<Props> = ({
                 : 0.022;
             const newSl = pos.side === 'LONG' ? newEntry * (1 - slDistPct) : newEntry * (1 + slDistPct);
             const newTp = pos.side === 'LONG' ? newEntry * (1 + tpDistPct) : newEntry * (1 - tpDistPct);
+            const oldSlNetUsd =
+              (pos.side === 'LONG'
+                ? (pos.stop_loss - pos.entry_price) * oldQty
+                : (pos.entry_price - pos.stop_loss) * oldQty) - oldRtFee;
             const newSlNetUsd =
-              (pos.side === 'LONG' ? (newSl - newEntry) * newQty : (newEntry - newSl) * newQty) -
-              (newEntry + newSl) * newQty * 0.0011;
+              (pos.side === 'LONG' ? (newSl - newEntry) * newQty : (newEntry - newSl) * newQty) - newRtFee;
+            const oldTpNetUsd =
+              (pos.side === 'LONG'
+                ? (pos.take_profit - pos.entry_price) * oldQty
+                : (pos.entry_price - pos.take_profit) * oldQty) - oldRtFee;
             const newTpNetUsd =
-              (pos.side === 'LONG' ? (newTp - newEntry) * newQty : (newEntry - newTp) * newQty) -
-              (newEntry + newTp) * newQty * 0.0011;
+              (pos.side === 'LONG' ? (newTp - newEntry) * newQty : (newEntry - newTp) * newQty) - newRtFee;
 
             return (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-accent/35 bg-accent/[0.08] px-3 py-2 text-xs sm:px-4">
-                <div className="num flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span className="font-semibold text-accent">
-                    Confirm Scale-In (+{addC}x {pos.side} @ {formatPrice(px)}):
-                  </span>
-                  <span className="text-fg-2">
-                    Size <strong className="text-fg">{oldC}x → {newC}x</strong>{' '}
-                    <span className="text-fg-3">
-                      (+{formatUsd(addNotional, { decimals: 0 })} notional · +{formatUsd(addMargin, { decimals: 0 })} margin · {formatUsd(addFee)} fee)
+              <div className="border-b border-accent/40 bg-bg-2/95 px-3 py-3 text-xs shadow-lg sm:px-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <span className="rounded bg-accent/20 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-accent">
+                      Confirm Scale-In
                     </span>
-                  </span>
-                  <span className="text-fg-2">
-                    Avg Entry <strong className="text-fg">{formatPrice(pos.entry_price)} → {formatPrice(newEntry)}</strong>
-                  </span>
-                  <span className="text-down">
-                    New Stop <strong className="font-semibold">{formatPrice(newSl)}</strong>{' '}
-                    <span>({formatUsd(newSlNetUsd, { sign: true })})</span>
-                  </span>
-                  <span className="text-up">
-                    New Target <strong className="font-semibold">{formatPrice(newTp)}</strong>{' '}
-                    <span>({formatUsd(newTpNetUsd, { sign: true })})</span>
-                  </span>
+                    <span className="font-semibold text-fg">
+                      Add +{addC} Contract{addC > 1 ? 's' : ''} ({addQty} {pos.display_name.split(' ')[0]}) to {pos.side}{' '}
+                      {pos.display_name} @ {formatPrice(px)}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={scalingBusy}
+                      onClick={async () => {
+                        setScalingBusy(true);
+                        try {
+                          await onScaleIn(pos.id, addC);
+                          setPendingAction(null);
+                        } finally {
+                          setScalingBusy(false);
+                        }
+                      }}
+                      className="rounded-md border border-accent bg-accent px-3 py-1 text-xs font-bold text-bg shadow-sm transition-opacity hover:opacity-90 disabled:opacity-40"
+                    >
+                      {scalingBusy ? 'Submitting Order…' : `Confirm Add +${addC}x (${formatUsd(addMargin, { decimals: 0 })} Margin)`}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={scalingBusy}
+                      onClick={() => setPendingAction(null)}
+                      className="rounded-md border border-line bg-panel px-2.5 py-1 text-xs text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
+                    >
+                      Cancel
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={scalingBusy}
-                    onClick={async () => {
-                      setScalingBusy(true);
-                      try {
-                        await onScaleIn(pos.id, addC);
-                        setPendingAction(null);
-                      } finally {
-                        setScalingBusy(false);
-                      }
-                    }}
-                    className="rounded border border-accent bg-accent px-2.5 py-1 text-xs font-semibold text-bg transition-opacity hover:opacity-90 disabled:opacity-40"
-                  >
-                    {scalingBusy ? 'Submitting…' : `Confirm +${addC}x`}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={scalingBusy}
-                    onClick={() => setPendingAction(null)}
-                    className="rounded border border-line bg-bg-2 px-2 py-1 text-xs text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
-                  >
-                    Cancel
-                  </button>
+                <div className="num grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+                  <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
+                    <div className="text-[10px] text-fg-3">Contracts (Size)</div>
+                    <div className="mt-0.5 font-semibold text-fg">
+                      {oldC}x → <span className="text-accent">{newC}x</span>{' '}
+                      <span className="text-[10px] text-fg-3">(+{addC}x)</span>
+                    </div>
+                  </div>
+                  <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
+                    <div className="text-[10px] text-fg-3">Total Notional</div>
+                    <div className="mt-0.5 font-semibold text-fg">
+                      {formatUsd(oldNotional, { decimals: 0 })} →{' '}
+                      <span className="text-accent">{formatUsd(newNotional, { decimals: 0 })}</span>
+                    </div>
+                    <div className="text-[10px] text-fg-3">+{formatUsd(addNotional, { decimals: 0 })} added</div>
+                  </div>
+                  <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
+                    <div className="text-[10px] text-fg-3">Cash Margin ({lev}x)</div>
+                    <div className="mt-0.5 font-semibold text-fg">
+                      {formatUsd(oldMargin, { decimals: 0 })} →{' '}
+                      <span className="text-accent">{formatUsd(newMargin, { decimals: 0 })}</span>
+                    </div>
+                    <div className="text-[10px] text-fg-3">+{formatUsd(addMargin, { decimals: 0 })} margin</div>
+                  </div>
+                  <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
+                    <div className="text-[10px] text-fg-3">Avg Entry Price</div>
+                    <div className="mt-0.5 font-semibold text-fg">
+                      {formatPrice(pos.entry_price)} → <span className="text-accent">{formatPrice(newEntry)}</span>
+                    </div>
+                    <div className="text-[10px] text-fg-3">Fill @ {formatPrice(px)}</div>
+                  </div>
+                  <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
+                    <div className="text-[10px] text-fg-3">Fee BE &amp; 2x Fees</div>
+                    <div className="mt-0.5 font-semibold text-amber-300">
+                      {formatPrice(oldFeeBe)} → {formatPrice(newFeeBe)}
+                    </div>
+                    <div className="text-[10px] text-fg-3">
+                      Fees {formatUsd(oldRtFee)} → {formatUsd(newRtFee)} (+{formatUsd(addRtFee)})
+                    </div>
+                  </div>
+                  <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
+                    <div className="text-[10px] text-fg-3">New Stop-Loss (-{(slDistPct * 100).toFixed(2)}%)</div>
+                    <div className="mt-0.5 font-semibold text-down">
+                      {formatPrice(pos.stop_loss)} → {formatPrice(newSl)}
+                    </div>
+                    <div className="text-[10px] text-down/80">
+                      Net Risk {formatUsd(oldSlNetUsd, { sign: true })} → {formatUsd(newSlNetUsd, { sign: true })}
+                    </div>
+                  </div>
+                  <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
+                    <div className="text-[10px] text-fg-3">New Target (+{(tpDistPct * 100).toFixed(2)}%)</div>
+                    <div className="mt-0.5 font-semibold text-up">
+                      {formatPrice(pos.take_profit)} → {formatPrice(newTp)}
+                    </div>
+                    <div className="text-[10px] text-up/80">
+                      Net Profit {formatUsd(oldTpNetUsd, { sign: true })} → {formatUsd(newTpNetUsd, { sign: true })}
+                    </div>
+                  </div>
                 </div>
               </div>
             );
@@ -693,7 +774,9 @@ export const PriceChart: React.FC<Props> = ({
             const notional = qty * px;
             const lev = 4;
             const margin = notional / lev;
-            const fee = notional * 0.0011;
+            const entryFee = notional * 0.00095 + 0.11 * addC;
+            const rtFee = entryFee * 2;
+            const feeBePx = side === 'LONG' ? px + rtFee / qty : px - rtFee / qty;
             const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'SLR', 'GOL', 'PAU', 'OIL', 'COP', 'NAT'].some(
               (k) => snap.product_id.startsWith(k)
             );
@@ -701,65 +784,93 @@ export const PriceChart: React.FC<Props> = ({
             const tpPct = isMacro ? 0.022 : 0.0285;
             const slPx = side === 'LONG' ? px * (1 - slPct) : px * (1 + slPct);
             const tpPx = side === 'LONG' ? px * (1 + tpPct) : px * (1 - tpPct);
-            const slNetUsd = -notional * slPct - fee * 2;
-            const tpNetUsd = notional * tpPct - fee * 2;
+            const slNetUsd = -notional * slPct - rtFee;
+            const tpNetUsd = notional * tpPct - rtFee;
 
             return (
               <div
                 className={cn(
-                  'flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-xs sm:px-4',
-                  side === 'LONG' ? 'border-up/35 bg-up/[0.08]' : 'border-down/35 bg-down/[0.08]'
+                  'border-b bg-bg-2/95 px-3 py-3 text-xs shadow-lg sm:px-4',
+                  side === 'LONG' ? 'border-up/40' : 'border-down/40'
                 )}
               >
-                <div className="num flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span className={cn('font-semibold', side === 'LONG' ? 'text-up' : 'text-down')}>
-                    Confirm New {addC}x {side} {snap.display_name} @ {formatPrice(px)}:
-                  </span>
-                  <span className="text-fg-2">
-                    Notional <strong className="text-fg">{formatUsd(notional, { decimals: 0 })}</strong>{' '}
-                    <span className="text-fg-3">
-                      ({formatUsd(margin, { decimals: 0 })} margin @ {lev}x · {formatUsd(fee)} fee)
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={cn(
+                        'rounded px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide',
+                        side === 'LONG' ? 'bg-up/20 text-up' : 'bg-down/20 text-down'
+                      )}
+                    >
+                      Confirm New {side}
                     </span>
-                  </span>
-                  <span className="text-down">
-                    Stop (-{(slPct * 100).toFixed(2)}%){' '}
-                    <strong className="font-semibold">{formatPrice(slPx)}</strong>{' '}
-                    <span>({formatUsd(slNetUsd, { sign: true })})</span>
-                  </span>
-                  <span className="text-up">
-                    Target (+{(tpPct * 100).toFixed(2)}%){' '}
-                    <strong className="font-semibold">{formatPrice(tpPx)}</strong>{' '}
-                    <span>({formatUsd(tpNetUsd, { sign: true })})</span>
-                  </span>
+                    <span className="font-semibold text-fg">
+                      Open {addC} Contract ({qty} units) {snap.display_name} @ {formatPrice(px)}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={scalingBusy}
+                      onClick={async () => {
+                        setScalingBusy(true);
+                        try {
+                          await onOpenContracts(chartData.product_id, side, addC);
+                          setPendingAction(null);
+                        } finally {
+                          setScalingBusy(false);
+                        }
+                      }}
+                      className={cn(
+                        'rounded-md px-3 py-1 text-xs font-bold text-bg shadow-sm transition-opacity hover:opacity-90 disabled:opacity-40',
+                        side === 'LONG' ? 'bg-up' : 'bg-down'
+                      )}
+                    >
+                      {scalingBusy ? 'Submitting…' : `Confirm ${addC}x ${side === 'LONG' ? 'Long' : 'Short'} (${formatUsd(margin, { decimals: 0 })} Margin)`}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={scalingBusy}
+                      onClick={() => setPendingAction(null)}
+                      className="rounded-md border border-line bg-panel px-2.5 py-1 text-xs text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
+                    >
+                      Cancel
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={scalingBusy}
-                    onClick={async () => {
-                      setScalingBusy(true);
-                      try {
-                        await onOpenContracts(chartData.product_id, side, addC);
-                        setPendingAction(null);
-                      } finally {
-                        setScalingBusy(false);
-                      }
-                    }}
-                    className={cn(
-                      'rounded px-2.5 py-1 text-xs font-semibold text-bg transition-opacity hover:opacity-90 disabled:opacity-40',
-                      side === 'LONG' ? 'bg-up' : 'bg-down'
-                    )}
-                  >
-                    {scalingBusy ? 'Submitting…' : `Confirm ${addC}x ${side === 'LONG' ? 'Long' : 'Short'}`}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={scalingBusy}
-                    onClick={() => setPendingAction(null)}
-                    className="rounded border border-line bg-bg-2 px-2 py-1 text-xs text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
-                  >
-                    Cancel
-                  </button>
+                <div className="num grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+                  <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
+                    <div className="text-[10px] text-fg-3">Contracts</div>
+                    <div className="mt-0.5 font-semibold text-fg">{addC}x ({qty} units)</div>
+                  </div>
+                  <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
+                    <div className="text-[10px] text-fg-3">Notional &amp; Margin</div>
+                    <div className="mt-0.5 font-semibold text-fg">
+                      {formatUsd(notional, { decimals: 0 })} · {formatUsd(margin, { decimals: 0 })} margin ({lev}x)
+                    </div>
+                  </div>
+                  <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
+                    <div className="text-[10px] text-fg-3">Entry Price</div>
+                    <div className="mt-0.5 font-semibold text-fg">{formatPrice(px)}</div>
+                  </div>
+                  <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
+                    <div className="text-[10px] text-fg-3">Fee BE &amp; 2x Fees</div>
+                    <div className="mt-0.5 font-semibold text-amber-300">
+                      {formatPrice(feeBePx)} ({formatUsd(rtFee)} round-trip)
+                    </div>
+                  </div>
+                  <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
+                    <div className="text-[10px] text-fg-3">Stop-Loss (-{(slPct * 100).toFixed(2)}%)</div>
+                    <div className="mt-0.5 font-semibold text-down">
+                      {formatPrice(slPx)} ({formatUsd(slNetUsd, { sign: true })})
+                    </div>
+                  </div>
+                  <div className="rounded border border-line bg-panel/90 px-2.5 py-1.5">
+                    <div className="text-[10px] text-fg-3">Target (+{(tpPct * 100).toFixed(2)}%)</div>
+                    <div className="mt-0.5 font-semibold text-up">
+                      {formatPrice(tpPx)} ({formatUsd(tpNetUsd, { sign: true })})
+                    </div>
+                  </div>
                 </div>
               </div>
             );
@@ -926,17 +1037,23 @@ export const PriceChart: React.FC<Props> = ({
         {pos &&
           (() => {
             const isGold = pos.product_id.startsWith('PAU') || pos.product_id.startsWith('GOL');
-            const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT', 'ugi'].some((k) =>
+            const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'SLR', 'GOL', 'PAU', 'OIL', 'COP', 'NAT', 'ugi'].some((k) =>
               pos.product_id.startsWith(k)
             );
             const isChopScalp = pos.strategy_id === 'CHOP_RANGE_SCALP';
-            const entryFeeRate =
-              pos.entry_fee_usd && pos.notional_usd > 0 ? pos.entry_fee_usd / pos.notional_usd : 0.0011;
-            const roundTripFeePct = entryFeeRate + 0.0011;
+            const qty = pos.base_quantity || (pos.contracts || 1) * (pos.contract_size || 1);
+            const entryFeeUsd =
+              pos.entry_fee_usd && pos.entry_fee_usd > 0 ? pos.entry_fee_usd : pos.entry_price * qty * 0.0011;
+            const rtFeeUsd =
+              pos.round_trip_fee_usd && pos.round_trip_fee_usd > 0
+                ? pos.round_trip_fee_usd
+                : entryFeeUsd + pos.entry_price * qty * 0.0011;
             const feeBePx =
-              pos.side === 'LONG'
-                ? pos.entry_price * (1 + roundTripFeePct)
-                : pos.entry_price * (1 - roundTripFeePct);
+              qty > 0
+                ? pos.side === 'LONG'
+                  ? pos.entry_price + rtFeeUsd / qty
+                  : pos.entry_price - rtFeeUsd / qty
+                : pos.entry_price;
             const aboveFeeBe =
               pos.side === 'LONG' ? pos.mark_price >= feeBePx : pos.mark_price <= feeBePx;
             const tp1Pct = isChopScalp ? 0.0065 : isGold ? 0.005919 : isMacro ? 0.0075 : 0.0090;
@@ -954,11 +1071,12 @@ export const PriceChart: React.FC<Props> = ({
               pos.side === 'LONG'
                 ? pos.stop_loss >= feeBePx
                 : pos.stop_loss <= feeBePx;
+            const feeBeLabel = `${aboveFeeBe ? '✓ Fee BE' : 'Fee BE'} (2x Fees · ${formatUsd(rtFeeUsd)})`;
             const levels: [string, number, string][] = [
               ['Entry', pos.entry_price, '#a4a4af'],
               ...(slAboveFeeBe
                 ? []
-                : ([[aboveFeeBe ? '✓ Fee BE (2x Fees)' : 'Fee BE (2x Fees)', feeBePx, aboveFeeBe ? '#34d399' : '#f59e0b']] as [string, number, string][])),
+                : ([[feeBeLabel, feeBePx, aboveFeeBe ? '#34d399' : '#f59e0b']] as [string, number, string][])),
               [slLocked ? 'Locked Profit SL' : 'Stop', pos.stop_loss, slLocked ? '#2ebd85' : C.down],
               ...(slLocked
                 ? []
@@ -986,8 +1104,11 @@ export const PriceChart: React.FC<Props> = ({
                 pos.entry_fee_usd && pos.entry_fee_usd > 0
                   ? pos.entry_fee_usd
                   : pos.entry_price * qty * 0.0011;
-              const exitFeeUsd = v * qty * 0.0011;
-              const netUsdAtV = grossAtV - entryFeeUsd - exitFeeUsd;
+              const rtFeeUsd =
+                pos.round_trip_fee_usd && pos.round_trip_fee_usd > 0
+                  ? pos.round_trip_fee_usd
+                  : entryFeeUsd + v * qty * 0.0011;
+              const netUsdAtV = grossAtV - rtFeeUsd;
               const pctStr =
                 label === 'Entry'
                   ? ` (Now ${formatUsd(pos.unrealized_pnl, { sign: true })})`

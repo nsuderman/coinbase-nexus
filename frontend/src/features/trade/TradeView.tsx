@@ -70,11 +70,12 @@ export const TradeView: React.FC<{ nexus: Nexus; onAskAbout: (pid: string) => vo
                 </button>
                 {confirmScaleId === p.id ? (
                   <div
-                    className="ml-1 flex items-center gap-1 rounded border border-accent/50 bg-accent/15 px-1.5 py-0.5 text-[10px]"
+                    className="ml-1 flex flex-wrap items-center gap-1.5 rounded border border-accent/50 bg-bg-2 px-2 py-1 text-[10px] shadow-md"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <span className="num text-fg-2">
-                      {oldC}x→{oldC + 1}x · Avg {formatPrice(newAvg)} · +{formatUsd(addMargin, { decimals: 0 })}m
+                      Size <strong className="text-accent">{oldC}x→{oldC + 1}x</strong> · +{formatUsd(addNotional, { decimals: 0 })} notional (+{formatUsd(addMargin, { decimals: 0 })} margin) · Avg{' '}
+                      <strong className="text-fg">{formatPrice(p.entry_price)}→{formatPrice(newAvg)}</strong>
                     </span>
                     <button
                       type="button"
@@ -82,16 +83,16 @@ export const TradeView: React.FC<{ nexus: Nexus; onAskAbout: (pid: string) => vo
                         setConfirmScaleId(null);
                         nexus.scaleInPosition(p.id, 1);
                       }}
-                      className="rounded bg-accent px-1.5 py-0.5 font-semibold text-bg hover:opacity-90"
+                      className="rounded bg-accent px-2 py-0.5 font-semibold text-bg hover:opacity-90"
                     >
                       Confirm +1x
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmScaleId(null)}
-                      className="px-1 text-fg-3 hover:text-fg"
+                      className="rounded border border-line px-1.5 py-0.5 text-fg-3 hover:text-fg"
                     >
-                      ✕
+                      Cancel
                     </button>
                   </div>
                 ) : (

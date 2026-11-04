@@ -1703,6 +1703,12 @@ export const PriceChart: React.FC<Props> = ({
                   remove: true,
                 });
               };
+              const fullLabelText = `${!inside ? (v >= g.maxP ? '▲ ' : '▼ ') : ''}${label} ${pos.side === 'LONG' ? '↑' : '↓'} ${formatPrice(v)}${pctStr}`;
+              const minCtrlX = g.padL + Math.ceil(fullLabelText.length * 5.65) + 12;
+              const ctrlX = Math.min(
+                g.padL + g.plotW - 80,
+                Math.max(minCtrlX, Math.round(g.padL + g.plotW * 0.33))
+              );
               return (
                 <g key={label} className={dragKey && onUpdateBrackets ? 'cursor-ns-resize' : undefined}>
                   <line
@@ -1719,7 +1725,7 @@ export const PriceChart: React.FC<Props> = ({
                     <>
                       <line
                         x1={g.padL}
-                        x2={g.padL + g.plotW - 24}
+                        x2={g.padL + g.plotW}
                         y1={clampedY}
                         y2={clampedY}
                         stroke="transparent"
@@ -1730,7 +1736,7 @@ export const PriceChart: React.FC<Props> = ({
                       <g
                         onMouseDown={startBracketDrag}
                         onTouchStart={startBracketDrag}
-                        transform={`translate(${g.padL + g.plotW - 78}, ${clampedY - 8})`}
+                        transform={`translate(${ctrlX}, ${clampedY - 8})`}
                       >
                         <rect
                           x={0}
@@ -1759,7 +1765,7 @@ export const PriceChart: React.FC<Props> = ({
                         onClick={promptRemoveBracket}
                         onMouseDown={(e) => e.stopPropagation()}
                         onTouchStart={promptRemoveBracket}
-                        transform={`translate(${g.padL + g.plotW - 22}, ${clampedY - 8})`}
+                        transform={`translate(${ctrlX + 56}, ${clampedY - 8})`}
                       >
                         <title>{`Remove ${label} line`}</title>
                         <rect
@@ -1795,9 +1801,7 @@ export const PriceChart: React.FC<Props> = ({
                     onMouseDown={dragKey && onUpdateBrackets ? startBracketDrag : undefined}
                     onTouchStart={dragKey && onUpdateBrackets ? startBracketDrag : undefined}
                   >
-                    {!inside ? (v >= g.maxP ? '▲ ' : '▼ ') : ''}
-                    {label} {pos.side === 'LONG' ? '↑' : '↓'} {formatPrice(v)}
-                    {pctStr}
+                    {fullLabelText}
                   </text>
                 </g>
               );

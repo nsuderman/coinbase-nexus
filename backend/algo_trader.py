@@ -2324,33 +2324,32 @@ class AlgoTraderEngine:
             cand_z = float(cand.get("z_score") or 0.0)
             cand_vel_1h = float(cand.get("velocity_15m_pct") or 0.0)
             cand_vel_2h = float(cand.get("velocity_2h_pct") or 0.0)
-            # Multi-Timeframe Alignment + Aziz EMA9 Value-Zone & VWAP Gate:
-            # Enter near 15m EMA9 (within 0.35%–0.45% of EMA9, Z <= 1.20–1.40, RSI <= 65–68) and never buy at Upper/Lower Bollinger spikes.
+            # Multi-Timeframe Alignment + VCP vs Non-VCP Anti-Chase Gate:
+            # Confirmed VCP setups can break out up to 0.85% from EMA9 (Z <= 1.90, RSI 30-70).
+            # Non-VCP momentum setups must be within 0.50% of EMA9 (Z <= 1.45, RSI 36-64, Conviction >= 64, RVOL >= 1.20x).
+            is_vcp_cand = bool(cand.get("is_vcp")) or str(cand.get("regime") or "").startswith("VCP_MINERVINI")
             cand_vwap_dev = abs(float(cand.get("vwap_dev_pct") or 0.0))
             cand_ema9_dist = abs(float(cand.get("ema9_dist_pct") or 0.0))
-            is_rvol_breakout_ignition = (
-                rvol >= 1.25
-                and cand_hmm_conf >= 70.0
-                and cand_er >= 0.26
-                and cand_vwap_dev <= 1.85
-                and cand_ema9_dist <= 1.10
-                and abs(cand_vel_2h) <= 4.20
-            )
-            max_ema9_dist = 1.10 if is_rvol_breakout_ignition else 0.85
-            max_entry_z = 1.90 if is_rvol_breakout_ignition else 1.75
-            max_entry_rsi = 72.0 if is_rvol_breakout_ignition else 69.0
-            min_entry_rsi = 28.0 if is_rvol_breakout_ignition else 31.0
+            req_conv_thresh = min_alpha if is_vcp_cand else max(64.0, min_alpha)
+            req_rvol_thresh = min_rvol_req if is_vcp_cand else max(1.20, min_rvol_req)
+            max_ema9_dist = 0.85 if is_vcp_cand else 0.50
+            max_vwap_dev = 1.85 if is_vcp_cand else 1.35
+            max_entry_z = 1.90 if is_vcp_cand else 1.45
+            max_entry_rsi = 70.0 if is_vcp_cand else 64.0
+            min_entry_rsi = 30.0 if is_vcp_cand else 36.0
+            if rvol < req_rvol_thresh:
+                illiquid = True
             exhausted = (
-                cand_vwap_dev > 1.85
+                cand_vwap_dev > max_vwap_dev
                 or cand_ema9_dist > max_ema9_dist
                 or abs(cand_vel_2h) > 4.20
                 or (
                     side == "LONG"
                     and (
                         cand_rsi > max_entry_rsi
-                        or cand_rsi < 46.0
+                        or cand_rsi < 48.0
                         or cand_z > max_entry_z
-                        or cand_z < -0.15
+                        or cand_z < 0.0
                         or (cand_vel_1h <= -0.15 and cand_vel_2h <= 0.0)
                     )
                 )
@@ -2358,9 +2357,9 @@ class AlgoTraderEngine:
                     side == "SHORT"
                     and (
                         cand_rsi < min_entry_rsi
-                        or cand_rsi > 54.0
+                        or cand_rsi > 52.0
                         or cand_z < -max_entry_z
-                        or cand_z > 0.15
+                        or cand_z > 0.0
                         or (cand_vel_1h >= 0.15 and cand_vel_2h >= 0.0)
                     )
                 )
@@ -2391,7 +2390,7 @@ class AlgoTraderEngine:
                 status = "SPOT_NO_SHORT"
             elif cand["contract_type"] == "SPOT" and not allow_spot:
                 status = "SPOT_DISABLED"
-            elif cand["conviction_abs"] < min_alpha:
+            elif cand["conviction_abs"] < req_conv_thresh:
                 status = "BELOW_THRESHOLD"
             elif in_chop:
                 status = "REGIME_CHOP"
@@ -2571,24 +2570,36 @@ class AlgoTraderEngine:
                 cur_rsi = float(snap_cur.get("rsi_14") or 50.0)
                 cur_vel_1h = float(snap_cur.get("velocity_15m_pct") or 0.0)
                 cur_vel_2h = float(snap_cur.get("velocity_2h_pct") or 0.0)
+                cur_is_vcp = bool(snap_cur.get("is_vcp")) or str(snap_cur.get("regime") or "").startswith("VCP_MINERVINI")
+                cur_ema9_dist = abs(float(snap_cur.get("ema9_dist_pct") or 0.0))
+                cur_vwap_dev = abs(float(snap_cur.get("vwap_dev_pct") or 0.0))
+                spark_req_alpha = min_alpha if cur_is_vcp else max(64.0, min_alpha)
+                spark_max_ema9 = 0.85 if cur_is_vcp else 0.50
+                spark_max_vwap = 1.85 if cur_is_vcp else 1.35
+                spark_max_z = 1.90 if cur_is_vcp else 1.45
+                spark_max_rsi = 70.0 if cur_is_vcp else 64.0
+                spark_min_rsi = 30.0 if cur_is_vcp else 36.0
                 spark_exhausted = (
-                    (
+                    cur_ema9_dist > spark_max_ema9
+                    or cur_vwap_dev > spark_max_vwap
+                    or abs(cur_vel_2h) > 4.20
+                    or (
                         act == "LONG"
                         and (
-                            cur_rsi > 72.0
-                            or cur_rsi < 46.0
-                            or cur_z > 1.85
-                            or cur_z < -0.15
+                            cur_rsi > spark_max_rsi
+                            or cur_rsi < 48.0
+                            or cur_z > spark_max_z
+                            or cur_z < 0.0
                             or (cur_vel_1h <= -0.15 and cur_vel_2h <= 0.0)
                         )
                     )
                     or (
                         act == "SHORT"
                         and (
-                            cur_rsi < 28.0
-                            or cur_rsi > 54.0
-                            or cur_z < -1.85
-                            or cur_z > 0.15
+                            cur_rsi < spark_min_rsi
+                            or cur_rsi > 52.0
+                            or cur_z < -spark_max_z
+                            or cur_z > 0.0
                             or (cur_vel_1h >= 0.15 and cur_vel_2h >= 0.0)
                         )
                     )
@@ -2597,7 +2608,7 @@ class AlgoTraderEngine:
                 spark_squeeze_pause = is_crypto_spk and (
                     now_ts - self.last_squeeze_ts_by_side.get(act, 0.0) < 600.0
                 )
-                spark_dir_cap = is_crypto_spk and (crypto_by_side.get(act, 0) >= 4)
+                spark_dir_cap = is_crypto_spk and (crypto_by_side.get(act, 0) >= 3)
                 spark_in_chop = (
                     cur_hmm == "CHOP"
                     or cur_er < (0.24 if not is_crypto_spk else 0.26)
@@ -2611,10 +2622,10 @@ class AlgoTraderEngine:
                     or spark_exhausted
                 )
                 alpha_conflict = (
-                    (act == "LONG" and cur_alpha < min_alpha)
-                    or (act == "SHORT" and cur_alpha > -min_alpha)
+                    (act == "LONG" and cur_alpha < spark_req_alpha)
+                    or (act == "SHORT" and cur_alpha > -spark_req_alpha)
                 )
-                if conv < max(58.0, min_alpha) or abs(cur_alpha) < min_alpha:
+                if conv < max(62.0, spark_req_alpha) or abs(cur_alpha) < spark_req_alpha:
                     spark_info["status"] = "BELOW_THRESHOLD"
                 elif status_by_pid.get(pid) == "LOW_LIQUIDITY":
                     spark_info["status"] = "LOW_LIQUIDITY"
@@ -2653,13 +2664,14 @@ class AlgoTraderEngine:
                                     open_roots.discard(lag_root)
                                 report["exits"] += 1
                         last_dec["executed"] = 1
+                        spark_strat_label = "VCP_MINERVINI" if cur_is_vcp else "SPARK_NEURAL_ALPHA"
                         new_pos = await self.open_position(
                             product_id=pid,
                             side=act,
                             leverage=float(last_dec.get("recommended_leverage") or 4.0),
-                            stop_loss_pct=min(1.15, max(0.55, float(last_dec.get("stop_loss_pct") or 1.05))),
-                            take_profit_pct=min(2.85, max(1.50, float(last_dec.get("take_profit_pct") or 2.10))),
-                            strategy_id="SPARK_NEURAL_ALPHA",
+                            stop_loss_pct=None if cur_is_vcp else min(1.15, max(0.55, float(last_dec.get("stop_loss_pct") or 1.05))),
+                            take_profit_pct=None if cur_is_vcp else min(2.85, max(1.50, float(last_dec.get("take_profit_pct") or 2.10))),
+                            strategy_id=spark_strat_label,
                             rationale=f"[DGX Spark {conv:.0f}%] {last_dec['thesis']}",
                             spark_conviction=conv,
                         )

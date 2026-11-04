@@ -195,12 +195,18 @@ class DGXSparkService:
         all_snaps = list(quant_engine.snapshots.values())
         macro_hmm = quant_engine.market_regime_summary.get("hmm_regime", "CHOP")
         hmm_probs = quant_engine.market_regime_summary.get("hmm_probs") or {"bull": 0.25, "chop": 0.50, "bear": 0.25}
+        def _is_vcp_snap(s: dict[str, Any]) -> bool:
+            return bool(s.get("is_vcp")) or str(s.get("regime") or "").startswith("VCP_MINERVINI")
+
         liquid_snaps = [
             s
             for s in all_snaps
             if s.get("has_live_bbo")
             and s.get("has_real_candles")
-            and float(s.get("conviction_abs") or 0.0) >= 54.0
+            and float(s.get("conviction_abs") or 0.0) >= (54.0 if _is_vcp_snap(s) else 64.0)
+            and float(s.get("rvol") or s.get("relative_volume") or 1.0) >= (1.10 if _is_vcp_snap(s) else 1.20)
+            and abs(float(s.get("ema9_dist_pct") or 0.0)) <= (0.85 if _is_vcp_snap(s) else 0.50)
+            and abs(float(s.get("vwap_dev_pct") or 0.0)) <= (1.85 if _is_vcp_snap(s) else 1.35)
             and s.get("hmm_state") in ("BULL", "BEAR")
             and float(s.get("efficiency_ratio") or 0.0) >= 0.28
             and float(s.get("hmm_confidence") or 0.0) >= 60.0
@@ -226,20 +232,20 @@ class DGXSparkService:
             and not (
                 s.get("recommended_side") == "LONG"
                 and (
-                    float(s.get("rsi_14") or 50.0) > 72.0
-                    or float(s.get("rsi_14") or 50.0) < 46.0
-                    or float(s.get("z_score") or 0.0) > 1.85
-                    or float(s.get("z_score") or 0.0) < -0.15
+                    float(s.get("rsi_14") or 50.0) > (70.0 if _is_vcp_snap(s) else 64.0)
+                    or float(s.get("rsi_14") or 50.0) < 48.0
+                    or float(s.get("z_score") or 0.0) > (1.90 if _is_vcp_snap(s) else 1.45)
+                    or float(s.get("z_score") or 0.0) < 0.0
                     or (float(s.get("velocity_15m_pct") or 0.0) <= -0.15 and float(s.get("velocity_2h_pct") or 0.0) <= 0.0)
                 )
             )
             and not (
                 s.get("recommended_side") == "SHORT"
                 and (
-                    float(s.get("rsi_14") or 50.0) < 28.0
-                    or float(s.get("rsi_14") or 50.0) > 54.0
-                    or float(s.get("z_score") or 0.0) < -1.85
-                    or float(s.get("z_score") or 0.0) > 0.15
+                    float(s.get("rsi_14") or 50.0) < (30.0 if _is_vcp_snap(s) else 36.0)
+                    or float(s.get("rsi_14") or 50.0) > 52.0
+                    or float(s.get("z_score") or 0.0) < (-1.90 if _is_vcp_snap(s) else -1.45)
+                    or float(s.get("z_score") or 0.0) > 0.0
                     or (float(s.get("velocity_15m_pct") or 0.0) >= 0.15 and float(s.get("velocity_2h_pct") or 0.0) >= 0.0)
                 )
             )
@@ -264,9 +270,9 @@ class DGXSparkService:
         ranked = sorted(
             liquid_snaps,
             key=lambda x: (
-                1 if x.get("is_vcp") or str(x.get("regime", "")).startswith("VCP_MINERVINI") else 0,
+                1 if _is_vcp_snap(x) else 0,
                 float(x.get("conviction_abs") or 0.0)
-                + min(6.0, max(0.0, (float(x.get("rvol") or 1.0) - 1.0) * 4.0))
+                + min(8.0, max(0.0, (float(x.get("rvol") or 1.0) - 1.0) * 5.0))
                 + (4.0 if float(x.get("quote_volume_24h") or 0.0) >= 20_000_000.0 else 0.0),
             ),
             reverse=True,
@@ -278,10 +284,15 @@ class DGXSparkService:
             rt_fee_bps = 2.0 if s["contract_type"] == "PERP_FUTURE" else 5.0
             rt_total_hurdle_bps = round(rt_fee_bps + float(s.get("spread_bps") or 1.5), 1)
             vol_m = float(s.get("quote_volume_24h") or 0.0) / 1_000_000.0
+            vcp_str = (
+                f"VCP=YES({s.get('vcp_t1_pct', 0):.1f}%->{s.get('vcp_t2_pct', 0):.1f}%->{s.get('vcp_t3_pct', 0):.1f}%), "
+                if _is_vcp_snap(s)
+                else "VCP=NO, "
+            )
             return (
                 f"- {s['product_id']} ({s['display_name']}, {s['contract_type']}): "
-                f"1h_HMM={s.get('hmm_state', 'CHOP')} ({s.get('hmm_confidence', 50):.0f}% conf, ER={s.get('efficiency_ratio', 0.2):.2f}), "
-                f"Price=${s['price']:.4g}, 24h={s['change_24h_pct']:+.2f}%, 24hVol=${vol_m:.1f}M, RVOL={s.get('rvol', 1.0):.2f}x, "
+                f"{vcp_str}1h_HMM={s.get('hmm_state', 'CHOP')} ({s.get('hmm_confidence', 50):.0f}% conf, ER={s.get('efficiency_ratio', 0.2):.2f}), "
+                f"Price=${s['price']:.4g}, EMA9_Dist={s.get('ema9_dist_pct', 0.0):+.2f}%, 24h={s['change_24h_pct']:+.2f}%, 24hVol=${vol_m:.1f}M, RVOL={s.get('rvol', 1.0):.2f}x, "
                 f"15mVel={s['velocity_5m_pct']:+.2f}%, RV={s['realized_vol_ann_pct']:.1f}%, "
                 f"15m_Z={s['z_score']:+.2f}σ, 15m_RSI={s['rsi_14']:.1f}, OBI={s['obi_pct']:+.1f}%, "
                 f"TapeΔ={s['tape_delta_pct']:+.1f}%, Basis={s['basis_bps']:+.1f}bps, "
@@ -322,36 +333,38 @@ class DGXSparkService:
                 for s in matched_snaps[:6]:
                     lines.append(_fmt_snap(s))
 
-        lines.append("\nTOP LIVE COINBASE DERIVATIVES & SPOT QUANT SETUPS (PASSING ALL ENTRY GATES):")
+        lines.append("\nTOP LIVE COINBASE DERIVATIVES & SPOT QUANT SETUPS (PASSING ALL VCP / RVOL / EMA9 PULLBACK GATES):")
         if not top_setups:
             lines.append(
-                "- None currently passing the >= 54 Alpha + 1h HMM + 15m Pullback Band gates (Output action: HOLD on BIP-20DEC30-CDE)."
+                "- None currently passing the VCP/RVOL/EMA9 Pullback gates (YOU MUST OUTPUT action: HOLD on BIP-20DEC30-CDE)."
             )
         for s in top_setups:
             lines.append(_fmt_snap(s))
 
-        # Always include major benchmarks & top-conviction leaderboard so Spark has full market visibility
-        bench_ids = ["BIP-20DEC30-CDE", "ETP-20DEC30-CDE", "SLP-20DEC30-CDE", "XPP-20DEC30-CDE", "NER-20DEC30-CDE", "AVP-20DEC30-CDE"]
-        leaderboard = sorted(
-            [s for s in all_snaps if s.get("has_live_bbo") and s.get("has_real_candles")],
-            key=lambda x: x["conviction_abs"],
-            reverse=True,
-        )[:10]
-        seen_pids = {s["product_id"] for s in top_setups}
-        extra_snaps: list[dict[str, Any]] = []
-        for pid_b in bench_ids:
-            sb = quant_engine.snapshots.get(pid_b)
-            if sb and pid_b not in seen_pids:
-                extra_snaps.append(sb)
-                seen_pids.add(pid_b)
-        for s in leaderboard:
-            if s["product_id"] not in seen_pids and len(extra_snaps) < 12:
-                extra_snaps.append(s)
-                seen_pids.add(s["product_id"])
-        if extra_snaps:
-            lines.append("\nMARKET BENCHMARKS & HIGHEST-CONVICTION LEADERBOARD:")
-            for s in extra_snaps:
-                lines.append(_fmt_snap(s))
+        # Only include unfiltered benchmark leaderboard during interactive user chat queries so autonomous cycles
+        # never select an un-contracted or overextended instrument that failed the quant entry gates.
+        if user_query:
+            bench_ids = ["BIP-20DEC30-CDE", "ETP-20DEC30-CDE", "SLP-20DEC30-CDE", "XPP-20DEC30-CDE", "NER-20DEC30-CDE", "AVP-20DEC30-CDE"]
+            leaderboard = sorted(
+                [s for s in all_snaps if s.get("has_live_bbo") and s.get("has_real_candles")],
+                key=lambda x: x["conviction_abs"],
+                reverse=True,
+            )[:10]
+            seen_pids = {s["product_id"] for s in top_setups}
+            extra_snaps: list[dict[str, Any]] = []
+            for pid_b in bench_ids:
+                sb = quant_engine.snapshots.get(pid_b)
+                if sb and pid_b not in seen_pids:
+                    extra_snaps.append(sb)
+                    seen_pids.add(pid_b)
+            for s in leaderboard:
+                if s["product_id"] not in seen_pids and len(extra_snaps) < 12:
+                    extra_snaps.append(s)
+                    seen_pids.add(s["product_id"])
+            if extra_snaps:
+                lines.append("\nMARKET BENCHMARKS & HIGHEST-CONVICTION LEADERBOARD:")
+                for s in extra_snaps:
+                    lines.append(_fmt_snap(s))
 
         if positions:
             lines.append("\nCURRENT OPEN PORTFOLIO POSITIONS:")
@@ -410,23 +423,25 @@ class DGXSparkService:
             "You are NEXUS-SPARK, an institutional crypto & derivatives quantitative trading AI "
             "running on an NVIDIA DGX Spark (GB10 GPU). You analyze real-time Coinbase Perpetual "
             "Futures (CDE contracts that can go LONG or SHORT with leverage) and Spot pairs.\n"
-            "Prefer Perpetual Futures (product_id ending in -CDE) when recommending SHORT or leveraged LONG trades, "
-            "as they have lower round-trip taker fees (8 bps vs 12 bps on Spot) and 0 on-chain gas fees.\n"
-            "HMM REGIME DIRECTIONAL RULE (1h Structural HMM + 15m Swing Entry): Never trade sideways chop. ONLY recommend LONG if the instrument's HMM=BULL "
-            "(and Global 3-State HMM is not BEAR) with 15m RSI <= 70, and ONLY recommend SHORT if the instrument's HMM=BEAR (and Global 3-State HMM is not BULL) "
-            "with 15m RSI >= 30 (never short oversold bottoms or buy overbought tops). If all candidates are in HMM=CHOP or ER < 0.28, output action: HOLD.\n"
+            "STRICT VCP & PULLBACK PRIORITY RULE: Always prioritize candidates with VCP=YES (Minervini Volatility Contraction Pattern T1->T2->T3) "
+            "and RVOL >= 1.10x near 15m EMA9. ONLY select a product_id that appears under 'TOP LIVE COINBASE DERIVATIVES & SPOT QUANT SETUPS'. "
+            "If that list is empty, you MUST output action: 'HOLD'.\n"
+            "HMM REGIME & ANTI-CHASE RULE (1h Structural HMM + 15m Swing Entry): Never trade sideways chop and never chase extended candles. "
+            "For VCP=YES setups, require 15m RSI 48-70 (LONG) or 30-52 (SHORT) and |EMA9_Dist| <= 0.85%. "
+            "For VCP=NO setups, require Alpha >= 64, RVOL >= 1.20x, |EMA9_Dist| <= 0.50%, |15m_Z| <= 1.45, and 15m RSI 48-64 (LONG) or 36-52 (SHORT) — "
+            "never short oversold bottoms (RSI < 36) or buy overbought tops (RSI > 64) without a VCP base.\n"
             "FEE HURDLE RULE: Only recommend LONG or SHORT if expected target move (take_profit_pct) is at least "
             "5x the instrument's RT_Fee+Spread_Hurdle; otherwise output HOLD.\n"
             "Respond ONLY with a single valid JSON object (no markdown fences) matching this exact schema:\n"
             "{\n"
             '  "regime": "Brief 3-5 word market regime classification",\n'
-            '  "product_id": "Exact product_id from the list (e.g. BIP-20DEC30-CDE, ETP-20DEC30-CDE, SLP-20DEC30-CDE)",\n'
+            '  "product_id": "Exact product_id from TOP LIVE COINBASE DERIVATIVES & SPOT QUANT SETUPS",\n'
             '  "action": "LONG" | "SHORT" | "HOLD" | "CLOSE",\n'
             '  "conviction": 0 to 100,\n'
             '  "recommended_leverage": 1.0 to 6.0,\n'
             '  "stop_loss_pct": 0.55 to 1.15,\n'
             '  "take_profit_pct": 1.50 to 2.60,\n'
-            '  "thesis": "2 concise quantitative sentences citing exact Alpha, Z-score, OBI, Tape Delta, Volatility, and RT Fee+Spread Hurdle",\n'
+            '  "thesis": "2 concise quantitative sentences citing VCP status, RVOL, Alpha, Z-score, EMA9_Dist, and RT Fee+Spread Hurdle",\n'
             '  "risk_notes": "1 concise sentence on invalidation level, fee drag, or funding risk"\n'
             "}"
         )

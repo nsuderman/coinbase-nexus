@@ -231,11 +231,10 @@ class AlgoTraderEngine:
         gross_realized_pnl = round(realized_pnl + closed_fees, 2)
         gross_pnl = round(gross_realized_pnl + open_gross_upnl, 2)
 
-        # Track strictly Realized PnL & Realized Equity to match Coinbase Champions Cup leaderboard
-        total_return_usd = realized_pnl
-        total_equity = round(initial_cap + realized_pnl, 2)
+        total_return_usd = round(realized_pnl + unrealized_pnl, 2)
+        total_equity = round(initial_cap + total_return_usd, 2)
         cash_balance = round(initial_cap + realized_pnl - margin_used - open_entry_fees, 2)
-        total_return_pct = (realized_pnl / initial_cap) * 100.0 if initial_cap > 0 else 0.0
+        total_return_pct = (total_return_usd / initial_cap) * 100.0 if initial_cap > 0 else 0.0
 
         peak = max(float(port.get("peak_equity") or initial_cap), total_equity)
         dd_pct = ((peak - total_equity) / peak) * 100.0 if peak > 0 else 0.0

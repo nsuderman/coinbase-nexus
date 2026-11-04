@@ -556,9 +556,9 @@ def get_equity_history(
         for r in rows:
             d = dict(r)
             rpnl = float(d.get("realized_pnl") or 0.0)
-            # Plot strictly realized equity (initial_capital + realized_pnl) to match Coinbase Champions Cup tracking
-            if abs(rpnl) <= (init_cap * 0.35):
-                d["total_equity"] = round(init_cap + rpnl, 2)
+            upnl = float(d.get("unrealized_pnl") or 0.0)
+            if abs(rpnl + upnl) <= (init_cap * 0.35):
+                d["total_equity"] = round(init_cap + rpnl + upnl, 2)
                 pts.append(d)
 
         # If the old 1500-point cap trimmed the beginning of the current session,

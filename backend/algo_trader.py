@@ -564,8 +564,11 @@ class AlgoTraderEngine:
                         None,
                     )
                 if perp_match:
-                    product_id = perp_match
-                    meta = INSTRUMENT_MAP[product_id]
+                    cur_qvol = float(tk.get("quote_volume_24h") or 0.0)
+                    perp_qvol = float(market_hub.tickers.get(perp_match, {}).get("quote_volume_24h") or 0.0)
+                    if meta["contract_type"] == "SPOT" or perp_qvol >= cur_qvol * 0.8:
+                        product_id = perp_match
+                        meta = INSTRUMENT_MAP[product_id]
                     tk = market_hub.tickers[product_id]
                     snap = quant_engine.snapshots.get(product_id, {})
                 elif side == "SHORT":
@@ -2260,7 +2263,7 @@ class AlgoTraderEngine:
                 or rvol < min_rvol_req
                 or us_equity_off_hours
                 or (
-                    (qvol < 100_000 and c_cat not in ("Crypto Perp", "Macro / Index Perp", "Commodities"))
+                    qvol < 6_000_000
                     if is_deriv
                     else (qvol < 500_000 if c_cat == "FX / Macro" else qvol < 2_500_000)
                 )

@@ -396,6 +396,11 @@ class CoinbaseMarketHub:
                 t["contract_size"] = float(fdetails["contract_size"])
                 if pid in INSTRUMENT_MAP:
                     INSTRUMENT_MAP[pid]["contract_size"] = t["contract_size"]
+            if price > 0 and t.get("volume_24h", 0.0) > 0:
+                t["quote_volume_24h"] = round(
+                    float(t["volume_24h"]) * price * float(t.get("contract_size") or 1.0),
+                    2,
+                )
             if fdetails.get("funding_rate"):
                 t["funding_rate"] = float(fdetails["funding_rate"])
             if fdetails.get("open_interest"):

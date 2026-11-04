@@ -246,10 +246,7 @@ class DGXSparkService:
             and (
                 (
                     s.get("contract_type") in ("PERP_FUTURE", "DATED_FUTURE")
-                    and (
-                        float(s.get("quote_volume_24h") or 0.0) >= 100_000.0
-                        or s.get("category") in ("Crypto Perp", "Macro / Index Perp", "Commodities")
-                    )
+                    and float(s.get("quote_volume_24h") or 0.0) >= 6_000_000.0
                     and float(s.get("spread_bps") or 25.0) <= (
                         35.0 if s.get("category") in ("Macro / Index Perp", "Commodities") else 12.0
                     )

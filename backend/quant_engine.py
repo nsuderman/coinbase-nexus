@@ -695,6 +695,18 @@ class QuantEngine:
             )
         else:
             dominant_strategy = "VOL_BREAKOUT_PERP"
+            vcp_src = candles_1h if len(candles_1h) >= 28 else candles
+            is_vcp_coil = False
+            vcp_boost = 0.0
+            if len(vcp_src) >= 28 and price > 0:
+                v_highs = [float(c["high"]) for c in vcp_src[-28:]]
+                v_lows = [float(c["low"]) for c in vcp_src[-28:]]
+                t1_r = (max(v_highs[:10]) - min(v_lows[:10])) / price * 100.0
+                t2_r = (max(v_highs[10:20]) - min(v_lows[10:20])) / price * 100.0
+                t3_r = (max(v_highs[20:]) - min(v_lows[20:])) / price * 100.0
+                if t1_r > 0 and t3_r < t1_r * 0.78 and t3_r <= t2_r * 0.92:
+                    is_vcp_coil = True
+                    vcp_boost = min(9.5, (1.0 - (t3_r / t1_r)) * 14.0)
             alpha_raw = (
                 f_momentum * 0.46
                 + f_zscore * 0.22
@@ -702,9 +714,17 @@ class QuantEngine:
                 + f_tape * 0.14
             )
             if hmm_state == "BULL":
-                regime = "VOL_BREAKOUT_UP" if realized_vol_ann >= 50.0 and alpha_raw >= 35.0 else "TRENDING_BULL"
+                if is_vcp_coil and ema9 >= ema21 and alpha_raw > 0:
+                    alpha_raw += vcp_boost
+                    regime = "VCP_MINERVINI_UP"
+                else:
+                    regime = "VOL_BREAKOUT_UP" if realized_vol_ann >= 50.0 and alpha_raw >= 35.0 else "TRENDING_BULL"
             elif hmm_state == "BEAR":
-                regime = "VOL_BREAKOUT_DOWN" if realized_vol_ann >= 50.0 and alpha_raw <= -35.0 else "TRENDING_BEAR"
+                if is_vcp_coil and ema9 <= ema21 and alpha_raw < 0:
+                    alpha_raw -= vcp_boost
+                    regime = "VCP_MINERVINI_DOWN"
+                else:
+                    regime = "VOL_BREAKOUT_DOWN" if realized_vol_ann >= 50.0 and alpha_raw <= -35.0 else "TRENDING_BEAR"
             else:
                 regime = "BALANCED_RANGE"
 

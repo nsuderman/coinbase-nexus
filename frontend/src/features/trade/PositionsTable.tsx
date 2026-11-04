@@ -391,14 +391,16 @@ export const PositionsTable: React.FC<{
                           style={{ left: `${prog.entry}%` }}
                           title={`Entry ${formatPrice(p.entry_price)}`}
                         />
-                        <span
-                          className={cn(
-                            'absolute top-1/2 h-3 w-0.5 -translate-y-1/2',
-                            aboveFeeBe ? 'bg-emerald-400' : 'bg-amber-400'
-                          )}
-                          style={{ left: `${feeBeProg}%` }}
-                          title={`Fee Breakeven (Entry + Exit Fees · ${(roundTripFeePct * 100).toFixed(2)}%): ${formatPrice(feeBePx)}${aboveFeeBe ? ' ✓ Cleared' : ''}`}
-                        />
+                        {!slLocked && (
+                          <span
+                            className={cn(
+                              'absolute top-1/2 h-3 w-0.5 -translate-y-1/2',
+                              aboveFeeBe ? 'bg-emerald-400' : 'bg-amber-400'
+                            )}
+                            style={{ left: `${feeBeProg}%` }}
+                            title={`Fee Breakeven (Entry + Exit Fees · ${(roundTripFeePct * 100).toFixed(2)}%): ${formatPrice(feeBePx)}${aboveFeeBe ? ' ✓ Cleared' : ''}`}
+                          />
+                        )}
                         {!slLocked && (
                           <span
                             className="absolute top-1/2 h-2.5 w-0.5 -translate-y-1/2 bg-cyan-400"
@@ -423,15 +425,17 @@ export const PositionsTable: React.FC<{
                         <span className={slLocked ? 'font-semibold text-up' : ''} title={slLocked ? 'Profit-Locked Stop' : 'Stop-Loss'}>
                           {slLocked ? '🔒 ' : ''}{formatPrice(p.stop_loss)}
                         </span>
-                        <span
-                          className={cn(
-                            'font-medium',
-                            aboveFeeBe ? 'text-emerald-300' : 'text-amber-300/95'
-                          )}
-                          title={`Fee Breakeven (Both Sides · ${(roundTripFeePct * 100).toFixed(2)}%): ${formatPrice(feeBePx)}`}
-                        >
-                          {aboveFeeBe ? '✓BE ' : 'BE '}{formatPrice(feeBePx)}
-                        </span>
+                        {!slLocked && (
+                          <span
+                            className={cn(
+                              'font-medium',
+                              aboveFeeBe ? 'text-emerald-300' : 'text-amber-300/95'
+                            )}
+                            title={`Fee Breakeven (Both Sides · ${(roundTripFeePct * 100).toFixed(2)}%): ${formatPrice(feeBePx)}`}
+                          >
+                            {aboveFeeBe ? '✓BE ' : 'BE '}{formatPrice(feeBePx)}
+                          </span>
+                        )}
                         {!slLocked && (
                           <span
                             className="text-cyan-300/90"

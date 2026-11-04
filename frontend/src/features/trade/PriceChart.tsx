@@ -454,6 +454,8 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
                 : pos.entry_price * (1 - roundTripFeePct);
             const aboveFeeBe =
               pos.side === 'LONG' ? pos.mark_price >= feeBePx : pos.mark_price <= feeBePx;
+            const slAboveFeeBe =
+              pos.side === 'LONG' ? pos.stop_loss >= feeBePx : pos.stop_loss <= feeBePx;
             const tp1Pct = isChopScalp ? 0.0065 : isGold ? 0.005919 : isMacro ? 0.0075 : 0.0090;
             const tp1Px =
               isGold && pos.side === 'LONG' && pos.entry_price >= 3900 && pos.entry_price <= 3955
@@ -468,9 +470,11 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
                 <span className="text-fg-2">
                   Entry <strong className="font-semibold text-fg">{formatPrice(pos.entry_price)}</strong>
                 </span>
-                <span className={aboveFeeBe ? 'text-emerald-300' : 'text-amber-300'}>
-                  {aboveFeeBe ? '✓ Fee BE' : 'Fee BE'} <strong className="font-semibold">{formatPrice(feeBePx)}</strong>
-                </span>
+                {!slAboveFeeBe && (
+                  <span className={aboveFeeBe ? 'text-emerald-300' : 'text-amber-300'}>
+                    {aboveFeeBe ? '✓ Fee BE' : 'Fee BE'} <strong className="font-semibold">{formatPrice(feeBePx)}</strong>
+                  </span>
+                )}
                 <span className={slLocked ? 'text-up' : 'text-down'}>
                   {slLocked ? '🔒 Locked SL' : 'Stop'} <strong className="font-semibold">{formatPrice(pos.stop_loss)}</strong>
                 </span>
@@ -671,9 +675,15 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
               pos.side === 'LONG'
                 ? pos.stop_loss > pos.entry_price
                 : pos.stop_loss < pos.entry_price;
+            const slAboveFeeBe =
+              pos.side === 'LONG'
+                ? pos.stop_loss >= feeBePx
+                : pos.stop_loss <= feeBePx;
             const levels: [string, number, string][] = [
               ['Entry', pos.entry_price, '#a4a4af'],
-              [aboveFeeBe ? '✓ Fee BE (2x Fees)' : 'Fee BE (2x Fees)', feeBePx, aboveFeeBe ? '#34d399' : '#f59e0b'],
+              ...(slAboveFeeBe
+                ? []
+                : ([[aboveFeeBe ? '✓ Fee BE (2x Fees)' : 'Fee BE (2x Fees)', feeBePx, aboveFeeBe ? '#34d399' : '#f59e0b']] as [string, number, string][])),
               [slLocked ? 'Locked Profit SL' : 'Stop', pos.stop_loss, slLocked ? '#2ebd85' : C.down],
               ...(slLocked
                 ? []

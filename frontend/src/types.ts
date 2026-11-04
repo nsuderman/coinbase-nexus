@@ -95,8 +95,10 @@ export interface Position {
   take_profit: number;
   high_watermark_price: number;
   unrealized_pnl: number;
+  gross_unrealized_pnl?: number;
   net_unrealized_pnl?: number;
   entry_fee_usd?: number;
+  round_trip_fee_usd?: number;
   unrealized_pnl_pct: number;
   strategy_id: string;
   alpha_score: number;

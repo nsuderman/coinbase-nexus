@@ -32,8 +32,9 @@ export const PositionsTable: React.FC<{
   const [coolOnCancel, setCoolOnCancel] = useState(true);
   const positions = nexus.portfolio?.positions ?? [];
   const openOrders = nexus.portfolio?.open_orders ?? [];
-  const upnl = nexus.portfolio?.gross_unrealized_pnl ?? nexus.portfolio?.unrealized_pnl ?? 0;
-  const openFees = nexus.portfolio?.open_entry_fees ?? 0;
+  const upnl = nexus.portfolio?.unrealized_pnl ?? 0;
+  const grossUpnl = nexus.portfolio?.gross_unrealized_pnl ?? upnl;
+  const openFees = (nexus.portfolio?.open_entry_fees ?? 0) * 2;
   const holdUsd = nexus.portfolio?.open_orders_hold_usd ?? 0;
   const mh = nexus.portfolio?.cfm_margin_health;
   const isLive = nexus.portfolio?.trading_mode === 'LIVE';
@@ -58,10 +59,10 @@ export const PositionsTable: React.FC<{
           <span className="inline-flex flex-wrap items-center gap-2">
             {positions.length > 0 && (
               <span className={cn('num', upnl >= 0 ? 'text-up' : 'text-down')}>
-                {formatUsd(upnl, { sign: true })} unrealized
+                {formatUsd(upnl, { sign: true })} net unrealized
                 {openFees > 0 && (
                   <span className="ml-1.5 text-fg-4">
-                    (−{formatUsd(openFees)} entry fees)
+                    (Gross {formatUsd(grossUpnl, { sign: true })} · −{formatUsd(openFees)} 2x fees)
                   </span>
                 )}
               </span>
@@ -444,12 +445,19 @@ export const PositionsTable: React.FC<{
                         </span>
                       </div>
                     </td>
-                    <td className="num px-3 py-2.5 text-right">
+                    <td
+                      className="num px-3 py-2.5 text-right"
+                      title={
+                        p.gross_unrealized_pnl !== undefined && p.round_trip_fee_usd !== undefined
+                          ? `Net of 2x Fees · Gross ${formatUsd(p.gross_unrealized_pnl, { sign: true })} − Fees ${formatUsd(p.round_trip_fee_usd)}`
+                          : 'Net of Entry + Exit Fees'
+                      }
+                    >
                       <div className={cn('font-medium', p.unrealized_pnl >= 0 ? 'text-up' : 'text-down')}>
                         {formatUsd(p.unrealized_pnl, { sign: true })}
                       </div>
                       <div className={cn('text-2xs', p.unrealized_pnl_pct >= 0 ? 'text-up/70' : 'text-down/70')}>
-                        {formatPct(p.unrealized_pnl_pct)} ROE
+                        {formatPct(p.unrealized_pnl_pct)} net
                       </div>
                     </td>
                     {!compact && (

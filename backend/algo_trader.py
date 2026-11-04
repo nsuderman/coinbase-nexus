@@ -1676,7 +1676,9 @@ class AlgoTraderEngine:
                 2,
             )
             live_closed_fees = round(max(0.0, live_today_fees - live_open_fees), 2)
-            cur_realized_eq = round(live_cap + daily_rpnl - live_closed_fees, 2)
+            # Note: Coinbase's total_usd_balance (live_cap) already deducts commissions on each fill,
+            # so live_cap + daily_rpnl (= available_margin when flat) is already net of all fees.
+            cur_realized_eq = round(live_cap + daily_rpnl + live_open_fees, 2)
 
             port = get_kv("portfolio") or {
                 "initial_capital": live_cap,

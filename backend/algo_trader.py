@@ -2413,14 +2413,9 @@ class AlgoTraderEngine:
             us_equity_off_hours = is_us_equity_index and (utc_hour >= 21.0 or utc_hour < 14.6)
             is_vcp_cand = bool(cand.get("is_vcp")) or str(cand.get("regime") or "").startswith("VCP_MINERVINI")
             chop_crypto_dir_ok = not is_crypto_cand or (
-                (side == "LONG" and crypto_shorts == 0 and btc_alpha_now > -15.0)
-                and (side == "SHORT" and crypto_longs == 0 and btc_alpha_now < 15.0)
-                if False
-                else (
-                    (crypto_shorts == 0 and btc_alpha_now > -15.0)
-                    if side == "LONG"
-                    else (crypto_longs == 0 and btc_alpha_now < 15.0)
-                )
+                (crypto_by_side.get("SHORT", 0) == 0 and btc_alpha_now > -15.0)
+                if side == "LONG"
+                else (crypto_by_side.get("LONG", 0) == 0 and btc_alpha_now < 15.0)
             )
             is_chop_scalp_cand = (
                 bool(cand.get("is_chop_scalp"))

@@ -4,7 +4,7 @@ import type { ChartSeriesData, EnrichedCandle, Position } from '../../types';
 import type { Timeframe } from '../../hooks/useNexus';
 import { useNow } from '../../hooks/useNow';
 import { cn } from '../../lib/cn';
-import { formatPrice, formatPriceBare } from '../../lib/format';
+import { formatPrice, formatPriceBare, formatUsd } from '../../lib/format';
 import { MenuItem, Popover, Segmented, Skeleton } from '../../ui/primitives';
 import { niceTicks, useMeasuredWidth } from '../../ui/charts';
 
@@ -694,10 +694,21 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
                 pos.entry_price > 0 && label !== 'Entry'
                   ? ((v - pos.entry_price) / pos.entry_price) * 100
                   : null;
+              const qty = pos.base_quantity || pos.contracts * (pos.contract_size || 1);
+              const grossAtV =
+                pos.side === 'LONG' ? (v - pos.entry_price) * qty : (pos.entry_price - v) * qty;
+              const entryFeeUsd =
+                pos.entry_fee_usd && pos.entry_fee_usd > 0
+                  ? pos.entry_fee_usd
+                  : pos.entry_price * qty * 0.0011;
+              const exitFeeUsd = v * qty * 0.0011;
+              const netUsdAtV = grossAtV - entryFeeUsd - exitFeeUsd;
               const pctStr =
-                pctFromEntry !== null
-                  ? ` (${pctFromEntry >= 0 ? '+' : ''}${pctFromEntry.toFixed(2)}%)`
-                  : '';
+                label === 'Entry'
+                  ? ` (Now ${formatUsd(pos.unrealized_pnl, { sign: true })})`
+                  : pctFromEntry !== null
+                    ? ` (${pctFromEntry >= 0 ? '+' : ''}${pctFromEntry.toFixed(2)}% · ${formatUsd(Math.abs(netUsdAtV) < 0.01 ? 0 : netUsdAtV, { sign: true })})`
+                    : '';
               return (
                 <g key={label}>
                   <line

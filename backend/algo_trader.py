@@ -2471,14 +2471,21 @@ class AlgoTraderEngine:
             # Non-VCP momentum setups must be within 1.15% of 15m EMA9 and 2.10% of 7.5h VWAP (Z <= 1.65, RSI 32.5-67.5, Conviction >= 60, RVOL >= 1.20x).
             cand_vwap_dev = abs(float(cand.get("vwap_dev_pct") or 0.0))
             cand_ema9_dist = abs(float(cand.get("ema9_dist_pct") or 0.0))
+            cand_obi = float(cand.get("obi_pct") or 0.0)
+            cand_tape = float(cand.get("tape_delta_pct") or 0.0)
             req_conv_thresh = min_alpha if (is_vcp_cand or is_chop_scalp_cand) else max(60.0, min_alpha)
             max_ema9_dist = 1.35 if is_vcp_cand else 1.15
             max_vwap_dev = 2.40 if is_vcp_cand else 2.10
             max_entry_z = 1.90 if is_vcp_cand else 1.65
             max_entry_rsi = 70.0 if is_vcp_cand else 67.5
             min_entry_rsi = 30.0 if is_vcp_cand else 32.5
+            orderflow_opposed = False if (is_vcp_cand or is_chop_scalp_cand) else (
+                (side == "LONG" and (cand_obi < -10.0 or cand_tape < -10.0 or (cand_obi + cand_tape) < 5.0))
+                or (side == "SHORT" and (cand_obi > 10.0 or cand_tape > 10.0 or (cand_obi + cand_tape) > -5.0))
+            )
             exhausted = (
-                cand_vwap_dev > max_vwap_dev
+                orderflow_opposed
+                or cand_vwap_dev > max_vwap_dev
                 or cand_ema9_dist > max_ema9_dist
                 or abs(cand_vel_2h) > 4.50
                 or (

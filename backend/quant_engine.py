@@ -169,9 +169,10 @@ class QuantEngine:
             sum(
                 _clamp(
                     (s["ema_trend_bps"] / 22.0)
+                    + (s["velocity_2h_pct"] * 0.55)
                     + (s["velocity_15m_pct"] * 0.65)
                     + (s["velocity_5m_pct"] * 0.85)
-                    + (s["vwap_dev_pct"] * 0.55),
+                    + (s["vwap_dev_pct"] * 0.35),
                     -3.0,
                     3.0,
                 )
@@ -183,9 +184,10 @@ class QuantEngine:
         )
         p_bull_cnt = sum(1 for r in liquid_perps if r["hmm_state"] == "BULL")
         p_bear_cnt = sum(1 for r in liquid_perps if r["hmm_state"] == "BEAR")
+        p_chop_cnt = sum(1 for r in liquid_perps if r["hmm_state"] == "CHOP")
         directional_cnt = max(1, p_bull_cnt + p_bear_cnt)
-        breadth_skew = (p_bull_cnt - p_bear_cnt) / max(6, directional_cnt)
-        macro_drift = _clamp(anchor_drift * 0.40 + breadth_skew * 2.2 * 0.60, -3.0, 3.0)
+        breadth_skew = (p_bull_cnt - p_bear_cnt) / max(6, len(liquid_perps))
+        macro_drift = _clamp(anchor_drift * 0.40 + breadth_skew * 3.0 * 0.60, -3.0, 3.0)
         trending_perps = [r for r in liquid_perps if r["hmm_state"] in ("BULL", "BEAR")]
         macro_er = (
             (
@@ -210,7 +212,15 @@ class QuantEngine:
         )
         self._global_hmm_posterior = (g_bull, g_chop, g_bear)
 
-        if g_bull >= 0.48 and g_bull > g_bear and macro_er >= 0.23:
+        anchor_has_bull = any(s.get("hmm_state") == "BULL" for s in anchor_snaps)
+        anchor_has_bear = any(s.get("hmm_state") == "BEAR" for s in anchor_snaps)
+        if (
+            g_bull >= 0.48
+            and g_bull > g_bear
+            and macro_er >= 0.23
+            and p_bull_cnt >= p_bear_cnt
+            and (anchor_has_bull or p_bull_cnt >= max(4, int(len(liquid_perps) * 0.30)))
+        ):
             hmm_regime = "BULL"
             hmm_conf = round(g_bull * 100.0, 1)
             global_regime = (
@@ -218,7 +228,13 @@ class QuantEngine:
                 if avg_vol <= 65.0
                 else f"HMM HIGH-VOL BULL ({hmm_conf:.0f}%)"
             )
-        elif g_bear >= 0.48 and g_bear > g_bull and macro_er >= 0.23:
+        elif (
+            g_bear >= 0.48
+            and g_bear > g_bull
+            and macro_er >= 0.23
+            and p_bear_cnt >= p_bull_cnt
+            and (anchor_has_bear or p_bear_cnt >= max(4, int(len(liquid_perps) * 0.30)))
+        ):
             hmm_regime = "BEAR"
             hmm_conf = round(g_bear * 100.0, 1)
             global_regime = (
@@ -228,7 +244,8 @@ class QuantEngine:
             )
         else:
             hmm_regime = "CHOP"
-            hmm_conf = round(max(g_chop, 1.0 - max(g_bull, g_bear)) * 100.0, 1)
+            chop_ratio = p_chop_cnt / max(1, len(liquid_perps))
+            hmm_conf = round(max(g_chop, chop_ratio, 1.0 - max(g_bull, g_bear)) * 100.0, 1)
             global_regime = f"HMM SIDEWAYS CHOP ({hmm_conf:.0f}%)"
 
         long_candidates = sorted(
@@ -556,27 +573,54 @@ class QuantEngine:
         p_bull, p_chop, p_bear = _hmm_forward_step(prior_hmm, drift_norm, er_20, flow_norm)
         self._hmm_posteriors[pid] = (p_bull, p_chop, p_bear)
 
-        # Require active multi-timeframe alignment (24h/4h + 2h + 1h + 15m) so lagging 24h moves
-        # that have rolled over over the last 1-2 hours are classified as CHOP rather than BULL/BEAR,
-        # while allowing healthy EMA21 pullbacks inside an established 1h/2h trend.
+        # Require active multi-timeframe alignment (24h/4h + 2h + 1h + 15m) AND proximity to the 2-hour
+        # structural high/low so post-spike rollovers (lower highs after a blow-off top) immediately classify
+        # as CHOP instead of staying BULL/BEAR while lagging 2h point-to-point velocity catches up.
+        hi_2h = max(highs[-9:]) if highs else price
+        lo_2h = min(lows[-9:]) if lows else price
+        dd_from_2h_high_pct = ((hi_2h - price) / hi_2h) * 100.0 if hi_2h > 0 else 0.0
+        bounce_from_2h_low_pct = ((price - lo_2h) / lo_2h) * 100.0 if lo_2h > 0 else 0.0
+        vel_30m = (
+            ((price - closes[-3]) / closes[-3]) * 100.0
+            if len(closes) >= 3 and closes[-3] > 0
+            else vel_5m
+        )
         bull_pullback_aligned = (
-            vel_15m >= -0.35
+            vel_15m >= -0.25
+            and vel_30m >= -0.10
             and vel_2h >= 0.40
+            and dd_from_2h_high_pct <= 0.75
             and price >= ema21
             and ema_trend_bps >= 5.0
             and ema_trend_1h_bps >= 0.0
             and z_score >= 0.0
         )
         bear_pullback_aligned = (
-            vel_15m <= 0.35
+            vel_15m <= 0.25
+            and vel_30m <= 0.10
             and vel_2h <= -0.40
+            and bounce_from_2h_low_pct <= 0.75
             and price <= ema21
             and ema_trend_bps <= -5.0
             and ema_trend_1h_bps <= 0.0
             and z_score <= 0.0
         )
-        mtf_bull_aligned = (vel_15m > 0.02 or bull_pullback_aligned) and vel_2h > 0.0 and ema_trend_bps >= 0.0 and z_score >= 0.0
-        mtf_bear_aligned = (vel_15m < -0.02 or bear_pullback_aligned) and vel_2h < 0.0 and ema_trend_bps <= 0.0 and z_score <= 0.0
+        mtf_bull_aligned = (
+            (vel_15m > 0.02 or bull_pullback_aligned)
+            and vel_30m >= -0.10
+            and vel_2h > 0.0
+            and dd_from_2h_high_pct <= 0.85
+            and ema_trend_bps >= 0.0
+            and z_score >= 0.0
+        )
+        mtf_bear_aligned = (
+            (vel_15m < -0.02 or bear_pullback_aligned)
+            and vel_30m <= 0.10
+            and vel_2h < 0.0
+            and bounce_from_2h_low_pct <= 0.85
+            and ema_trend_bps <= 0.0
+            and z_score <= 0.0
+        )
 
         if p_bull >= 0.50 and p_bull > p_bear and er_20 >= 0.25 and drift_norm > 0.15 and mtf_bull_aligned:
             hmm_state = "BULL"
@@ -968,7 +1012,11 @@ class QuantEngine:
             "best_ask": tk["best_ask"],
             "spread_bps": tk["spread_bps"],
             "has_live_bbo": bool(tk.get("has_live_bbo")),
-            "has_real_candles": pid in market_hub._real_1m_loaded,
+            "has_real_candles": (
+                len(candles_15m) >= 20
+                and len(candles_1h) >= 12
+                and (pid in market_hub._real_15m_loaded or spot_pair in market_hub._real_15m_loaded)
+            ),
             "change_24h_pct": round(tk["change_24h_pct"], 2),
             "volume_24h": round(tk["volume_24h"], 2),
             "quote_volume_24h": round(tk["quote_volume_24h"], 0),

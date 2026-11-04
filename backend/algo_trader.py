@@ -444,10 +444,10 @@ class AlgoTraderEngine:
                 tp_frac = 0.50
                 tp_sl_lock = 0.0060 if is_macro_p else 0.0075
                 runner_tp_mult = 0.045 if is_macro_p else 0.065
-            elif raw_move_pct >= tp1_trig and locked_sl_pct < 0.12 and pos["id"] not in self._tp1_banked_ids:
+            elif raw_move_pct >= tp1_trig and locked_sl_pct < 0.25 and pos["id"] not in self._tp1_banked_ids:
                 tp_stage = 1
                 tp_frac = 0.50
-                tp_sl_lock = 0.0015
+                tp_sl_lock = 0.0030
                 runner_tp_mult = 0.030 if is_macro_p else 0.045
 
             # If full Take-Profit target is already reached on this tick, let full close_position handle 100% exit
@@ -483,14 +483,14 @@ class AlgoTraderEngine:
                 continue
 
             # 2. Aziz Hybrid Stop-Loss Ratchet (gives the 50% Runner wide breathing room):
-            #    - Post-TP1 Runner (50% already banked, floor at +0.15%): wide 1.00% trail at +1.50% -> 0.85% at +2.20% -> 0.70% at +3.00%
+            #    - Post-TP1 Runner (50% already banked, floor at +0.30%): wide 1.00% trail at +1.50% -> 0.85% at +2.20% -> 0.70% at +3.00%
             hwm_move_pct = (
                 ((hwm - entry) / entry) * 100.0
                 if side == "LONG"
                 else ((entry - hwm) / entry) * 100.0
             ) if entry > 0 else 0.0
 
-            has_banked_tp1 = (pos["id"] in self._tp1_banked_ids) or (locked_sl_pct >= 0.12)
+            has_banked_tp1 = (pos["id"] in self._tp1_banked_ids) or (locked_sl_pct >= 0.25)
             if pos.get("strategy_id") == "CHOP_RANGE_SCALP":
                 # Standalone Chop Range Scalp Fee-Covering Lock (+0.30% lock once bounce moves +0.65%)
                 if hwm_move_pct >= 0.65 and locked_sl_pct < 0.25:
@@ -498,11 +498,24 @@ class AlgoTraderEngine:
                     if (side == "LONG" and be_sl > pos["stop_loss"]) or (side == "SHORT" and be_sl < pos["stop_loss"]):
                         pos["stop_loss"] = be_sl
             else:
-                be_trigger_pct = 0.42 if is_macro_p else 0.58
-                if not has_banked_tp1 and hwm_move_pct >= be_trigger_pct and locked_sl_pct < 0.08:
-                    be_sl = round(entry * (1.0 + 0.0010 if side == "LONG" else 1.0 - 0.0010), 6)
+                if (has_banked_tp1 or hwm_move_pct >= tp1_trig) and locked_sl_pct < 0.25:
+                    be_sl = round(entry * (1.0 + 0.0030 if side == "LONG" else 1.0 - 0.0030), 6)
                     if (side == "LONG" and be_sl > pos["stop_loss"]) or (side == "SHORT" and be_sl < pos["stop_loss"]):
                         pos["stop_loss"] = be_sl
+                    runner_tp_target = round(
+                        entry * (1.0 + (0.030 if is_macro_p else 0.045) if side == "LONG" else 1.0 - (0.030 if is_macro_p else 0.045)),
+                        6,
+                    )
+                    if (side == "LONG" and runner_tp_target > pos["take_profit"]) or (
+                        side == "SHORT" and runner_tp_target < pos["take_profit"]
+                    ):
+                        pos["take_profit"] = runner_tp_target
+                else:
+                    be_trigger_pct = 0.42 if is_macro_p else 0.58
+                    if not has_banked_tp1 and hwm_move_pct >= be_trigger_pct and locked_sl_pct < 0.22:
+                        be_sl = round(entry * (1.0 + 0.0024 if side == "LONG" else 1.0 - 0.0024), 6)
+                        if (side == "LONG" and be_sl > pos["stop_loss"]) or (side == "SHORT" and be_sl < pos["stop_loss"]):
+                            pos["stop_loss"] = be_sl
 
             trail_pct = 0.0
             if has_banked_tp1:
@@ -1119,13 +1132,6 @@ class AlgoTraderEngine:
                 return None
 
             pid = pos["product_id"]
-            now_chk = time.time()
-            if not hasattr(self, "_recently_closed_ts"):
-                self._recently_closed_ts = {}
-            if now_chk - self._recently_closed_ts.get(pid, 0.0) < 15.0:
-                delete_position(pos_id)
-                return None
-            self._recently_closed_ts[pid] = now_chk
             tk = market_hub.tickers.get(pid, {})
             side = pos["side"]
             exit_price = float(
@@ -1145,6 +1151,8 @@ class AlgoTraderEngine:
             if pos["contract_type"] == "PERP_FUTURE" and contracts < 2.0:
                 if new_sl is not None:
                     pos["stop_loss"] = new_sl
+                if new_tp is not None:
+                    pos["take_profit"] = new_tp
                 upsert_position(pos)
                 return None
 

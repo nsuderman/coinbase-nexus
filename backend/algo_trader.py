@@ -463,6 +463,12 @@ class AlgoTraderEngine:
             ) if entry > 0 else 0.0
 
             has_banked_tp1 = (pos["id"] in self._tp1_banked_ids) or (locked_sl_pct >= 0.12)
+            be_trigger_pct = 0.42 if is_macro_p else 0.58
+            if not has_banked_tp1 and hwm_move_pct >= be_trigger_pct and locked_sl_pct < 0.08:
+                be_sl = round(entry * (1.0 + 0.0010 if side == "LONG" else 1.0 - 0.0010), 6)
+                if (side == "LONG" and be_sl > pos["stop_loss"]) or (side == "SHORT" and be_sl < pos["stop_loss"]):
+                    pos["stop_loss"] = be_sl
+
             trail_pct = 0.0
             if has_banked_tp1:
                 if hwm_move_pct >= 3.00:

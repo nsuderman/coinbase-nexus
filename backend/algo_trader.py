@@ -2323,9 +2323,10 @@ class AlgoTraderEngine:
             cur_summary = self.get_portfolio_summary()
             mh_now = cur_summary.get("cfm_margin_health") or {}
             near_overnight = (not is_intraday_now) or int(mh_now.get("minutes_to_overnight") or 999) <= 60
+            derisk_candidates = [p for p in open_now if p.get("product_id") != "OND-20DEC30-CDE"] or open_now
             if ((ov_crit and near_overnight) or im_crit) and len(open_now) > 1:
                 spark_pick = await spark_service.evaluate_overnight_derisk_decision(
-                    open_now,
+                    derisk_candidates,
                     mh_now,
                     float(cur_summary.get("total_equity") or 0.0),
                 )
@@ -2333,14 +2334,14 @@ class AlgoTraderEngine:
                     # 24/7 Intraday + Overnight Margin Guardian:
                     # Close the contract selected by DGX Spark so Coinbase never forces a liquidation.
                     target_pos = None
-                    if spark_pick and spark_pick.get("close_product_id"):
+                    if spark_pick and spark_pick.get("close_product_id") and spark_pick.get("close_product_id") != "OND-20DEC30-CDE":
                         target_pos = next(
-                            (p for p in open_now if p.get("product_id") == spark_pick["close_product_id"]),
+                            (p for p in derisk_candidates if p.get("product_id") == spark_pick["close_product_id"]),
                             None,
                         )
                     if not target_pos:
                         cur_open = sorted(
-                            open_now,
+                            derisk_candidates,
                             key=lambda p: (float(p.get("notional_usd") or 0.0), float(p.get("unrealized_pnl") or 0.0)),
                         )
                         target_pos = cur_open[0]

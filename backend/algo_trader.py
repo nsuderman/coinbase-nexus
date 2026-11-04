@@ -2288,41 +2288,39 @@ class AlgoTraderEngine:
             cand_vwap_dev = abs(float(cand.get("vwap_dev_pct") or 0.0))
             cand_ema9_dist = abs(float(cand.get("ema9_dist_pct") or 0.0))
             is_rvol_breakout_ignition = (
-                rvol >= 1.35
-                and cand_hmm_conf >= 75.0
-                and cand_er >= 0.28
-                and cand_vwap_dev <= 0.95
-                and cand_ema9_dist <= 0.45
-                and abs(cand_vel_2h) <= 2.40
+                rvol >= 1.25
+                and cand_hmm_conf >= 70.0
+                and cand_er >= 0.26
+                and cand_vwap_dev <= 1.85
+                and cand_ema9_dist <= 1.10
+                and abs(cand_vel_2h) <= 4.20
             )
-            max_ema9_dist = 0.45 if is_rvol_breakout_ignition else 0.35
-            max_entry_z = 1.40 if is_rvol_breakout_ignition else 1.20
-            max_entry_rsi = 68.0 if is_rvol_breakout_ignition else 65.0
-            min_entry_rsi = 32.0 if is_rvol_breakout_ignition else 35.0
+            max_ema9_dist = 1.10 if is_rvol_breakout_ignition else 0.85
+            max_entry_z = 1.90 if is_rvol_breakout_ignition else 1.75
+            max_entry_rsi = 72.0 if is_rvol_breakout_ignition else 69.0
+            min_entry_rsi = 28.0 if is_rvol_breakout_ignition else 31.0
             exhausted = (
-                cand_vwap_dev > 0.95
+                cand_vwap_dev > 1.85
                 or cand_ema9_dist > max_ema9_dist
-                or abs(cand_vel_2h) > 2.40
+                or abs(cand_vel_2h) > 4.20
                 or (
                     side == "LONG"
                     and (
                         cand_rsi > max_entry_rsi
-                        or cand_rsi < 50.0
+                        or cand_rsi < 46.0
                         or cand_z > max_entry_z
-                        or cand_z < 0.02
-                        or cand_vel_1h <= 0.02
-                        or cand_vel_2h <= 0.0
+                        or cand_z < -0.15
+                        or (cand_vel_1h <= -0.15 and cand_vel_2h <= 0.0)
                     )
                 )
                 or (
                     side == "SHORT"
                     and (
                         cand_rsi < min_entry_rsi
-                        or cand_rsi > 50.0
+                        or cand_rsi > 54.0
                         or cand_z < -max_entry_z
-                        or cand_z > -0.02
-                        or cand_vel_1h >= -0.02
-                        or cand_vel_2h >= 0.0
+                        or cand_z > 0.15
+                        or (cand_vel_1h >= 0.15 and cand_vel_2h >= 0.0)
                     )
                 )
             )
@@ -2525,23 +2523,21 @@ class AlgoTraderEngine:
                     (
                         act == "LONG"
                         and (
-                            cur_rsi > 70.0
-                            or cur_rsi < 50.0
-                            or cur_z > 1.40
-                            or cur_z < 0.05
-                            or cur_vel_1h <= 0.02
-                            or cur_vel_2h <= 0.0
+                            cur_rsi > 72.0
+                            or cur_rsi < 46.0
+                            or cur_z > 1.85
+                            or cur_z < -0.15
+                            or (cur_vel_1h <= -0.15 and cur_vel_2h <= 0.0)
                         )
                     )
                     or (
                         act == "SHORT"
                         and (
-                            cur_rsi < 30.0
-                            or cur_rsi > 50.0
-                            or cur_z < -1.40
-                            or cur_z > -0.05
-                            or cur_vel_1h >= -0.02
-                            or cur_vel_2h >= 0.0
+                            cur_rsi < 28.0
+                            or cur_rsi > 54.0
+                            or cur_z < -1.85
+                            or cur_z > 0.15
+                            or (cur_vel_1h >= 0.15 and cur_vel_2h >= 0.0)
                         )
                     )
                 )

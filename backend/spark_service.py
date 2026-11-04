@@ -226,23 +226,21 @@ class DGXSparkService:
             and not (
                 s.get("recommended_side") == "LONG"
                 and (
-                    float(s.get("rsi_14") or 50.0) > 70.0
-                    or float(s.get("rsi_14") or 50.0) < 50.0
-                    or float(s.get("z_score") or 0.0) > 1.40
-                    or float(s.get("z_score") or 0.0) < 0.05
-                    or float(s.get("velocity_15m_pct") or 0.0) <= 0.02
-                    or float(s.get("velocity_2h_pct") or 0.0) <= 0.0
+                    float(s.get("rsi_14") or 50.0) > 72.0
+                    or float(s.get("rsi_14") or 50.0) < 46.0
+                    or float(s.get("z_score") or 0.0) > 1.85
+                    or float(s.get("z_score") or 0.0) < -0.15
+                    or (float(s.get("velocity_15m_pct") or 0.0) <= -0.15 and float(s.get("velocity_2h_pct") or 0.0) <= 0.0)
                 )
             )
             and not (
                 s.get("recommended_side") == "SHORT"
                 and (
-                    float(s.get("rsi_14") or 50.0) < 30.0
-                    or float(s.get("rsi_14") or 50.0) > 50.0
-                    or float(s.get("z_score") or 0.0) < -1.40
-                    or float(s.get("z_score") or 0.0) > -0.05
-                    or float(s.get("velocity_15m_pct") or 0.0) >= -0.02
-                    or float(s.get("velocity_2h_pct") or 0.0) >= 0.0
+                    float(s.get("rsi_14") or 50.0) < 28.0
+                    or float(s.get("rsi_14") or 50.0) > 54.0
+                    or float(s.get("z_score") or 0.0) < -1.85
+                    or float(s.get("z_score") or 0.0) > 0.15
+                    or (float(s.get("velocity_15m_pct") or 0.0) >= 0.15 and float(s.get("velocity_2h_pct") or 0.0) >= 0.0)
                 )
             )
             and (

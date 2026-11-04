@@ -673,6 +673,9 @@ class QuantEngine:
             and rsi_14 <= (10.5 if is_high_rvol_breakout else 26.0)
             and flow_impulse >= -25.0
         )
+        t1_r = 0.0
+        t3_r = 0.0
+        vcp_tag = ""
         if is_overbought_rev or is_oversold_rev:
             dominant_strategy = "ZSCORE_STAT_ARB"
             regime = (
@@ -695,18 +698,47 @@ class QuantEngine:
             )
         else:
             dominant_strategy = "VOL_BREAKOUT_PERP"
-            vcp_src = candles_1h if len(candles_1h) >= 28 else candles
+            vcp_src = candles if len(candles) >= 28 else candles_1h
+            if len(candles_1h) >= 28 and len(candles) >= 28 and price > 0:
+                h1_chk = [float(c["high"]) for c in candles_1h[-28:]]
+                l1_chk = [float(c["low"]) for c in candles_1h[-28:]]
+                h15_chk = [float(c["high"]) for c in candles[-28:]]
+                l15_chk = [float(c["low"]) for c in candles[-28:]]
+                cr1 = (max(h1_chk[20:]) - min(l1_chk[20:])) / max(1e-9, max(h1_chk[:10]) - min(l1_chk[:10]))
+                cr15 = (max(h15_chk[20:]) - min(l15_chk[20:])) / max(1e-9, max(h15_chk[:10]) - min(l15_chk[:10]))
+                vcp_src = candles_1h if cr1 <= cr15 else candles
             is_vcp_coil = False
+            vcp_bull_pivot_ok = False
+            vcp_bear_pivot_ok = False
             vcp_boost = 0.0
             vcp_tag = ""
+            t1_r = 0.0
+            t3_r = 0.0
             if len(vcp_src) >= 28 and price > 0:
                 v_highs = [float(c["high"]) for c in vcp_src[-28:]]
                 v_lows = [float(c["low"]) for c in vcp_src[-28:]]
                 t1_r = (max(v_highs[:10]) - min(v_lows[:10])) / price * 100.0
                 t2_r = (max(v_highs[10:20]) - min(v_lows[10:20])) / price * 100.0
                 t3_r = (max(v_highs[20:]) - min(v_lows[20:])) / price * 100.0
-                if t1_r > 0 and t3_r < t1_r * 0.78 and t3_r <= t2_r * 0.92:
+                t3_hi = max(v_highs[20:])
+                t3_lo = min(v_lows[20:])
+                t3_mid = (t3_hi + t3_lo) * 0.5
+                if t1_r > 0 and t3_r < t1_r * 0.78 and t3_r <= t2_r * 0.92 and relative_volume >= 1.10:
                     is_vcp_coil = True
+                    vcp_bull_pivot_ok = (
+                        ema9 >= ema21
+                        and ema9_1h >= ema21_1h * 0.999
+                        and price >= t3_mid
+                        and price >= t3_hi * 0.9980
+                        and -0.15 <= ema9_dist_pct <= 0.60
+                    )
+                    vcp_bear_pivot_ok = (
+                        ema9 <= ema21
+                        and ema9_1h <= ema21_1h * 1.001
+                        and price <= t3_mid
+                        and price <= t3_lo * 1.0020
+                        and -0.60 <= ema9_dist_pct <= 0.15
+                    )
                     vol_bonus = 3.5 if (relative_volume >= 1.15 or float(tk.get("quote_volume_24h") or 0.0) >= 15_000_000.0) else 0.0
                     vcp_boost = min(13.0, (1.0 - (t3_r / t1_r)) * 14.0 + vol_bonus)
                     vcp_tag = f"VCP {t1_r:.1f}%→{t2_r:.1f}%→{t3_r:.1f}%, "
@@ -717,13 +749,13 @@ class QuantEngine:
                 + f_tape * 0.14
             )
             if hmm_state == "BULL":
-                if is_vcp_coil and ema9 >= ema21 and alpha_raw > 0:
+                if is_vcp_coil and vcp_bull_pivot_ok and alpha_raw > 0:
                     alpha_raw += vcp_boost
                     regime = "VCP_MINERVINI_UP"
                 else:
                     regime = "VOL_BREAKOUT_UP" if realized_vol_ann >= 50.0 and alpha_raw >= 35.0 else "TRENDING_BULL"
             elif hmm_state == "BEAR":
-                if is_vcp_coil and ema9 <= ema21 and alpha_raw < 0:
+                if is_vcp_coil and vcp_bear_pivot_ok and alpha_raw < 0:
                     alpha_raw -= vcp_boost
                     regime = "VCP_MINERVINI_DOWN"
                 else:
@@ -866,6 +898,8 @@ class QuantEngine:
             "dominant_strategy": dominant_strategy,
             "regime": regime,
             "is_vcp": regime in ("VCP_MINERVINI_UP", "VCP_MINERVINI_DOWN"),
+            "vcp_t1_pct": round(t1_r, 3),
+            "vcp_t3_pct": round(t3_r, 3),
             "hmm_state": hmm_state,
             "hmm_confidence": hmm_confidence,
             "hmm_probs": {

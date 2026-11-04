@@ -759,8 +759,14 @@ class AlgoTraderEngine:
                 float(meta.get("max_leverage") or 5.0) >= 12.0
                 or str(meta.get("root_symbol") or "") in {"CHN", "TEK", "US5", "AIP", "DEF", "MC", "GOL", "PAU", "SLR", "COP", "CL", "NGS", "PLT", "PLD"}
             )
-            default_sl_cap = 1.25 if is_macro_perp else 1.65
-            default_tp_cap = 1.45 if is_macro_perp else 1.85
+            vcp_t3 = float(snap.get("vcp_t3_pct") or 0.0)
+            vcp_t1 = float(snap.get("vcp_t1_pct") or 0.0)
+            if snap.get("is_vcp") and vcp_t3 > 0:
+                default_sl_cap = max(0.50 if is_macro_perp else 0.65, min(0.85 if is_macro_perp else 1.15, round(vcp_t3 * 0.95, 2)))
+                default_tp_cap = max(1.50 if is_macro_perp else 1.95, min(2.20 if is_macro_perp else 2.85, round(vcp_t1 * 1.35, 2)))
+            else:
+                default_sl_cap = 0.85 if is_macro_perp else 1.15
+                default_tp_cap = 1.60 if is_macro_perp else 2.20
             sl_pct = min(default_sl_cap, float(stop_loss_pct or self.config.get("stop_loss_pct") or default_sl_cap)) / 100.0
             tp_pct = min(default_tp_cap, float(take_profit_pct or self.config.get("take_profit_pct") or default_tp_cap)) / 100.0
 
@@ -1473,8 +1479,8 @@ class AlgoTraderEngine:
                     max_lev >= 12.0
                     or str(meta.get("root_symbol") or "") in {"CHN", "TEK", "US5", "AIP", "DEF", "MC", "GOL", "PAU", "SLR", "COP", "CL", "NGS", "PLT", "PLD"}
                 )
-                default_sl_cap = 1.15 if is_macro_perp else 1.65
-                default_tp_cap = 1.85 if is_macro_perp else 2.85
+                default_sl_cap = 0.85 if is_macro_perp else 1.15
+                default_tp_cap = 1.60 if is_macro_perp else 2.20
                 sl_pct = min(default_sl_cap, float(self.config.get("stop_loss_pct") or default_sl_cap)) / 100.0
                 tp_pct = min(default_tp_cap, float(self.config.get("take_profit_pct") or default_tp_cap)) / 100.0
                 default_sl = round(entry_px * (1.0 - sl_pct if side == "LONG" else 1.0 + sl_pct), 6)

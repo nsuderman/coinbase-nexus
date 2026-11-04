@@ -732,15 +732,21 @@ class AlgoTraderEngine:
                         else:
                             target_cash_margin = round(total_eq * 0.14, 2)
                     elif is_mid_account:
-                        # Mid-account ($1,500-$6,000, e.g. $3,525 competition bankroll) Cash-Margin tiers: 13% / 16.5% / 21% (11% for Chop Range Scalp)
+                        # Mid-account ($1,500-$6,000, e.g. $3,396 competition bankroll) Cash-Margin tiers:
+                        # VCP_MINERVINI keeps 16.5% / 21%; standard VOL_BREAKOUT_PERP right-sized to 9.0% / 11.0% / 13.5% (~$1.15k-$1.72k notional at 4x)
                         if strategy_id == "CHOP_RANGE_SCALP":
+                            target_cash_margin = round(total_eq * 0.09, 2)
+                        elif is_vcp_setup:
+                            if conv_score >= 66.0 and rvol_val >= 1.15:
+                                target_cash_margin = round(total_eq * 0.21, 2)
+                            else:
+                                target_cash_margin = round(total_eq * 0.165, 2)
+                        elif conv_score >= 75.0 and hmm_conf_val >= 80.0:
+                            target_cash_margin = round(total_eq * 0.135, 2)
+                        elif conv_score >= 65.0:
                             target_cash_margin = round(total_eq * 0.11, 2)
-                        elif (conv_score >= 75.0 and hmm_conf_val >= 80.0) or (is_vcp_setup and conv_score >= 66.0 and rvol_val >= 1.15):
-                            target_cash_margin = round(total_eq * 0.21, 2)
-                        elif conv_score >= 65.0 or is_vcp_setup:
-                            target_cash_margin = round(total_eq * 0.165, 2)
                         else:
-                            target_cash_margin = round(total_eq * 0.13, 2)
+                            target_cash_margin = round(total_eq * 0.09, 2)
                     else:
                         # Size CDE Perpetuals proportionally by % of Equity Cash Margin (6.0% / 8.0% / 10.5% cash deployed per position)
                         if (conv_score >= 75.0 and hmm_conf_val >= 80.0) or (is_vcp_setup and conv_score >= 66.0 and rvol_val >= 1.15):

@@ -720,7 +720,6 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
                     {label} {pos.side === 'LONG' ? '↑' : '↓'} {formatPrice(v)}
                     {pctStr}
                   </text>
-                  {inside && priceTag(v, col, '#0a0b0d', `pos-${label}`)}
                 </g>
               );
             })}

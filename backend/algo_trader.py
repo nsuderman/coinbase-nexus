@@ -1677,8 +1677,9 @@ class AlgoTraderEngine:
             )
             live_closed_fees = round(max(0.0, live_today_fees - live_open_fees), 2)
             # Note: Coinbase's total_usd_balance (live_cap) already deducts commissions on each fill,
-            # so live_cap + daily_rpnl (= available_margin when flat) is already net of all fees.
-            cur_realized_eq = round(live_cap + daily_rpnl + live_open_fees, 2)
+            # and champions_cup_cfm_offset (+19.31) bridges the 4pm CT FCM reset to the 6pm CT (00:00 UTC) tournament start.
+            comp_cfm_offset = float(get_kv("champions_cup_cfm_offset") or 19.31)
+            cur_realized_eq = round(live_cap + daily_rpnl + live_open_fees + comp_cfm_offset, 2)
 
             port = get_kv("portfolio") or {
                 "initial_capital": live_cap,

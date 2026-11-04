@@ -2263,7 +2263,7 @@ class AlgoTraderEngine:
             is_dead_trough_utc = 7.0 <= utc_hour < 11.5     # 1:00 AM - 5:30 AM CT (lowest liquidity trough)
             is_us_equity_index = cand["product_id"] in ("TEK-19DEC30-CDE", "AIP-19DEC30-CDE", "DEF-19DEC30-CDE", "US5-19DEC30-CDE", "MC-17DEC26-CDE")
             us_equity_off_hours = is_us_equity_index and (utc_hour >= 21.0 or utc_hour < 13.5)
-            min_rvol_req = 1.85 if is_dead_trough_utc else (1.50 if is_dead_overnight_utc else 0.75)
+            min_rvol_req = 1.85 if is_dead_trough_utc else (1.50 if is_dead_overnight_utc else 1.10)
             illiquid = (
                 not has_live_bbo
                 or not has_real_candles
@@ -2627,8 +2627,8 @@ class AlgoTraderEngine:
                             product_id=pid,
                             side=act,
                             leverage=float(last_dec.get("recommended_leverage") or 4.0),
-                            stop_loss_pct=max(1.80, float(last_dec.get("stop_loss_pct") or 2.20)),
-                            take_profit_pct=max(3.80, float(last_dec.get("take_profit_pct") or 5.00)),
+                            stop_loss_pct=min(1.15, max(0.55, float(last_dec.get("stop_loss_pct") or 1.05))),
+                            take_profit_pct=min(2.85, max(1.50, float(last_dec.get("take_profit_pct") or 2.10))),
                             strategy_id="SPARK_NEURAL_ALPHA",
                             rationale=f"[DGX Spark {conv:.0f}%] {last_dec['thesis']}",
                             spark_conviction=conv,

@@ -424,8 +424,8 @@ class DGXSparkService:
             '  "action": "LONG" | "SHORT" | "HOLD" | "CLOSE",\n'
             '  "conviction": 0 to 100,\n'
             '  "recommended_leverage": 1.0 to 6.0,\n'
-            '  "stop_loss_pct": 1.8 to 2.8,\n'
-            '  "take_profit_pct": 3.8 to 6.5,\n'
+            '  "stop_loss_pct": 0.55 to 1.15,\n'
+            '  "take_profit_pct": 1.50 to 2.60,\n'
             '  "thesis": "2 concise quantitative sentences citing exact Alpha, Z-score, OBI, Tape Delta, Volatility, and RT Fee+Spread Hurdle",\n'
             '  "risk_notes": "1 concise sentence on invalidation level, fee drag, or funding risk"\n'
             "}"

@@ -2387,12 +2387,23 @@ class AlgoTraderEngine:
         )
         status_by_pid = {c["product_id"]: s for c, s in annotated}
 
+        def _vcp_volume_priority(c: dict[str, Any]) -> float:
+            base_conv = float(c.get("conviction_abs") or 0.0)
+            vcp_bonus = 12.0 if c.get("is_vcp") or str(c.get("regime", "")).startswith("VCP_MINERVINI") else 0.0
+            rvol_val = float(c.get("relative_volume") or c.get("rvol") or 1.0)
+            rvol_bonus = min(6.0, max(0.0, (rvol_val - 1.0) * 4.5))
+            qvol_val = float(c.get("quote_volume_24h") or 0.0)
+            vol_tier_bonus = 4.5 if qvol_val >= 25_000_000 else (2.5 if qvol_val >= 10_000_000 else 0.0)
+            return base_conv + vcp_bonus + rvol_bonus + vol_tier_bonus
+
+        annotated.sort(key=lambda cs: _vcp_volume_priority(cs[0]), reverse=True)
+
         def _finalize_candidates() -> None:
             ranked = sorted(
                 annotated,
                 key=lambda cs: (
                     0 if cs[1] in ("LOW_LIQUIDITY", "SPOT_NO_SHORT", "NO_PRICE") else 1,
-                    cs[0]["conviction_abs"],
+                    _vcp_volume_priority(cs[0]),
                 ),
                 reverse=True,
             )[:10]

@@ -707,7 +707,8 @@ class QuantEngine:
                 t3_r = (max(v_highs[20:]) - min(v_lows[20:])) / price * 100.0
                 if t1_r > 0 and t3_r < t1_r * 0.78 and t3_r <= t2_r * 0.92:
                     is_vcp_coil = True
-                    vcp_boost = min(9.5, (1.0 - (t3_r / t1_r)) * 14.0)
+                    vol_bonus = 3.5 if (relative_volume >= 1.15 or float(tk.get("quote_volume_24h") or 0.0) >= 15_000_000.0) else 0.0
+                    vcp_boost = min(13.0, (1.0 - (t3_r / t1_r)) * 14.0 + vol_bonus)
                     vcp_tag = f"VCP {t1_r:.1f}%→{t2_r:.1f}%→{t3_r:.1f}%, "
             alpha_raw = (
                 f_momentum * 0.46
@@ -864,6 +865,7 @@ class QuantEngine:
             "recommended_side": recommended_side,
             "dominant_strategy": dominant_strategy,
             "regime": regime,
+            "is_vcp": regime in ("VCP_MINERVINI_UP", "VCP_MINERVINI_DOWN"),
             "hmm_state": hmm_state,
             "hmm_confidence": hmm_confidence,
             "hmm_probs": {

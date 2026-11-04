@@ -261,17 +261,27 @@ class DGXSparkService:
                 )
             )
         ]
-        ranked = sorted(liquid_snaps, key=lambda x: x["conviction_abs"], reverse=True)
+        ranked = sorted(
+            liquid_snaps,
+            key=lambda x: (
+                1 if x.get("is_vcp") or str(x.get("regime", "")).startswith("VCP_MINERVINI") else 0,
+                float(x.get("conviction_abs") or 0.0)
+                + min(6.0, max(0.0, (float(x.get("rvol") or 1.0) - 1.0) * 4.0))
+                + (4.0 if float(x.get("quote_volume_24h") or 0.0) >= 20_000_000.0 else 0.0),
+            ),
+            reverse=True,
+        )
         top_setups = ranked[:8]
         positions = list_positions()
 
         def _fmt_snap(s: dict[str, Any]) -> str:
             rt_fee_bps = 2.0 if s["contract_type"] == "PERP_FUTURE" else 5.0
             rt_total_hurdle_bps = round(rt_fee_bps + float(s.get("spread_bps") or 1.5), 1)
+            vol_m = float(s.get("quote_volume_24h") or 0.0) / 1_000_000.0
             return (
                 f"- {s['product_id']} ({s['display_name']}, {s['contract_type']}): "
                 f"1h_HMM={s.get('hmm_state', 'CHOP')} ({s.get('hmm_confidence', 50):.0f}% conf, ER={s.get('efficiency_ratio', 0.2):.2f}), "
-                f"Price=${s['price']:.4g}, 24h={s['change_24h_pct']:+.2f}%, "
+                f"Price=${s['price']:.4g}, 24h={s['change_24h_pct']:+.2f}%, 24hVol=${vol_m:.1f}M, RVOL={s.get('rvol', 1.0):.2f}x, "
                 f"15mVel={s['velocity_5m_pct']:+.2f}%, RV={s['realized_vol_ann_pct']:.1f}%, "
                 f"15m_Z={s['z_score']:+.2f}σ, 15m_RSI={s['rsi_14']:.1f}, OBI={s['obi_pct']:+.1f}%, "
                 f"TapeΔ={s['tape_delta_pct']:+.1f}%, Basis={s['basis_bps']:+.1f}bps, "

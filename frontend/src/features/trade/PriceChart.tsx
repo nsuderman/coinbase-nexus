@@ -440,11 +440,17 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
             </span>
           )}
           {pos && (() => {
+            const isGold = pos.product_id.startsWith('PAU') || pos.product_id.startsWith('GOL');
             const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT', 'ugi'].some((k) =>
               pos.product_id.startsWith(k)
             );
-            const tp1Pct = isMacro ? 0.0075 : 0.0090;
-            const tp1Px = pos.side === 'LONG' ? pos.entry_price * (1 + tp1Pct) : pos.entry_price * (1 - tp1Pct);
+            const tp1Pct = isGold ? 0.005919 : isMacro ? 0.0075 : 0.0090;
+            const tp1Px =
+              isGold && pos.side === 'LONG' && pos.entry_price >= 3900 && pos.entry_price <= 3955
+                ? 3960.0
+                : pos.side === 'LONG'
+                  ? pos.entry_price * (1 + tp1Pct)
+                  : pos.entry_price * (1 - tp1Pct);
             const slLocked =
               pos.side === 'LONG' ? pos.stop_loss > pos.entry_price : pos.stop_loss < pos.entry_price;
             return (
@@ -627,14 +633,17 @@ export const PriceChart: React.FC<Props> = ({ chartData, timeframe, onTimeframe,
         {/* position levels */}
         {pos &&
           (() => {
+            const isGold = pos.product_id.startsWith('PAU') || pos.product_id.startsWith('GOL');
             const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT', 'ugi'].some((k) =>
               pos.product_id.startsWith(k)
             );
-            const tp1Pct = isMacro ? 0.0075 : 0.0090;
+            const tp1Pct = isGold ? 0.005919 : isMacro ? 0.0075 : 0.0090;
             const tp1Px =
-              pos.side === 'LONG'
-                ? pos.entry_price * (1 + tp1Pct)
-                : pos.entry_price * (1 - tp1Pct);
+              isGold && pos.side === 'LONG' && pos.entry_price >= 3900 && pos.entry_price <= 3955
+                ? 3960.0
+                : pos.side === 'LONG'
+                  ? pos.entry_price * (1 + tp1Pct)
+                  : pos.entry_price * (1 - tp1Pct);
             const slLocked =
               pos.side === 'LONG'
                 ? pos.stop_loss > pos.entry_price

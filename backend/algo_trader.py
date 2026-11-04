@@ -394,7 +394,11 @@ class AlgoTraderEngine:
                 float(p_meta.get("max_leverage") or 5.0) >= 12.0
                 or str(p_meta.get("root_symbol") or "") in {"CHN", "TEK", "US5", "AIP", "DEF", "MC", "GOL", "PAU", "SLR", "COP", "CL", "NGS", "PLT", "PLD"}
             )
-            tp1_trig = 0.75 if is_macro_p else 0.90
+            is_gold_p = product_id in ("PAU-20DEC30-CDE", "GOL-25NOV26-CDE")
+            if is_gold_p and side == "LONG" and 3900.0 <= entry <= 3955.0:
+                tp1_trig = ((3960.0 - entry) / entry) * 100.0
+            else:
+                tp1_trig = 0.592 if is_gold_p else (0.75 if is_macro_p else 0.90)
             tp2_trig = 1.50 if is_macro_p else 1.80
             tp3_trig = 2.30 if is_macro_p else 2.80
 

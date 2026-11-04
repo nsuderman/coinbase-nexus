@@ -284,12 +284,17 @@ export const PositionsTable: React.FC<{
               {positions.map((p) => {
                 const prog = bracketProgress(p.side, p.entry_price, p.mark_price, p.stop_loss, p.take_profit);
                 const root = p.product_id.split('-')[0];
+                const isGold = p.product_id.startsWith('PAU') || p.product_id.startsWith('GOL');
                 const isMacro = ['TEK', 'AIP', 'DEF', 'US5', 'MC', 'GLD', 'SLV', 'OIL', 'COP', 'NAT', 'ugi'].some((k) =>
                   p.product_id.startsWith(k)
                 );
-                const tp1Pct = isMacro ? 0.0075 : 0.0090;
+                const tp1Pct = isGold ? 0.005919 : isMacro ? 0.0075 : 0.0090;
                 const tp1Px =
-                  p.side === 'LONG' ? p.entry_price * (1 + tp1Pct) : p.entry_price * (1 - tp1Pct);
+                  isGold && p.side === 'LONG' && p.entry_price >= 3900 && p.entry_price <= 3955
+                    ? 3960.0
+                    : p.side === 'LONG'
+                      ? p.entry_price * (1 + tp1Pct)
+                      : p.entry_price * (1 - tp1Pct);
                 const tp1Prog = bracketProgress(p.side, tp1Px, p.mark_price, p.stop_loss, p.take_profit).entry;
                 const slLocked =
                   p.side === 'LONG' ? p.stop_loss > p.entry_price : p.stop_loss < p.entry_price;

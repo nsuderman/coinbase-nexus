@@ -207,10 +207,10 @@ export const TopBar: React.FC<Props> = ({
                     <span
                       className={cn(
                         'num font-semibold',
-                        cup.return_pct >= 0 ? 'text-up' : 'text-down'
+                        cup.net_pnl_usd >= 0 ? 'text-up' : 'text-down'
                       )}
                     >
-                      {formatPct(cup.return_pct)}
+                      {formatUsd(cup.net_pnl_usd, { sign: true })} ({formatPct(cup.return_pct)})
                     </span>
                     <span className="num text-2xs text-fg-3">
                       · {formatUsd(cup.qualifying_volume_usd, { compact: true, decimals: 1 })} vol
@@ -468,22 +468,28 @@ const ChampionsCupPopover: React.FC<{ nexus: Nexus; onOpenPortfolio: () => void 
 
       <div className="mt-2.5 grid grid-cols-2 gap-2">
         <div className="rounded-md border border-line bg-canvas p-2.5">
-          <div className="text-[10px] uppercase tracking-wider text-fg-3">Track 1 · % Return</div>
-          <div className={cn('num mt-0.5 text-base font-bold', cup.return_pct >= 0 ? 'text-up' : 'text-down')}>
-            {formatPct(cup.return_pct)}
+          <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-fg-3">
+            <span>PnL Notional (Realized)</span>
+            {cup.rank_notional && <span className="num font-semibold text-amber-300">No. {cup.rank_notional}</span>}
           </div>
-          <div className="num text-[11px] text-fg-3">
-            Base {formatUsd(cup.starting_equity)} → {formatUsd(cup.current_equity)}
-          </div>
-        </div>
-
-        <div className="rounded-md border border-line bg-canvas p-2.5">
-          <div className="text-[10px] uppercase tracking-wider text-fg-3">Track 2 · Net P&L ($)</div>
           <div className={cn('num mt-0.5 text-base font-bold', cup.net_pnl_usd >= 0 ? 'text-up' : 'text-down')}>
             {formatUsd(cup.net_pnl_usd, { sign: true })}
           </div>
           <div className="num text-[11px] text-fg-3">
             Open CDE: {formatUsd(cup.open_cde_notional_usd, { compact: true })}
+          </div>
+        </div>
+
+        <div className="rounded-md border border-line bg-canvas p-2.5">
+          <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-fg-3">
+            <span>PnL Percent (Realized)</span>
+            {cup.rank_pct && <span className="num font-semibold text-amber-300">No. {cup.rank_pct}</span>}
+          </div>
+          <div className={cn('num mt-0.5 text-base font-bold', cup.return_pct >= 0 ? 'text-up' : 'text-down')}>
+            {formatPct(cup.return_pct)}
+          </div>
+          <div className="num text-[11px] text-fg-3">
+            Base {formatUsd(cup.starting_equity)} → {formatUsd(cup.current_equity)}
           </div>
         </div>
       </div>

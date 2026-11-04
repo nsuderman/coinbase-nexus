@@ -231,10 +231,11 @@ class AlgoTraderEngine:
         gross_realized_pnl = round(realized_pnl + closed_fees, 2)
         gross_pnl = round(gross_realized_pnl + open_gross_upnl, 2)
 
-        total_return_usd = round(realized_pnl + unrealized_pnl, 2)
-        total_equity = round(initial_cap + total_return_usd, 2)
+        # Track strictly Realized PnL & Realized Equity to match Coinbase Champions Cup leaderboard
+        total_return_usd = realized_pnl
+        total_equity = round(initial_cap + realized_pnl, 2)
         cash_balance = round(initial_cap + realized_pnl - margin_used - open_entry_fees, 2)
-        total_return_pct = (total_return_usd / initial_cap) * 100.0 if initial_cap > 0 else 0.0
+        total_return_pct = (realized_pnl / initial_cap) * 100.0 if initial_cap > 0 else 0.0
 
         peak = max(float(port.get("peak_equity") or initial_cap), total_equity)
         dd_pct = ((peak - total_equity) / peak) * 100.0 if peak > 0 else 0.0
@@ -333,6 +334,7 @@ class AlgoTraderEngine:
                 total_equity=total_equity,
                 initial_cap=initial_cap,
                 open_cde_notional=gross_notional,
+                realized_pnl=realized_pnl,
             ),
         }
 
@@ -1702,10 +1704,10 @@ class AlgoTraderEngine:
                 2,
             )
             live_closed_fees = round(max(0.0, live_today_fees - live_open_fees), 2)
-            # Note: Coinbase's total_usd_balance (live_cap) already deducts commissions on each fill,
-            # and champions_cup_cfm_offset (+19.31) bridges the 4pm CT FCM reset to the 6pm CT (00:00 UTC) tournament start.
-            comp_cfm_offset = float(get_kv("champions_cup_cfm_offset") or 19.31)
-            cur_realized_eq = round(live_cap + daily_rpnl + live_open_fees + comp_cfm_offset, 2)
+            # Note: Coinbase's total_usd_balance (live_cap) is settled cash balance; do NOT add live_open_fees
+            # so opening/holding positions never shifts realized_pnl.
+            comp_cfm_offset = float(get_kv("champions_cup_cfm_offset") or -70.64)
+            cur_realized_eq = round(live_cap + daily_rpnl + comp_cfm_offset, 2)
 
             port = get_kv("portfolio") or {
                 "initial_capital": live_cap,

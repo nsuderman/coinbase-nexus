@@ -332,22 +332,14 @@ export const PortfolioView: React.FC<{ nexus: Nexus; onOpenMarket?: (pid: string
 
           <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
             <div className="rounded-md border border-line bg-canvas/80 p-3">
-              <div className="text-2xs uppercase tracking-wider text-fg-3">Track 1 · Competition % P&L</div>
-              <div
-                className={cn(
-                  'num mt-1 text-lg font-bold',
-                  p.champions_cup.return_pct >= 0 ? 'text-up' : 'text-down'
+              <div className="flex items-center justify-between text-2xs uppercase tracking-wider text-fg-3">
+                <span>PnL Notional (Realized)</span>
+                {p.champions_cup.rank_notional && (
+                  <span className="num rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                    No. {p.champions_cup.rank_notional}
+                  </span>
                 )}
-              >
-                {formatPct(p.champions_cup.return_pct)}
               </div>
-              <div className="num text-2xs text-fg-3">
-                Baseline {formatUsd(p.champions_cup.starting_equity)} → {formatUsd(p.champions_cup.current_equity)}
-              </div>
-            </div>
-
-            <div className="rounded-md border border-line bg-canvas/80 p-3">
-              <div className="text-2xs uppercase tracking-wider text-fg-3">Track 2 · Competition Net P&L ($)</div>
               <div
                 className={cn(
                   'num mt-1 text-lg font-bold',
@@ -358,6 +350,28 @@ export const PortfolioView: React.FC<{ nexus: Nexus; onOpenMarket?: (pid: string
               </div>
               <div className="num text-2xs text-fg-3">
                 Active CDE Exposure: {formatUsd(p.champions_cup.open_cde_notional_usd, { decimals: 0 })}
+              </div>
+            </div>
+
+            <div className="rounded-md border border-line bg-canvas/80 p-3">
+              <div className="flex items-center justify-between text-2xs uppercase tracking-wider text-fg-3">
+                <span>PnL Percent (Realized)</span>
+                {p.champions_cup.rank_pct && (
+                  <span className="num rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                    No. {p.champions_cup.rank_pct}
+                  </span>
+                )}
+              </div>
+              <div
+                className={cn(
+                  'num mt-1 text-lg font-bold',
+                  p.champions_cup.return_pct >= 0 ? 'text-up' : 'text-down'
+                )}
+              >
+                {formatPct(p.champions_cup.return_pct)}
+              </div>
+              <div className="num text-2xs text-fg-3">
+                Baseline {formatUsd(p.champions_cup.starting_equity)} → {formatUsd(p.champions_cup.current_equity)}
               </div>
             </div>
 

@@ -225,6 +225,8 @@ export interface PortfolioSummary {
     current_equity: number;
     net_pnl_usd: number;
     return_pct: number;
+    rank_notional?: number;
+    rank_pct?: number;
     qualifying_volume_usd: number;
     qualifying_trades_count: number;
     warmup_volume_usd: number;

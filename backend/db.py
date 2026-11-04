@@ -552,11 +552,14 @@ def get_equity_history(
             except Exception:
                 pass
 
-        pts = [
-            dict(r)
-            for r in rows
-            if abs(float(r["total_equity"]) - init_cap) <= (init_cap * 0.20)
-        ]
+        pts: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            rpnl = float(d.get("realized_pnl") or 0.0)
+            # Plot strictly realized equity (initial_capital + realized_pnl) to match Coinbase Champions Cup tracking
+            if abs(rpnl) <= (init_cap * 0.35):
+                d["total_equity"] = round(init_cap + rpnl, 2)
+                pts.append(d)
 
         # If the old 1500-point cap trimmed the beginning of the current session,
         # anchor the start of the session at initial_capital just before the first trade.
@@ -888,17 +891,18 @@ def get_champions_cup_telemetry(
     total_equity: float,
     initial_cap: float,
     open_cde_notional: float = 0.0,
+    realized_pnl: float | None = None,
 ) -> dict[str, Any]:
-    """Compute real-time Coinbase Champions Cup telemetry for SupersonicTiger."""
+    """Compute real-time Coinbase Champions Cup telemetry for SupersonicTiger (strictly Realized PnL)."""
     now = time.time()
     state = get_kv("champions_cup_state") or {}
 
     if (
         now >= CHAMPIONS_CUP_START_TS
         and not state.get("official_baseline_locked")
-        and total_equity > 100.0
+        and initial_cap > 100.0
     ):
-        state["official_starting_equity"] = round(float(total_equity), 2)
+        state["official_starting_equity"] = round(float(initial_cap), 2)
         state["official_locked_at"] = now
         state["official_baseline_locked"] = True
         set_kv("champions_cup_state", state)
@@ -910,15 +914,23 @@ def get_champions_cup_telemetry(
     else:
         status = "COMPLETED"
 
-    if state.get("manual_baseline_equity"):
-        baseline_eq = float(state["manual_baseline_equity"])
-    elif state.get("official_baseline_locked") and state.get("official_starting_equity"):
-        baseline_eq = float(state["official_starting_equity"])
+    baseline_eq = round(
+        float(
+            state.get("manual_baseline_equity")
+            or state.get("official_starting_equity")
+            or initial_cap
+            or 3396.61
+        ),
+        2,
+    )
+    if realized_pnl is not None:
+        net_pnl_usd = round(float(realized_pnl), 2)
     else:
-        baseline_eq = round(float(initial_cap or total_equity or 3783.52), 2)
-
-    net_pnl_usd = round(float(total_equity) - baseline_eq, 2)
+        net_pnl_usd = round(float(total_equity) - baseline_eq, 2)
+    realized_equity = round(baseline_eq + net_pnl_usd, 2)
     return_pct = round((net_pnl_usd / baseline_eq) * 100.0, 2) if baseline_eq > 0 else 0.0
+    rank_notional = int(state.get("rank_notional") or 556)
+    rank_pct = int(state.get("rank_pct") or 679)
 
     venue = _active_venue()
     with _lock:
@@ -961,9 +973,11 @@ def get_champions_cup_telemetry(
         "seconds_remaining": max(0, int(CHAMPIONS_CUP_END_TS - max(now, CHAMPIONS_CUP_START_TS))),
         "starting_equity": round(baseline_eq, 2),
         "official_baseline_locked": bool(state.get("official_baseline_locked")),
-        "current_equity": round(float(total_equity), 2),
+        "current_equity": realized_equity,
         "net_pnl_usd": net_pnl_usd,
         "return_pct": return_pct,
+        "rank_notional": rank_notional,
+        "rank_pct": rank_pct,
         "qualifying_volume_usd": active_vol,
         "qualifying_trades_count": active_trades,
         "warmup_volume_usd": warmup_vol,

@@ -259,7 +259,7 @@ export const PortfolioView: React.FC<{ nexus: Nexus; onOpenMarket?: (pid: string
     return () => {
       cancelled = true;
     };
-  }, [eqWindow, p?.initial_capital, nexus.trades.length, firstHistTs]);
+  }, [eqWindow, p?.initial_capital, p?.realized_pnl, nexus.trades.length, firstHistTs]);
 
   const equityPoints = useMemo(() => {
     const initCap = Number(p?.initial_capital || 10000);

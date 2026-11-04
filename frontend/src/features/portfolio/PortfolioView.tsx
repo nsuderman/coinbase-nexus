@@ -538,6 +538,8 @@ export const PortfolioView: React.FC<{ nexus: Nexus; onOpenMarket?: (pid: string
                 return {
                   label: s.strategy_id === 'VCP_MINERVINI'
                     ? 'VCP Minervini (High-RVOL)'
+                    : s.strategy_id === 'CHOP_RANGE_SCALP'
+                    ? 'Chop Range Scalp (Liq-Sweep)'
                     : s.strategy_id === 'SPARK_NEURAL_ALPHA'
                     ? 'DGX Spark Neural Alpha'
                     : s.strategy_id === 'VOL_BREAKOUT_PERP'

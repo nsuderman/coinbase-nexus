@@ -463,11 +463,18 @@ class AlgoTraderEngine:
             ) if entry > 0 else 0.0
 
             has_banked_tp1 = (pos["id"] in self._tp1_banked_ids) or (locked_sl_pct >= 0.12)
-            be_trigger_pct = 0.42 if is_macro_p else 0.58
-            if not has_banked_tp1 and hwm_move_pct >= be_trigger_pct and locked_sl_pct < 0.08:
-                be_sl = round(entry * (1.0 + 0.0010 if side == "LONG" else 1.0 - 0.0010), 6)
-                if (side == "LONG" and be_sl > pos["stop_loss"]) or (side == "SHORT" and be_sl < pos["stop_loss"]):
-                    pos["stop_loss"] = be_sl
+            if pos.get("strategy_id") == "CHOP_RANGE_SCALP":
+                # Standalone Chop Range Scalp Fee-Covering Lock (+0.30% lock once bounce moves +0.65%)
+                if hwm_move_pct >= 0.65 and locked_sl_pct < 0.25:
+                    be_sl = round(entry * (1.0 + 0.0030 if side == "LONG" else 1.0 - 0.0030), 6)
+                    if (side == "LONG" and be_sl > pos["stop_loss"]) or (side == "SHORT" and be_sl < pos["stop_loss"]):
+                        pos["stop_loss"] = be_sl
+            else:
+                be_trigger_pct = 0.42 if is_macro_p else 0.58
+                if not has_banked_tp1 and hwm_move_pct >= be_trigger_pct and locked_sl_pct < 0.08:
+                    be_sl = round(entry * (1.0 + 0.0010 if side == "LONG" else 1.0 - 0.0010), 6)
+                    if (side == "LONG" and be_sl > pos["stop_loss"]) or (side == "SHORT" and be_sl < pos["stop_loss"]):
+                        pos["stop_loss"] = be_sl
 
             trail_pct = 0.0
             if has_banked_tp1:
@@ -651,8 +658,10 @@ class AlgoTraderEngine:
                         else:
                             target_cash_margin = round(total_eq * 0.14, 2)
                     elif is_mid_account:
-                        # Mid-account ($1,500-$6,000, e.g. $3,525 competition bankroll) Cash-Margin tiers: 13% / 16.5% / 21%
-                        if (conv_score >= 75.0 and hmm_conf_val >= 80.0) or (is_vcp_setup and conv_score >= 66.0 and rvol_val >= 1.15):
+                        # Mid-account ($1,500-$6,000, e.g. $3,525 competition bankroll) Cash-Margin tiers: 13% / 16.5% / 21% (11% for Chop Range Scalp)
+                        if strategy_id == "CHOP_RANGE_SCALP":
+                            target_cash_margin = round(total_eq * 0.11, 2)
+                        elif (conv_score >= 75.0 and hmm_conf_val >= 80.0) or (is_vcp_setup and conv_score >= 66.0 and rvol_val >= 1.15):
                             target_cash_margin = round(total_eq * 0.21, 2)
                         elif conv_score >= 65.0 or is_vcp_setup:
                             target_cash_margin = round(total_eq * 0.165, 2)
@@ -770,7 +779,10 @@ class AlgoTraderEngine:
             )
             vcp_t3 = float(snap.get("vcp_t3_pct") or 0.0)
             vcp_t1 = float(snap.get("vcp_t1_pct") or 0.0)
-            if snap.get("is_vcp") and vcp_t3 > 0:
+            if strategy_id == "CHOP_RANGE_SCALP":
+                default_sl_cap = 0.48
+                default_tp_cap = 1.15
+            elif snap.get("is_vcp") and vcp_t3 > 0:
                 default_sl_cap = max(0.50 if is_macro_perp else 0.65, min(0.85 if is_macro_perp else 1.15, round(vcp_t3 * 0.95, 2)))
                 default_tp_cap = max(1.50 if is_macro_perp else 1.95, min(2.20 if is_macro_perp else 2.85, round(vcp_t1 * 1.35, 2)))
             else:
@@ -2278,6 +2290,7 @@ class AlgoTraderEngine:
         is_small_cyc = total_eq_cycle < 1500.0
         is_intraday_cyc, sched_lev_cyc, _ = self._cde_margin_schedule()
 
+        chop_scalp_open_count = sum(1 for p in positions if p.get("strategy_id") == "CHOP_RANGE_SCALP")
         annotated: list[tuple[dict[str, Any], str]] = []
         for cand in candidates:
             side = cand["recommended_side"]
@@ -2297,10 +2310,21 @@ class AlgoTraderEngine:
             is_us_equity_index = cand["product_id"] in ("TEK-19DEC30-CDE", "AIP-19DEC30-CDE", "DEF-19DEC30-CDE", "US5-19DEC30-CDE", "MC-17DEC26-CDE")
             us_equity_off_hours = is_us_equity_index and (utc_hour >= 21.0 or utc_hour < 13.5)
             is_vcp_cand = bool(cand.get("is_vcp")) or str(cand.get("regime") or "").startswith("VCP_MINERVINI")
+            is_chop_scalp_cand = (
+                bool(cand.get("is_chop_scalp"))
+                and strat_id == "CHOP_RANGE_SCALP"
+                and not is_vcp_cand
+                and chop_scalp_open_count < 2
+                and len(open_by_pid) < max(1, max_pos - 1)
+            )
             min_rvol_req = (
                 (1.20 if is_dead_trough_utc else 1.10)
                 if is_vcp_cand
-                else (1.85 if is_dead_trough_utc else (1.50 if is_dead_overnight_utc else 1.20))
+                else (
+                    (1.15 if "SWEEP" in str(cand.get("regime") or "") else 1.0)
+                    if is_chop_scalp_cand
+                    else (1.85 if is_dead_trough_utc else (1.50 if is_dead_overnight_utc else 1.20))
+                )
             )
             illiquid = (
                 not has_live_bbo
@@ -2337,7 +2361,7 @@ class AlgoTraderEngine:
             # Non-VCP momentum setups must be within 0.50% of EMA9 (Z <= 1.45, RSI 36-64, Conviction >= 64, RVOL >= 1.20x).
             cand_vwap_dev = abs(float(cand.get("vwap_dev_pct") or 0.0))
             cand_ema9_dist = abs(float(cand.get("ema9_dist_pct") or 0.0))
-            req_conv_thresh = min_alpha if is_vcp_cand else max(64.0, min_alpha)
+            req_conv_thresh = min_alpha if (is_vcp_cand or is_chop_scalp_cand) else max(64.0, min_alpha)
             max_ema9_dist = 0.85 if is_vcp_cand else 0.50
             max_vwap_dev = 1.85 if is_vcp_cand else 1.35
             max_entry_z = 1.90 if is_vcp_cand else 1.45
@@ -2372,14 +2396,14 @@ class AlgoTraderEngine:
                 now_ts - self.last_squeeze_ts_by_side.get(side, 0.0) < 600.0
             )
             same_side_crypto_cap = is_crypto_cand and (crypto_by_side.get(side, 0) >= 3)
-            in_chop = (
+            in_chop = False if is_chop_scalp_cand else (
                 cand_hmm == "CHOP"
                 or cand_er < (0.24 if not is_crypto_cand else 0.26)
                 or cand_hmm_conf < 60.0
                 or (is_crypto_cand and macro_hmm == "CHOP" and (cand_hmm_conf < 72.0 or cand_er < 0.26))
             )
             idiosyncratic_trend = (not is_crypto_cand) or (cand_hmm_conf >= 85.0 and cand_er >= 0.30)
-            regime_mismatch = (
+            regime_mismatch = False if is_chop_scalp_cand else (
                 (side == "LONG" and (cand_hmm != "BULL" or (macro_hmm == "BEAR" and not idiosyncratic_trend)))
                 or (side == "SHORT" and (cand_hmm != "BEAR" or (macro_hmm == "BULL" and not idiosyncratic_trend)))
                 or exhausted
@@ -2735,6 +2759,8 @@ class AlgoTraderEngine:
                     if (cand.get("is_vcp") or str(cand.get("regime") or "").startswith("VCP_MINERVINI"))
                     else cand["dominant_strategy"]
                 )
+                if exec_strat_id == "CHOP_RANGE_SCALP" and (chop_scalp_open_count >= 2 or len(open_by_pid) >= max(1, max_pos - 1)):
+                    continue
                 new_pos = await self.open_position(
                     product_id=pid,
                     side=c_side,
@@ -2744,6 +2770,8 @@ class AlgoTraderEngine:
                 )
                 status_by_pid[pid] = "EXECUTED"
                 open_by_pid[pid] = new_pos
+                if exec_strat_id == "CHOP_RANGE_SCALP":
+                    chop_scalp_open_count += 1
                 if root:
                     open_roots.add(root)
                 if is_crypto_exec:

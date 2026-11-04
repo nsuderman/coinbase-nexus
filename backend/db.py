@@ -45,6 +45,22 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "spark_gate_enabled": True,
     "spark_eval_interval_sec": 90,
     "strategies": {
+        "VCP_MINERVINI": {
+            "id": "VCP_MINERVINI",
+            "name": "VCP Minervini (High-RVOL)",
+            "description": "Enters progressive T1->T2->T3 Volatility Contraction Pattern breakouts with surging relative volume and multi-timeframe alignment.",
+            "enabled": True,
+            "weight": 0.40,
+            "target_type": "PERP_FUTURE",
+        },
+        "CHOP_RANGE_SCALP": {
+            "id": "CHOP_RANGE_SCALP",
+            "name": "Chop Range Scalp (Liq-Sweep)",
+            "description": "Fallback range-scalp during CHOP (ER <= 0.26) when no VCP is active: trades 15m 12-bar liquidity-sweep wick reclaims & pure-chop RSI-3 snapbacks with a +0.30% fee-covering lock.",
+            "enabled": True,
+            "weight": 0.15,
+            "target_type": "PERP_FUTURE",
+        },
         "VOL_BREAKOUT_PERP": {
             "id": "VOL_BREAKOUT_PERP",
             "name": "Volatility Expansion & Momentum Perp",

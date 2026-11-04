@@ -2254,7 +2254,7 @@ class AlgoTraderEngine:
             is_dead_overnight_utc = 4.0 <= utc_hour < 12.5  # 10:00 PM - 6:30 AM CT
             is_dead_trough_utc = 7.0 <= utc_hour < 11.5     # 1:00 AM - 5:30 AM CT (lowest liquidity trough)
             is_us_equity_index = cand["product_id"] in ("TEK-19DEC30-CDE", "AIP-19DEC30-CDE", "DEF-19DEC30-CDE", "US5-19DEC30-CDE", "MC-17DEC26-CDE")
-            us_equity_off_hours = is_us_equity_index and (2.0 <= utc_hour < 13.0)
+            us_equity_off_hours = is_us_equity_index and (utc_hour >= 21.0 or utc_hour < 13.5)
             min_rvol_req = 1.85 if is_dead_trough_utc else (1.50 if is_dead_overnight_utc else 0.75)
             illiquid = (
                 not has_live_bbo

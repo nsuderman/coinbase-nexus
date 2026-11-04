@@ -1499,27 +1499,6 @@ class AlgoTraderEngine:
                 upnl_pct = round((upnl / margin_used) * 100.0, 2) if margin_used > 0 else 0.0
 
                 prev = existing_by_pid.get(pid)
-                is_macro_perp = (
-                    max_lev >= 12.0
-                    or str(meta.get("root_symbol") or "") in {"CHN", "TEK", "US5", "AIP", "DEF", "MC", "GOL", "PAU", "SLR", "COP", "CL", "NGS", "PLT", "PLD"}
-                )
-                default_sl_cap = 0.85 if is_macro_perp else 1.15
-                default_tp_cap = 1.60 if is_macro_perp else 2.20
-                sl_pct = min(default_sl_cap, float(self.config.get("stop_loss_pct") or default_sl_cap)) / 100.0
-                tp_pct = min(default_tp_cap, float(self.config.get("take_profit_pct") or default_tp_cap)) / 100.0
-                default_sl = round(entry_px * (1.0 - sl_pct if side == "LONG" else 1.0 + sl_pct), 6)
-                default_tp = round(entry_px * (1.0 + tp_pct if side == "LONG" else 1.0 - tp_pct), 6)
-                prev_tp = float(prev["take_profit"]) if (prev and prev.get("side") == side) else 0.0
-                prev_tp_dist = abs(prev_tp - entry_px) / entry_px if (prev_tp > 0 and entry_px > 0) else 1.0
-                pos_id_cand = prev["id"] if prev else f"pos-live-{pid.lower()}"
-                max_tp_cap_dist = 0.090 if pos_id_cand in self._tp1_banked_ids else (default_tp_cap * 1.35 / 100.0)
-                resolved_tp = prev_tp if (prev_tp > 0 and prev_tp_dist <= max_tp_cap_dist) else default_tp
-                prev_sl = float(prev["stop_loss"]) if (prev and prev.get("side") == side) else 0.0
-                if prev_sl > 0:
-                    resolved_sl = max(prev_sl, default_sl) if side == "LONG" else min(prev_sl, default_sl)
-                else:
-                    resolved_sl = default_sl
-
                 snap = quant_engine.snapshots.get(pid, {})
                 orig_open_trd = None
                 if not prev:
@@ -1539,6 +1518,41 @@ class AlgoTraderEngine:
                     if (snap.get("is_vcp") or str(snap.get("regime") or "").startswith("VCP_MINERVINI"))
                     else (snap.get("dominant_strategy") or "COINBASE_CFM_LIVE")
                 )
+                resolved_strat = (
+                    prev.get("strategy_id")
+                    if prev
+                    else ((orig_open_trd or {}).get("strategy_id") or fallback_strat)
+                )
+                is_macro_perp = (
+                    max_lev >= 12.0
+                    or str(meta.get("root_symbol") or "") in {"CHN", "TEK", "US5", "AIP", "DEF", "MC", "GOL", "PAU", "SLR", "COP", "CL", "NGS", "PLT", "PLD"}
+                )
+                if resolved_strat == "CHOP_RANGE_SCALP":
+                    default_sl_cap = 0.48
+                    default_tp_cap = 1.15
+                    sl_pct = 0.0048
+                    tp_pct = 0.0115
+                else:
+                    default_sl_cap = 0.85 if is_macro_perp else 1.15
+                    default_tp_cap = 1.60 if is_macro_perp else 2.20
+                    sl_pct = min(default_sl_cap, float(self.config.get("stop_loss_pct") or default_sl_cap)) / 100.0
+                    tp_pct = min(default_tp_cap, float(self.config.get("take_profit_pct") or default_tp_cap)) / 100.0
+                default_sl = round(entry_px * (1.0 - sl_pct if side == "LONG" else 1.0 + sl_pct), 6)
+                default_tp = round(entry_px * (1.0 + tp_pct if side == "LONG" else 1.0 - tp_pct), 6)
+                prev_tp = float(prev["take_profit"]) if (prev and prev.get("side") == side) else 0.0
+                prev_tp_dist = abs(prev_tp - entry_px) / entry_px if (prev_tp > 0 and entry_px > 0) else 1.0
+                pos_id_cand = prev["id"] if prev else f"pos-live-{pid.lower()}"
+                max_tp_cap_dist = (
+                    0.0125
+                    if resolved_strat == "CHOP_RANGE_SCALP"
+                    else (0.090 if pos_id_cand in self._tp1_banked_ids else (default_tp_cap * 1.35 / 100.0))
+                )
+                resolved_tp = prev_tp if (prev_tp > 0 and prev_tp_dist <= max_tp_cap_dist) else default_tp
+                prev_sl = float(prev["stop_loss"]) if (prev and prev.get("side") == side) else 0.0
+                if prev_sl > 0:
+                    resolved_sl = max(prev_sl, default_sl) if side == "LONG" else min(prev_sl, default_sl)
+                else:
+                    resolved_sl = default_sl
                 pos_obj = {
                     "id": prev["id"] if prev else f"pos-live-{pid.lower()}",
                     "product_id": pid,

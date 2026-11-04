@@ -174,7 +174,7 @@ export const PositionsTable: React.FC<{
                 <th className="px-3 py-2 text-right font-medium">Size</th>
                 <th className="px-3 py-2 text-right font-medium">Entry / Mark</th>
                 <th className="px-3 py-2 font-medium">Stop ··· Target</th>
-                <th className="px-3 py-2 text-right font-medium">PnL / Status</th>
+                <th className="px-3 py-2 text-right font-medium">Net PnL</th>
                 {!compact && <th className="px-3 py-2 font-medium">Opened by</th>}
                 <th className="px-4 py-2" />
               </tr>

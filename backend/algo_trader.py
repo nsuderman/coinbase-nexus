@@ -62,6 +62,7 @@ class AlgoTraderEngine:
         self.open_orders: list[dict[str, Any]] = list(get_kv("live_open_orders") or [])
         self.live_entry_fees_by_pid: dict[str, float] = dict(get_kv("live_entry_fees_by_pid") or {})
         self.custom_tp1_by_pid: dict[str, float] = dict(get_kv("custom_tp1_by_pid") or {})
+        self.custom_tp2_by_pid: dict[str, float] = dict(get_kv("custom_tp2_by_pid") or {})
         saved_measures = get_kv("live_cfm_margin_measures") or {}
         self.live_intraday_measure: dict[str, Any] = dict(saved_measures.get("intraday") or {})
         self.live_overnight_measure: dict[str, Any] = dict(saved_measures.get("overnight") or {})
@@ -1943,11 +1944,7 @@ class AlgoTraderEngine:
                 )
                 has_prev_same_side = bool(prev and prev.get("side") == side)
                 custom_tp2_val = float(self.custom_tp2_by_pid.get(pid) or 0.0)
-                resolved_tp = (
-                    custom_tp2_val
-                    if custom_tp2_val > 0
-                    else (float(prev["take_profit"]) if (has_prev_same_side and float(prev.get("take_profit") or 0.0) > entry_px * 1.03) else default_tp)
-                )
+                resolved_tp = custom_tp2_val if custom_tp2_val > 0 else default_tp
                 resolved_sl = float(prev["stop_loss"]) if has_prev_same_side else default_sl
                 pos_obj = {
                     "id": prev["id"] if prev else f"pos-live-{pid.lower()}",

@@ -7,12 +7,19 @@ import { formatPct, formatPrice, formatUsd, timeAgo } from '../../lib/format';
 import { Badge, Button, Empty, IconButton, Panel } from '../../ui/primitives';
 import { CoinMark } from '../../shell/MarketSwitcher';
 
-/** Progress of mark price between stop (0%) and target (100%). */
+/** Progress of mark price between stop (0%) and target/trail reference (100%). */
 const bracketProgress = (side: string, entry: number, mark: number, sl: number, tp: number) => {
-  const lo = side === 'LONG' ? sl : tp;
-  const hi = side === 'LONG' ? tp : sl;
-  const pct = ((mark - lo) / (hi - lo)) * 100;
-  const entryPct = ((entry - lo) / (hi - lo)) * 100;
+  const effTp =
+    tp > 0
+      ? tp
+      : side === 'LONG'
+        ? Math.max(mark * 1.008, entry * 1.03)
+        : Math.min(mark * 0.992, entry * 0.97);
+  const lo = side === 'LONG' ? sl : effTp;
+  const hi = side === 'LONG' ? effTp : sl;
+  const span = Math.max(1e-9, hi - lo);
+  const pct = ((mark - lo) / span) * 100;
+  const entryPct = ((entry - lo) / span) * 100;
   return {
     mark: Math.max(0, Math.min(100, side === 'LONG' ? pct : 100 - pct)),
     entry: Math.max(0, Math.min(100, side === 'LONG' ? entryPct : 100 - entryPct)),
@@ -375,7 +382,7 @@ export const PositionsTable: React.FC<{
                             )}
                             {slLocked && (
                               <Badge tone="up">
-                                {lockedMovePct >= 1.25 ? '1.5R Ratchet · Trailing' : 'Fee BE Locked · Runner'}
+                                1.0R Locked · {isMacro ? '0.65%' : '0.85%'} HWM Trail
                               </Badge>
                             )}
                           </div>
@@ -472,12 +479,12 @@ export const PositionsTable: React.FC<{
                         <span
                           className="text-up/90"
                           title={
-                            lockedMovePct >= 1.25
-                              ? 'Extended Runner Ceiling (Trailing Stop Active)'
-                              : '1.5R Ratchet Target (Locks +1.83% SL & Trails 0.70% behind HWM)'
+                            p.take_profit > 0
+                              ? `Target Ceiling: ${formatPrice(p.take_profit)} (Uncaps at 1.0R into ${isMacro ? '0.65%' : '0.85%'} HWM Trail)`
+                              : `Uncapped Runner · Trailing ${isMacro ? '0.65%' : '0.85%'} behind HWM`
                           }
                         >
-                          {formatPrice(p.take_profit)}
+                          {p.take_profit > 0 ? formatPrice(p.take_profit) : `Trail ${isMacro ? '0.65%' : '0.85%'}`}
                         </span>
                       </div>
                     </td>

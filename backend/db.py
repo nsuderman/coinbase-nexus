@@ -33,7 +33,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "allow_spot": False,
     "max_open_positions": 3,
     "max_runner_bonus_slots": 1,
-    "default_notional_usd": 1200.0,
+    "default_notional_usd": 2200.0,
     "default_leverage": 4.0,
     "max_leverage": 10.0,
     "stop_loss_pct": 1.65,

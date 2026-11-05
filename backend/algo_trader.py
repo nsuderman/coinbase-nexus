@@ -758,21 +758,19 @@ class AlgoTraderEngine:
                         else:
                             target_cash_margin = round(total_eq * 0.14, 2)
                     elif is_mid_account:
-                        # Mid-account ($1,500-$6,000, e.g. $3,396 competition bankroll) Tier-1 Cash-Margin tiers:
-                        # 14.0% / 16.5% / 19.5% (~$1.8k-$2.5k notional at 4x); VCP_MINERVINI keeps 16.5% / 21%
-                        if strategy_id == "CHOP_RANGE_SCALP":
-                            target_cash_margin = round(total_eq * 0.11, 2)
-                        elif is_vcp_setup:
+                        # Mid-account ($1,500-$6,000, e.g. $3,396 competition bankroll) Sniper Sizing Tiers:
+                        # 16.5% / 20.0% / 24.0% (~$2.0k-$2.9k notional at 4x); A+ VCP_MINERVINI gets 24.0%
+                        if is_vcp_setup:
                             if conv_score >= 66.0 and rvol_val >= 1.15:
-                                target_cash_margin = round(total_eq * 0.21, 2)
+                                target_cash_margin = round(total_eq * 0.24, 2)
                             else:
-                                target_cash_margin = round(total_eq * 0.165, 2)
+                                target_cash_margin = round(total_eq * 0.185, 2)
                         elif conv_score >= 75.0 and hmm_conf_val >= 80.0:
-                            target_cash_margin = round(total_eq * 0.195, 2)
-                        elif conv_score >= 65.0:
-                            target_cash_margin = round(total_eq * 0.165, 2)
+                            target_cash_margin = round(total_eq * 0.22, 2)
+                        elif conv_score >= 68.0:
+                            target_cash_margin = round(total_eq * 0.20, 2)
                         else:
-                            target_cash_margin = round(total_eq * 0.14, 2)
+                            target_cash_margin = round(total_eq * 0.165, 2)
                     else:
                         # Size CDE Perpetuals proportionally by % of Equity Cash Margin (6.0% / 8.0% / 10.5% cash deployed per position)
                         if (conv_score >= 75.0 and hmm_conf_val >= 80.0) or (is_vcp_setup and conv_score >= 66.0 and rvol_val >= 1.15):

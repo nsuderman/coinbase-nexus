@@ -2808,6 +2808,7 @@ class AlgoTraderEngine:
             )
             exhausted = (
                 orderflow_opposed
+                or rvol > 2.80
                 or cand_vwap_dev > max_vwap_dev
                 or cand_ema9_dist > max_ema9_dist
                 or abs(cand_vel_2h) > 4.50
@@ -2894,7 +2895,7 @@ class AlgoTraderEngine:
             base_conv = float(c.get("conviction_abs") or 0.0)
             vcp_bonus = 12.0 if c.get("is_vcp") or str(c.get("regime", "")).startswith("VCP_MINERVINI") else 0.0
             rvol_val = float(c.get("relative_volume") or c.get("rvol") or 1.0)
-            rvol_bonus = min(6.0, max(0.0, (rvol_val - 1.0) * 4.5))
+            rvol_bonus = -15.0 if rvol_val > 2.80 else min(6.0, max(0.0, (rvol_val - 1.0) * 4.5))
             qvol_val = float(c.get("quote_volume_24h") or 0.0)
             vol_tier_bonus = 4.5 if qvol_val >= 25_000_000 else (2.5 if qvol_val >= 10_000_000 else 0.0)
             return base_conv + vcp_bonus + rvol_bonus + vol_tier_bonus
@@ -3048,8 +3049,10 @@ class AlgoTraderEngine:
                 spark_max_z = 1.90 if cur_is_vcp else 1.45
                 spark_max_rsi = 70.0 if cur_is_vcp else 64.0
                 spark_min_rsi = 30.0 if cur_is_vcp else 36.0
+                spark_rvol = float(snap_cur.get("relative_volume") or snap_cur.get("rvol") or 1.0)
                 spark_exhausted = (
-                    cur_ema9_dist > spark_max_ema9
+                    spark_rvol > 2.80
+                    or cur_ema9_dist > spark_max_ema9
                     or cur_vwap_dev > spark_max_vwap
                     or abs(cur_vel_2h) > 4.20
                     or (

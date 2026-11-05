@@ -161,9 +161,12 @@ class AlgoTraderEngine:
         - Daily Settlement / Overnight Margin Window (Mon–Thu 14:45–17:00 CT) & Weekend Window (Fri 14:45 – Sun 17:00 CT):
           Overnight margin rates apply (3.0x paper default), 60% max portfolio margin cap, with 14:45 CT Auto-Guardian.
         """
-        lt = time.localtime()
-        mins = lt.tm_hour * 60 + lt.tm_min
-        wday = lt.tm_wday  # 0=Mon .. 4=Fri, 5=Sat, 6=Sun
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        ct_now = datetime.now(ZoneInfo("America/Chicago"))
+        mins = ct_now.hour * 60 + ct_now.minute
+        wday = ct_now.weekday()  # 0=Mon .. 4=Fri, 5=Sat, 6=Sun
         if wday == 5:  # Saturday: weekend overnight margin all day
             is_intraday = False
         elif wday == 6:  # Sunday: intraday margin opens at 17:00 CT (5:00 PM CT)

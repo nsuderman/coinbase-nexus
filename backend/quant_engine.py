@@ -137,9 +137,14 @@ class QuantEngine:
         results: list[dict[str, Any]] = []
 
         for pid in ALL_PRODUCT_IDS:
-            snap = self._compute_instrument(pid)
-            self.snapshots[pid] = snap
-            results.append(snap)
+            try:
+                snap = self._compute_instrument(pid)
+                self.snapshots[pid] = snap
+                results.append(snap)
+            except Exception:
+                prev_snap = self.snapshots.get(pid)
+                if prev_snap:
+                    results.append(prev_snap)
 
         # Sort by absolute alpha conviction + volatility opportunity
         results.sort(

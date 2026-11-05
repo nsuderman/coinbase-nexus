@@ -521,21 +521,52 @@ class AlgoTraderEngine:
                     ):
                         pos["take_profit"] = runner_tp_target
                 else:
-                    # Option A: Lock SL at Fee BE (+0.32%) once price reaches ~1.0R (+1.20% Macro / +1.55% Crypto)
+                    # Option 6 Hybrid 1.5R Ratchet:
+                    # - Stage 1 (~1.0R: +1.20% Macro / +1.55% Crypto): Lock SL at Fee BE (+0.32%)
+                    # - Stage 2 (1.5R: +1.88% Macro / +2.48% Crypto): Snap SL floor to +1.38% Macro / +1.83% Crypto,
+                    #   extend default 1.5R TP ceiling to +4.50% / +6.50%, and trail 0.55% / 0.70% behind HWM.
                     be_trigger_pct = 1.20 if is_macro_p else 1.55
                     if not has_banked_tp1 and hwm_move_pct >= be_trigger_pct and locked_sl_pct < 0.28:
                         be_sl = round(entry * (1.0 + 0.0032 if side == "LONG" else 1.0 - 0.0032), 6)
                         if (side == "LONG" and be_sl > pos["stop_loss"]) or (side == "SHORT" and be_sl < pos["stop_loss"]):
                             pos["stop_loss"] = be_sl
+                            locked_sl_pct = 0.32
+                            has_banked_tp1 = True
+
+            ratchet_15r_pct = 1.88 if is_macro_p else 2.48
+            ratchet_floor_pct = 1.38 if is_macro_p else 1.83
+            if pos.get("strategy_id") != "CHOP_RANGE_SCALP" and hwm_move_pct >= ratchet_15r_pct:
+                floor_mult = ratchet_floor_pct / 100.0
+                floor_sl = round(entry * (1.0 + floor_mult if side == "LONG" else 1.0 - floor_mult), 6)
+                sl_upgraded = False
+                if (side == "LONG" and floor_sl > pos["stop_loss"]) or (side == "SHORT" and floor_sl < pos["stop_loss"]):
+                    pos["stop_loss"] = floor_sl
+                    sl_upgraded = True
+                cur_tp_now = float(pos.get("take_profit") or 0.0)
+                cur_tp_dist_pct = (abs(cur_tp_now - entry) / entry * 100.0) if (entry > 0 and cur_tp_now > 0) else 0.0
+                # If take_profit is still at the initial 1.5R bracket, extend it to the runner ceiling so HWM trail rides the trend
+                if cur_tp_now > 0 and cur_tp_dist_pct <= (2.15 if is_macro_p else 2.75):
+                    ext_tp_mult = 0.045 if is_macro_p else 0.065
+                    pos["take_profit"] = round(
+                        entry * (1.0 + ext_tp_mult if side == "LONG" else 1.0 - ext_tp_mult),
+                        6,
+                    )
+                if sl_upgraded and locked_sl_pct < (ratchet_floor_pct - 0.15):
+                    trail_lbl = "0.55%" if is_macro_p else "0.70%"
+                    self._log_event(
+                        "RISK_GUARD",
+                        "SUCCESS",
+                        f"Hybrid 1.5R Ratchet on {pos['display_name']} (+{hwm_move_pct:.2f}%) — Locked SL at +{ratchet_floor_pct:.2f}% (${pos['stop_loss']:.4g}) & Trailing {trail_lbl} behind HWM",
+                    )
 
             trail_pct = 0.0
-            if has_banked_tp1:
-                if hwm_move_pct >= 3.00:
-                    trail_pct = 0.70 / 100.0
-                elif hwm_move_pct >= 2.20:
-                    trail_pct = 0.85 / 100.0
-                elif hwm_move_pct >= 1.50:
-                    trail_pct = 1.00 / 100.0
+            if pos.get("strategy_id") != "CHOP_RANGE_SCALP":
+                if hwm_move_pct >= 3.50:
+                    trail_pct = (0.45 if is_macro_p else 0.55) / 100.0
+                elif hwm_move_pct >= ratchet_15r_pct:
+                    trail_pct = (0.55 if is_macro_p else 0.70) / 100.0
+                elif has_banked_tp1 and hwm_move_pct >= 1.50:
+                    trail_pct = (0.80 if is_macro_p else 1.00) / 100.0
 
             if trail_pct > 0.0:
                 if side == "LONG":

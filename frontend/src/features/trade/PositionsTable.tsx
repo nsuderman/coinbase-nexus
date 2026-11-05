@@ -309,17 +309,22 @@ export const PositionsTable: React.FC<{
                 const feeBeProg = bracketProgress(p.side, feeBePx, p.mark_price, p.stop_loss, p.take_profit).entry;
                 const aboveFeeBe =
                   p.side === 'LONG' ? p.mark_price >= feeBePx : p.mark_price <= feeBePx;
-                const tp1Pct = isChopScalp ? 0.0065 : isGold ? 0.0095 : isMacro ? 0.0125 : 0.0165;
+                const tp1Pct = isChopScalp ? 0.0065 : isMacro ? 0.0120 : 0.0155;
                 const defaultTp1Px =
-                  isGold && p.side === 'LONG' && p.entry_price >= 3900 && p.entry_price <= 3955
-                    ? 3960.0
-                    : p.side === 'LONG'
-                      ? p.entry_price * (1 + tp1Pct)
-                      : p.entry_price * (1 - tp1Pct);
-                const tp1Px = p.tp1_price && p.tp1_price > 0 ? p.tp1_price : defaultTp1Px;
+                  p.side === 'LONG'
+                    ? p.entry_price * (1 + tp1Pct)
+                    : p.entry_price * (1 - tp1Pct);
+                const hasCustomTp1 = Boolean(p.tp1_price && p.tp1_price > 0);
+                const tp1Px = hasCustomTp1 ? p.tp1_price! : defaultTp1Px;
                 const tp1Prog = bracketProgress(p.side, tp1Px, p.mark_price, p.stop_loss, p.take_profit).entry;
                 const slLocked =
                   p.side === 'LONG' ? p.stop_loss > p.entry_price : p.stop_loss < p.entry_price;
+                const lockedMovePct =
+                  p.entry_price > 0
+                    ? p.side === 'LONG'
+                      ? ((p.stop_loss - p.entry_price) / p.entry_price) * 100
+                      : ((p.entry_price - p.stop_loss) / p.entry_price) * 100
+                    : 0;
                 const posOpenTrades = nexus.trades.filter(
                   (t) =>
                     t.product_id === p.product_id &&
@@ -369,7 +374,9 @@ export const PositionsTable: React.FC<{
                               </Badge>
                             )}
                             {slLocked && (
-                              <Badge tone="up">TP1 Banked · Runner</Badge>
+                              <Badge tone="up">
+                                {lockedMovePct >= 1.25 ? '1.5R Ratchet · Trailing' : 'Fee BE Locked · Runner'}
+                              </Badge>
                             )}
                           </div>
                           <div className="text-2xs text-fg-4">
@@ -418,7 +425,9 @@ export const PositionsTable: React.FC<{
                             title={
                               isChopScalp
                                 ? `Fee-Lock Trigger (+0.65% → locks SL at +0.30%): ${formatPrice(tp1Px)}`
-                                : `TP1 (50% Scale-Out): ${formatPrice(tp1Px)}`
+                                : hasCustomTp1
+                                ? `Custom TP1 (50% Scale-Out): ${formatPrice(tp1Px)}`
+                                : `1.0R Fee-BE Lock (+${(tp1Pct * 100).toFixed(2)}% → locks SL at +0.32%): ${formatPrice(tp1Px)}`
                             }
                           />
                         )}
@@ -432,7 +441,7 @@ export const PositionsTable: React.FC<{
                         />
                       </div>
                       <div className="num mt-1 flex w-44 items-center justify-between text-[10px] text-fg-4">
-                        <span className={slLocked ? 'font-semibold text-up' : ''} title={slLocked ? 'Profit-Locked Stop' : 'Stop-Loss'}>
+                        <span className={slLocked ? 'font-semibold text-up' : ''} title={slLocked ? 'Profit-Locked Trailing Stop' : 'Stop-Loss'}>
                           {slLocked ? '🔒 ' : ''}{formatPrice(p.stop_loss)}
                         </span>
                         {!slLocked && (
@@ -449,12 +458,25 @@ export const PositionsTable: React.FC<{
                         {!slLocked && (
                           <span
                             className="text-cyan-300/90"
-                            title={isChopScalp ? 'Fee-Lock Trigger (+0.65%)' : 'TP1 (50% Scale-Out)'}
+                            title={
+                              isChopScalp
+                                ? 'Fee-Lock Trigger (+0.65%)'
+                                : hasCustomTp1
+                                ? 'Custom TP1 (50% Scale-Out)'
+                                : `1.0R Fee-BE Lock (+${(tp1Pct * 100).toFixed(2)}%)`
+                            }
                           >
-                            {formatPrice(tp1Px)}
+                            1R {formatPrice(tp1Px)}
                           </span>
                         )}
-                        <span className="text-up/90" title="Target">
+                        <span
+                          className="text-up/90"
+                          title={
+                            lockedMovePct >= 1.25
+                              ? 'Extended Runner Ceiling (Trailing Stop Active)'
+                              : '1.5R Ratchet Target (Locks +1.83% SL & Trails 0.70% behind HWM)'
+                          }
+                        >
                           {formatPrice(p.take_profit)}
                         </span>
                       </div>

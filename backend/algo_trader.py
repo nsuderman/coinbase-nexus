@@ -1029,6 +1029,11 @@ class AlgoTraderEngine:
             add_fee = round(add_notional * fee_rate, 2)
 
             port = get_kv("portfolio") or {}
+            total_eq = max(50.0, float(port.get("initial_capital") or 10000.0) + float(port.get("realized_pnl") or 0.0))
+            if (old_margin + add_margin) > (total_eq * 0.38) or (old_qty + add_qty) * price > (total_eq * 1.05):
+                raise RuntimeError(
+                    f"Scale-in rejected: Total position margin (${old_margin + add_margin:.2f}) or notional (${(old_qty + add_qty) * price:.2f}) would exceed single-position cap (38% margin / 105% notional) for ${total_eq:.2f} account."
+                )
             if float(port.get("cash_balance") or 0.0) < (add_margin + add_fee):
                 raise RuntimeError(
                     f"Insufficient available margin (${float(port.get('cash_balance') or 0.0):.2f}) to add +{int(add_contracts)}x {meta['display_name']} (${add_margin + add_fee:.2f} required)."
@@ -2587,6 +2592,9 @@ class AlgoTraderEngine:
                 hold_age_s = now_ts - float(pos.get("opened_at") or 0.0)
                 if hold_age_s < min_hold_sec:
                     continue
+                # Never auto-close user-opened or manual positions on HMM/Alpha flips
+                if pos.get("strategy_id") == "MANUAL_DESK":
+                    continue
                 rev_thresh = (
                     66.0
                     if pos.get("strategy_id") in ("SPARK_NEURAL_ALPHA", "ZSCORE_STAT_ARB")
@@ -2718,11 +2726,17 @@ class AlgoTraderEngine:
             has_live_bbo = bool(cand.get("has_live_bbo"))
             has_real_candles = bool(cand.get("has_real_candles"))
             max_spread_bps = 35.0 if not is_crypto_cand else (12.0 if is_deriv else 10.0)
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            ct_dt = datetime.now(ZoneInfo("America/Chicago"))
+            ct_hour_float = ct_dt.hour + (ct_dt.minute / 60.0)
+
             utc_hour = (now_ts % 86400.0) / 3600.0
             is_dead_overnight_utc = 4.0 <= utc_hour < 12.5  # 10:00 PM - 6:30 AM CT
             is_dead_trough_utc = 7.0 <= utc_hour < 11.5     # 1:00 AM - 5:30 AM CT (lowest liquidity trough)
+            is_us_open_window = 8.00 <= ct_hour_float < 9.50 # 8:00 AM - 9:30 AM CT (US Equity Cash Open Whipsaw)
             is_us_equity_index = cand["product_id"] in ("TEK-19DEC30-CDE", "AIP-19DEC30-CDE", "DEF-19DEC30-CDE", "US5-19DEC30-CDE", "MC-17DEC26-CDE")
-            us_equity_off_hours = is_us_equity_index and (utc_hour >= 21.0 or utc_hour < 14.6)
+            us_equity_off_hours = (is_us_equity_index and (utc_hour >= 21.0 or utc_hour < 14.6)) or (is_us_equity_index and is_us_open_window)
             is_vcp_cand = bool(cand.get("is_vcp")) or str(cand.get("regime") or "").startswith("VCP_MINERVINI")
             chop_crypto_dir_ok = not is_crypto_cand or (
                 (crypto_by_side.get("SHORT", 0) == 0 and btc_alpha_now > -15.0)
@@ -2738,12 +2752,12 @@ class AlgoTraderEngine:
                 and len(open_by_pid) < max(1, max_pos - 1)
             )
             min_rvol_req = (
-                (1.20 if is_dead_trough_utc else 1.10)
+                (1.30 if is_us_open_window else (1.20 if is_dead_trough_utc else 1.10))
                 if is_vcp_cand
                 else (
                     (1.15 if "SWEEP" in str(cand.get("regime") or "") else 1.0)
                     if is_chop_scalp_cand
-                    else (1.85 if is_dead_trough_utc else (1.50 if is_dead_overnight_utc else 1.20))
+                    else (1.85 if is_dead_trough_utc else (1.60 if is_us_open_window else (1.50 if is_dead_overnight_utc else 1.20)))
                 )
             )
             illiquid = (
@@ -2782,7 +2796,7 @@ class AlgoTraderEngine:
             cand_ema9_dist = abs(float(cand.get("ema9_dist_pct") or 0.0))
             cand_obi = float(cand.get("obi_pct") or 0.0)
             cand_tape = float(cand.get("tape_delta_pct") or 0.0)
-            req_conv_thresh = min_alpha if (is_vcp_cand or is_chop_scalp_cand) else max(60.0, min_alpha)
+            req_conv_thresh = max(min_alpha, 72.0 if is_us_open_window else min_alpha)
             max_ema9_dist = 1.35 if is_vcp_cand else 1.15
             max_vwap_dev = 2.40 if is_vcp_cand else 2.10
             max_entry_z = 1.90 if is_vcp_cand else 1.65

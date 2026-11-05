@@ -767,7 +767,7 @@ class AlgoTraderEngine:
                                 target_cash_margin = round(total_eq * 0.185, 2)
                         elif conv_score >= 75.0 and hmm_conf_val >= 80.0:
                             target_cash_margin = round(total_eq * 0.22, 2)
-                        elif conv_score >= 68.0:
+                        elif conv_score >= 62.0:
                             target_cash_margin = round(total_eq * 0.20, 2)
                         else:
                             target_cash_margin = round(total_eq * 0.165, 2)

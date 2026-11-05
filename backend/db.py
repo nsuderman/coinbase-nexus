@@ -39,7 +39,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "stop_loss_pct": 1.65,
     "take_profit_pct": 2.48,
     "trailing_stop_pct": 1.45,
-    "min_alpha_score": 68.0,
+    "min_alpha_score": 62.0,
     "min_hold_sec": 1800,
     "symbol_cooldown_sec": 5400,
     "spark_gate_enabled": True,

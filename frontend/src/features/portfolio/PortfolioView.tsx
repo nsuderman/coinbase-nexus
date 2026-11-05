@@ -413,7 +413,7 @@ export const PortfolioView: React.FC<{ nexus: Nexus; onOpenMarket?: (pid: string
         <Stat
           label="Capital deployed · exposure"
           value={`${formatUsd(p.margin_used, { decimals: 0 })} (${p.margin_utilization_pct.toFixed(1)}%)`}
-          tone="accent"
+          tone="neutral"
           sub={`Notional ${formatUsd(p.gross_notional, { decimals: 0 })} (${exposureRatePct.toFixed(1)}% exp) · ${p.open_positions_count} pos`}
         />
         <Stat

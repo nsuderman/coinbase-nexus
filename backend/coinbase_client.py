@@ -1409,14 +1409,17 @@ class CoinbaseMarketHub:
                 ),
                 return_exceptions=True,
             )
+            positions_ok = not isinstance(r_pos, Exception) and r_pos.status_code == 200
             positions = []
-            if not isinstance(r_pos, Exception) and r_pos.status_code == 200:
+            if positions_ok:
                 positions = r_pos.json().get("positions") or []
+            balance_ok = not isinstance(r_bal, Exception) and r_bal.status_code == 200
             bal = {}
-            if not isinstance(r_bal, Exception) and r_bal.status_code == 200:
+            if balance_ok:
                 bal = r_bal.json().get("balance_summary") or {}
+            orders_ok = not isinstance(r_ord, Exception) and r_ord.status_code == 200
             open_orders = []
-            if not isinstance(r_ord, Exception) and r_ord.status_code == 200:
+            if orders_ok:
                 open_orders = r_ord.json().get("orders") or []
             fills = []
             if not isinstance(r_fil, Exception) and r_fil.status_code == 200:
@@ -1453,7 +1456,10 @@ class CoinbaseMarketHub:
                     reverse=True,
                 )
             return {
-                "ok": True,
+                "ok": positions_ok or balance_ok,
+                "positions_ok": positions_ok,
+                "balance_ok": balance_ok,
+                "orders_ok": orders_ok,
                 "positions": positions,
                 "balance_summary": bal,
                 "open_orders": open_orders,
@@ -1461,7 +1467,16 @@ class CoinbaseMarketHub:
             }
         except Exception as exc:
             logger.debug("fetch_live_cfm_state failed: %s", exc)
-            return {"ok": False, "positions": [], "balance_summary": {}, "open_orders": [], "fills": []}
+            return {
+                "ok": False,
+                "positions_ok": False,
+                "balance_ok": False,
+                "orders_ok": False,
+                "positions": [],
+                "balance_summary": {},
+                "open_orders": [],
+                "fills": [],
+            }
 
     async def cancel_live_coinbase_orders(self, order_ids: list[str]) -> dict[str, Any]:
         """Cancel one or more resting open orders on Coinbase v3 brokerage API."""

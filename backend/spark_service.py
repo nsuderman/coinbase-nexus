@@ -545,9 +545,10 @@ class DGXSparkService:
             pid = top_fallback.get("product_id") or "BIP-20DEC30-CDE"
 
         snap = quant_engine.snapshots.get(pid, {})
-        action = str(parsed.get("action") or snap.get("recommended_side") or "HOLD").upper()
-        if action not in ("LONG", "SHORT", "HOLD", "CLOSE"):
-            action = "LONG" if snap.get("alpha_score", 0) >= 0 else "SHORT"
+        raw_action = str(parsed.get("action") or "").upper().strip()
+        action = raw_action if raw_action in ("LONG", "SHORT", "HOLD", "CLOSE") else "HOLD"
+        raw_lev = float(parsed.get("recommended_leverage") or 4.0)
+        clamped_lev = max(1.0, min(4.0, raw_lev))
 
         record = {
             "id": decision_id,
@@ -560,8 +561,8 @@ class DGXSparkService:
             ),
             "product_id": pid,
             "action": action,
-            "conviction": float(parsed.get("conviction") or snap.get("conviction_abs") or 65.0),
-            "recommended_leverage": float(parsed.get("recommended_leverage") or 4.0),
+            "conviction": max(0.0, min(100.0, float(parsed.get("conviction") or snap.get("conviction_abs") or 65.0))),
+            "recommended_leverage": clamped_lev,
             "stop_loss_pct": float(parsed.get("stop_loss_pct") or 1.35),
             "take_profit_pct": float(parsed.get("take_profit_pct") or 2.85),
             "thesis": str(
@@ -871,11 +872,12 @@ class DGXSparkService:
             logger.warning("Spark chat stream error: %s", exc)
             if not accumulated:
                 accumulated = f"⚠️ DGX Spark connection interrupted: {exc}"
+        finally:
+            self.is_inferring = False
+            self.telemetry["is_inferring"] = False
+            self.telemetry["status"] = "ONLINE"
 
         latency_ms = int((time.perf_counter() - t0) * 1000)
-        self.is_inferring = False
-        self.telemetry["is_inferring"] = False
-        self.telemetry["status"] = "ONLINE"
         self.telemetry["last_latency_ms"] = latency_ms
         self.telemetry["total_inferences"] += 1
         self.telemetry["total_tokens"] += prompt_tokens + completion_tokens

@@ -709,13 +709,14 @@ class AlgoTraderEngine:
             is_live_mode = self.config.get("trading_mode") == "LIVE"
 
             if meta["contract_type"] == "PERP_FUTURE":
+                ov_lev = float(tk.get("overnight_max_leverage") or meta.get("overnight_max_leverage") or min(max_lev, 4.0))
+                sched_cap = (max_lev if is_intraday else ov_lev) if (is_live_mode or is_small_account or is_mid_account) else sched_perp_lev
                 if leverage is not None:
-                    req_lev = float(leverage)
+                    req_lev = min(float(leverage), sched_cap)
                 elif is_live_mode or is_small_account or is_mid_account:
                     # In LIVE Coinbase CFM (and sub-$6,000 accounts), use the contract's actual Coinbase CFM leverage
                     # (up to 20x intraday on Equity Index Perps / 10x on Crypto Perps, and exact overnight margin rate).
-                    ov_lev = float(tk.get("overnight_max_leverage") or meta.get("overnight_max_leverage") or min(max_lev, 4.0))
-                    req_lev = max_lev if is_intraday else ov_lev
+                    req_lev = sched_cap
                 else:
                     req_lev = min(float(self.config.get("default_leverage", 4.0)), sched_perp_lev)
                 eff_lev = max(1.0, min(max_lev, req_lev))
@@ -1063,9 +1064,13 @@ class AlgoTraderEngine:
             )
             if side == "LONG":
                 new_sl = round(new_entry * (1.0 - sl_dist_pct), 6)
+                if old_sl > 0 and old_entry > 0 and old_sl >= old_entry:
+                    new_sl = max(old_sl, new_sl)
                 new_tp = round(new_entry * (1.0 + tp_dist_pct), 6)
             else:
                 new_sl = round(new_entry * (1.0 + sl_dist_pct), 6)
+                if old_sl > 0 and old_entry > 0 and old_sl <= old_entry:
+                    new_sl = min(old_sl, new_sl)
                 new_tp = round(new_entry * (1.0 - tp_dist_pct), 6)
 
             old_tp1 = float(pos.get("tp1_price") or self.custom_tp1_by_pid.get(pid) or 0.0)
@@ -1228,11 +1233,10 @@ class AlgoTraderEngine:
                 self._recently_closed_ts = {}
             if now_chk - self._recently_closed_ts.get(pid, 0.0) < 15.0:
                 delete_position(pos_id)
-            if pid in self.custom_tp1_by_pid:
-                self.custom_tp1_by_pid.pop(pid, None)
-                set_kv("custom_tp1_by_pid", self.custom_tp1_by_pid)
+                if pid in self.custom_tp1_by_pid:
+                    self.custom_tp1_by_pid.pop(pid, None)
+                    set_kv("custom_tp1_by_pid", self.custom_tp1_by_pid)
                 return None
-            self._recently_closed_ts[pid] = now_chk
             tk = market_hub.tickers.get(pid, {})
             side = pos["side"]
             exit_price = float(
@@ -1279,7 +1283,7 @@ class AlgoTraderEngine:
                     except Exception:
                         pass
                 close_side = "SELL" if side == "LONG" else "BUY"
-                await market_hub.place_live_coinbase_order(
+                live_close_res = await market_hub.place_live_coinbase_order(
                     product_id=pid,
                     side=close_side,
                     base_size=(
@@ -1290,8 +1294,22 @@ class AlgoTraderEngine:
                     post_only=False,
                     limit_price=None,
                 )
+                if not live_close_res.get("success"):
+                    err_msg = (
+                        (live_close_res.get("error_response") or {}).get("message")
+                        or (live_close_res.get("error_response") or {}).get("error")
+                        or live_close_res.get("error")
+                        or "Coinbase close order rejected"
+                    )
+                    self._log_event(
+                        "RISK_GUARD",
+                        "WARN",
+                        f"Live close order for {pid} was not confirmed ({err_msg}) — retaining position for retry.",
+                    )
+                    return None
                 venue = "COINBASE_LIVE"
 
+            self._recently_closed_ts[pid] = time.time()
             delete_position(pos_id)
             if pid in self.custom_tp1_by_pid:
                 self.custom_tp1_by_pid.pop(pid, None)
@@ -1692,9 +1710,16 @@ class AlgoTraderEngine:
         positions = list_positions()
         closed = []
         for p in positions:
-            res = await self.close_position(p["id"], reason=reason)
-            if res:
-                closed.append(res)
+            try:
+                res = await self.close_position(p["id"], reason=reason)
+                if res:
+                    closed.append(res)
+            except Exception as exc:
+                self._log_event(
+                    "RISK_GUARD",
+                    "WARN",
+                    f"flatten_all failed on {p.get('product_id', p.get('id'))}: {exc}",
+                )
         return closed
 
     async def reset_account_state(self, initial_capital: float = 10000.0) -> dict[str, Any]:
@@ -1744,7 +1769,7 @@ class AlgoTraderEngine:
     async def sync_live_cfm_positions(self) -> dict[str, Any]:
         """Pull real open Coinbase CFM futures contracts and balance into the active LIVE ledger."""
         cfm = await market_hub.fetch_live_cfm_state()
-        if not cfm.get("ok"):
+        if not cfm.get("ok") or not cfm.get("positions_ok") or not cfm.get("balance_ok"):
             return self.get_portfolio_summary()
 
         bal = cfm.get("balance_summary") or {}
@@ -1939,6 +1964,8 @@ class AlgoTraderEngine:
             raw_order_pids = {str(ro.get("product_id") or "") for ro in raw_orders if ro.get("product_id")}
             for ep in existing_list:
                 if ep["product_id"] not in seen_pids:
+                    if now - float(ep.get("opened_at") or 0.0) < 15.0:
+                        continue
                     delete_position(ep["id"])
                     if ep["product_id"] not in raw_order_pids:
                         self.last_closed_by_pid[ep["product_id"]] = now
@@ -2947,7 +2974,7 @@ class AlgoTraderEngine:
             elif act == "HOLD":
                 spark_info["status"] = "HOLD"
             elif act == "CLOSE":
-                if pid in open_by_pid and conv >= 65.0:
+                if pid in open_by_pid and "id" in open_by_pid[pid] and conv >= 65.0:
                     pos_to_close = open_by_pid[pid]
                     hold_age_s = now_ts - float(pos_to_close.get("opened_at") or 0.0)
                     upnl = float(pos_to_close.get("unrealized_pnl") or 0.0)

@@ -35,6 +35,7 @@ from backend.db import (
     list_trades,
     set_kv,
     snap_champions_cup_baseline,
+    upsert_position,
 )
 from backend.quant_engine import quant_engine
 from backend.spark_service import spark_service
@@ -486,6 +487,44 @@ async def api_close_order(
         "portfolio": algo_trader.get_portfolio_summary(),
         "trades": list_trades(60),
     }
+
+
+@app.post("/api/orders/re-evaluate/{pos_id}")
+async def api_re_evaluate_position(
+    pos_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Trigger an on-demand DGX Spark AI Supervisor review for an open position."""
+    positions = list_positions()
+    pos = next((p for p in positions if p["id"] == pos_id), None)
+    if not pos:
+        raise HTTPException(status_code=404, detail="Position not found or already closed.")
+    try:
+        sup = await spark_service.supervisor_review(pos)
+        verdict = str(sup.get("verdict") or "HOLD").upper()
+        conf = float(sup.get("confidence") or 0.0)
+        pat = sup.get("pattern_detected", "")
+        reason_txt = sup.get("reason", "")
+
+        pos["spark_rationale"] = f"[{verdict} {conf:.0f}% · {pat}]: {reason_txt}"
+        pos["spark_conviction"] = conf
+        pos["updated_at"] = time.time()
+        upsert_position(pos)
+
+        # Broadcast update to UI via websocket
+        await ws_manager.broadcast({
+            "type": "position_updated",
+            "position": pos,
+            "portfolio": algo_trader.get_portfolio_summary(),
+        })
+
+        return {
+            "ok": True,
+            "supervisor": sup,
+            "position": pos,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Spark evaluation failed: {exc}") from exc
 
 
 class ScaleInOrderRequest(BaseModel):

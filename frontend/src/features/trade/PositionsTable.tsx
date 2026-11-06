@@ -6,6 +6,7 @@ import { cn } from '../../lib/cn';
 import { formatPct, formatPrice, formatUsd, timeAgo } from '../../lib/format';
 import { Badge, Button, Empty, IconButton, Panel } from '../../ui/primitives';
 import { CoinMark } from '../../shell/MarketSwitcher';
+import { SparkDetailModal } from './SparkDetailModal';
 
 /** Progress of mark price between stop (0%) and target/trail reference (100%). */
 const bracketProgress = (side: string, entry: number, mark: number, sl: number, tp: number) => {
@@ -38,6 +39,7 @@ export const PositionsTable: React.FC<{
   const [confirmScaleId, setConfirmScaleId] = useState<string | null>(null);
   const [confirmCancelOrderId, setConfirmCancelOrderId] = useState<string | null>(null);
   const [coolOnCancel, setCoolOnCancel] = useState(true);
+  const [sparkModalPos, setSparkModalPos] = useState<any>(null);
   const positions = nexus.portfolio?.positions ?? [];
   const openOrders = nexus.portfolio?.open_orders ?? [];
   const upnl = nexus.portfolio?.unrealized_pnl ?? 0;
@@ -386,17 +388,22 @@ export const PositionsTable: React.FC<{
                               </Badge>
                             )}
                             {p.spark_rationale && (
-                              <Badge
-                                tone="accent"
-                                className="cursor-help inline-flex items-center gap-1 font-mono text-[10px]"
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSparkModalPos(p);
+                                }}
+                                className="inline-flex cursor-pointer select-none items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-400 border border-amber-500/30 hover:border-amber-400 hover:bg-amber-500/25 transition-all"
+                                title="Click to view full DGX Spark AI analysis & order flow thesis"
                               >
                                 <Sparkles className="h-2.5 w-2.5 text-amber-400" />
-                                <span title={p.spark_rationale}>
+                                <span>
                                   {p.spark_rationale.startsWith('[')
                                     ? p.spark_rationale.split(']')[0].replace('[', '')
                                     : 'Spark AI'}
                                 </span>
-                              </Badge>
+                              </button>
                             )}
                           </div>
                           <div className="text-2xs text-fg-4">
@@ -529,11 +536,15 @@ export const PositionsTable: React.FC<{
                           )}
                         </div>
                         <div
-                          className="mt-1 flex items-start gap-1.5 rounded bg-bg-2/80 px-2 py-1 text-2xs text-fg-3 border border-line/50"
-                          title={p.spark_rationale}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSparkModalPos(p);
+                          }}
+                          className="mt-1 flex cursor-pointer select-none items-start gap-1.5 rounded bg-bg-2/80 px-2 py-1 text-2xs text-fg-3 border border-line/50 hover:border-amber-500/40 hover:bg-amber-500/5 transition-all group"
+                          title="Click to view full DGX Spark AI analysis & order flow thesis"
                         >
-                          <Sparkles className="h-3 w-3 shrink-0 text-amber-400 mt-0.5" />
-                          <span className="line-clamp-2 text-fg-3 font-mono text-[11px] leading-tight">
+                          <Sparkles className="h-3 w-3 shrink-0 text-amber-400 mt-0.5 group-hover:scale-110 transition-transform" />
+                          <span className="line-clamp-2 text-fg-3 font-mono text-[11px] leading-tight group-hover:text-fg-1 transition-colors">
                             {p.spark_rationale || 'DGX Spark monitoring live order flow'}
                           </span>
                         </div>
@@ -671,6 +682,14 @@ export const PositionsTable: React.FC<{
           </table>
         </div>
       )}
+      <SparkDetailModal
+        isOpen={!!sparkModalPos}
+        position={sparkModalPos}
+        onClose={() => setSparkModalPos(null)}
+        onPositionUpdated={(updated) => {
+          setSparkModalPos(updated);
+        }}
+      />
     </Panel>
   );
 };

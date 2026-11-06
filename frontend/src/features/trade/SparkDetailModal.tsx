@@ -5,6 +5,7 @@ import {
   Check,
   Compass,
   Copy,
+  History,
   Layers,
   RefreshCw,
   ShieldAlert,
@@ -27,6 +28,7 @@ interface Props {
 
 interface StructuredReport {
   summary?: string;
+  delta_change?: string;
   orderflow?: string;
   structure?: string;
   risk?: string;
@@ -77,6 +79,7 @@ export const SparkDetailModal: React.FC<Props> = ({
       detailedNotes = data.thesis || data.summary || rationale;
       report = {
         summary: data.summary,
+        delta_change: data.delta_change,
         orderflow: data.orderflow,
         structure: data.structure,
         risk: data.risk,
@@ -265,6 +268,17 @@ export const SparkDetailModal: React.FC<Props> = ({
                     Executive Desk Summary
                   </div>
                   <p className="text-xs text-fg leading-relaxed font-sans">{report.summary}</p>
+                </div>
+              )}
+
+              {/* Delta Progression Since Previous Review */}
+              {report.delta_change && (
+                <div className="rounded-lg border border-purple-500/25 bg-purple-500/5 p-3">
+                  <div className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-purple-400 font-mono mb-1">
+                    <History className="h-3.5 w-3.5 text-purple-400" />
+                    What Changed (Since Previous Review)
+                  </div>
+                  <p className="text-xs text-fg-2 leading-relaxed font-mono">{report.delta_change}</p>
                 </div>
               )}
 

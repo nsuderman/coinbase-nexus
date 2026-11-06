@@ -512,6 +512,7 @@ async def api_re_evaluate_position(
             "confidence": conf,
             "pattern": pat,
             "summary": reason_txt,
+            "delta_change": sup.get("delta_change_analysis", ""),
             "orderflow": sup.get("orderflow_analysis", ""),
             "structure": sup.get("structure_analysis", ""),
             "risk": sup.get("risk_assessment", ""),

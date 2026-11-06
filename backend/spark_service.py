@@ -1065,6 +1065,28 @@ class DGXSparkService:
         current_sl = float(position.get("stop_loss") or 0.0)
         current_sl_dist_pct = round(abs(price - current_sl) / price * 100.0, 2) if (price > 0 and current_sl > 0) else 1.65
 
+        prev_rat = str(position.get("spark_rationale") or "").strip()
+        prev_eval = None
+        if prev_rat:
+            try:
+                if prev_rat.startswith("{"):
+                    p_data = json.loads(prev_rat)
+                    p_ts = float(p_data.get("evaluated_at") or now_ts)
+                    prev_eval = {
+                        "verdict": p_data.get("verdict"),
+                        "pattern": p_data.get("pattern"),
+                        "summary": p_data.get("summary"),
+                        "thesis": p_data.get("thesis"),
+                        "seconds_since_last_review": round(max(0.0, now_ts - p_ts), 1),
+                    }
+                else:
+                    prev_eval = {
+                        "summary": prev_rat,
+                        "seconds_since_last_review": round(max(0.0, now_ts - float(position.get("updated_at") or now_ts)), 1),
+                    }
+            except Exception:
+                prev_eval = None
+
         payload = {
             "product_id": pid,
             "side": side,
@@ -1081,6 +1103,7 @@ class DGXSparkService:
             "current_stop_dist_pct": current_sl_dist_pct,
             "orderbook_imbalance_pct": obi,
             "tape_delta_pct": tape,
+            "previous_evaluation": prev_eval,
         }
 
         system_prompt = (
@@ -1095,13 +1118,20 @@ class DGXSparkService:
             "   - Price surged into key resistance/support with an exhaustion climax / liquidity spike (RVOL >= 2.0x, extreme RSI, long rejection wick), or unrealized_pnl_pct >= 1.25% with fading tape. Recommend taking profit / scaling out half.\n"
             "4. CLOSE_EARLY:\n"
             "   - High-conviction reversal against the position: price lost or reclaimed VWAP on heavy counter-trend volume, a failed breakout, or reversal wick. Cut loss early at -0.3R to -0.5R.\n\n"
-            "Provide a thorough, institutional-grade breakdown across order flow, structure, and risk.\n"
+            "CHANGE TRACKING & DELTA ANALYSIS:\n"
+            "When 'previous_evaluation' is provided, compare the current order flow and price action against it:\n"
+            "- Did tape delta accelerate or flip?\n"
+            "- Did volume or orderbook imbalance shift favorably or unfavorably?\n"
+            "- Has price advanced, stalled, or compressed closer to VWAP/EMA9?\n"
+            "Explain this evolution in 'delta_change_analysis' so the trader sees what changed since the last check.\n\n"
+            "Provide a thorough, institutional-grade breakdown across order flow, structure, risk, and change delta.\n"
             "Output ONLY a single valid JSON object (no markdown) with this schema:\n"
             "{\n"
             '  "verdict": "HOLD" | "TIGHTEN_STOP" | "TAKE_PROFIT" | "CLOSE_EARLY",\n'
             '  "pattern_detected": "SHORT_NAME_IN_SNAKE_CASE",\n'
             '  "confidence": 0 to 100,\n'
             '  "summary": "Concise 1-sentence punchy summary for the trading table (under 25 words).",\n'
+            '  "delta_change_analysis": "Detailed 1-2 sentences comparing what changed since the previous review (tape velocity, orderbook shifts, price progression).",\n'
             '  "orderflow_analysis": "Detailed 1-2 sentences on L2 orderbook imbalance, buyer vs seller tape delta aggression, and liquidity absorption.",\n'
             '  "structure_analysis": "Detailed 1-2 sentences on price vs VWAP deviation, EMA9/21 alignment, RSI momentum runway, and volume profile.",\n'
             '  "risk_assessment": "Detailed 1-2 sentences on current stop buffer, structural invalidation price level, and recommended trailing stop action.",\n'
@@ -1135,6 +1165,7 @@ class DGXSparkService:
                 "pattern_detected": str(parsed.get("pattern_detected") or "UNSPECIFIED"),
                 "reason": summary_txt,
                 "summary": summary_txt,
+                "delta_change_analysis": str(parsed.get("delta_change_analysis") or ""),
                 "orderflow_analysis": str(parsed.get("orderflow_analysis") or ""),
                 "structure_analysis": str(parsed.get("structure_analysis") or ""),
                 "risk_assessment": str(parsed.get("risk_assessment") or ""),

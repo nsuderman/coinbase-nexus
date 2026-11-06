@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowRight,
   Check,
+  Clock,
   Compass,
   Copy,
   History,
@@ -16,7 +17,7 @@ import {
 } from 'lucide-react';
 import type { Position } from '../../types';
 import { cn } from '../../lib/cn';
-import { formatPct, formatPrice, formatUsd, timeAgo } from '../../lib/format';
+import { formatPct, formatPrice, formatTimeWithClock, formatUsd, timeAgo } from '../../lib/format';
 import { Badge, Button, CloseButton } from '../../ui/primitives';
 
 interface Props {
@@ -34,6 +35,7 @@ interface StructuredReport {
   risk?: string;
   thesis?: string;
   suggested_stop_pct?: number | null;
+  evaluated_at?: number;
 }
 
 export const SparkDetailModal: React.FC<Props> = ({
@@ -85,6 +87,7 @@ export const SparkDetailModal: React.FC<Props> = ({
         risk: data.risk,
         thesis: data.thesis,
         suggested_stop_pct: data.suggested_stop_pct,
+        evaluated_at: Number(data.evaluated_at) || undefined,
       };
     }
   } catch {
@@ -389,8 +392,16 @@ export const SparkDetailModal: React.FC<Props> = ({
 
         {/* Modal Footer */}
         <footer className="flex items-center justify-between border-t border-line px-5 py-3.5 bg-bg-1/40 rounded-b-xl shrink-0">
-          <div className="text-2xs text-fg-4 font-mono">
-            Evaluated {timeAgo(localPos.updated_at || localPos.opened_at, Date.now() / 1000)}
+          <div className="text-2xs text-fg-3 font-mono flex items-center gap-1.5">
+            <Clock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+            <span>
+              Last AI Review:{' '}
+              <span className="font-semibold text-fg">
+                {(report?.evaluated_at || localPos.spark_evaluated_at)
+                  ? formatTimeWithClock(report?.evaluated_at || localPos.spark_evaluated_at || 0, Date.now())
+                  : 'Pending initial review'}
+              </span>
+            </span>
           </div>
           <div className="flex items-center gap-2">
             <Button

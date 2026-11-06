@@ -2012,6 +2012,7 @@ class AlgoTraderEngine:
                         if prev
                         else ((orig_open_trd or {}).get("rationale") or snap.get("quant_summary") or f"Synced live Coinbase CFM {side} contract ({contracts:g}x @ ${entry_px:,.2f})")
                     ),
+                    "spark_evaluated_at": float(prev.get("spark_evaluated_at") or 0.0),
                     "opened_at": float(prev["opened_at"]) if prev else float((orig_open_trd or {}).get("created_at") or now),
                     "updated_at": now,
                 }
@@ -2690,7 +2691,12 @@ class AlgoTraderEngine:
                         }
                         pos["spark_rationale"] = json.dumps(full_report_obj)
                         pos["spark_conviction"] = conf
+                        pos["spark_evaluated_at"] = now_ts
                         upsert_position(pos)
+                        logger.info(
+                            "[DGX Spark Supervisor %s] %s (%.0f%% conf): %s",
+                            verdict, pos["product_id"], conf, reason_txt
+                        )
 
                         if verdict == "CLOSE_EARLY" and conf >= 75.0:
                             logger.info(

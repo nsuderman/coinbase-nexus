@@ -3,7 +3,7 @@ import { Sparkles, X } from 'lucide-react';
 import type { Nexus } from '../../hooks/useNexus';
 import { useNow } from '../../hooks/useNow';
 import { cn } from '../../lib/cn';
-import { formatPct, formatPrice, formatUsd, timeAgo } from '../../lib/format';
+import { formatPct, formatPrice, formatTimeWithClock, formatUsd, timeAgo } from '../../lib/format';
 import { Badge, Button, Empty, IconButton, Panel } from '../../ui/primitives';
 import { CoinMark } from '../../shell/MarketSwitcher';
 import { SparkDetailModal } from './SparkDetailModal';
@@ -27,8 +27,8 @@ const bracketProgress = (side: string, entry: number, mark: number, sl: number, 
   };
 };
 
-function parseSparkSummary(raw?: string): { badge: string; text: string } {
-  if (!raw) return { badge: 'Spark AI', text: 'Monitoring live order flow' };
+function parseSparkSummary(raw?: string, sparkEvaluatedAt?: number): { badge: string; text: string; evaluatedAt?: number } {
+  if (!raw) return { badge: 'Spark AI', text: 'Monitoring live order flow', evaluatedAt: sparkEvaluatedAt };
   try {
     if (raw.startsWith('{')) {
       const data = JSON.parse(raw);
@@ -38,6 +38,7 @@ function parseSparkSummary(raw?: string): { badge: string; text: string } {
       return {
         badge: `${v} ${conf}`.trim(),
         text: `[${v} ${conf}${pat}]: ${data.summary || data.thesis || ''}`,
+        evaluatedAt: Number(data.evaluated_at) || sparkEvaluatedAt,
       };
     }
   } catch {}
@@ -46,9 +47,10 @@ function parseSparkSummary(raw?: string): { badge: string; text: string } {
     return {
       badge: sp[0].replace('[', ''),
       text: raw,
+      evaluatedAt: sparkEvaluatedAt,
     };
   }
-  return { badge: 'Spark AI', text: raw };
+  return { badge: 'Spark AI', text: raw, evaluatedAt: sparkEvaluatedAt };
 }
 
 export const PositionsTable: React.FC<{
@@ -412,7 +414,7 @@ export const PositionsTable: React.FC<{
                               </Badge>
                             )}
                             {p.spark_rationale && (() => {
-                              const sInfo = parseSparkSummary(p.spark_rationale);
+                              const sInfo = parseSparkSummary(p.spark_rationale, p.spark_evaluated_at);
                               return (
                                 <button
                                   type="button"
@@ -421,7 +423,7 @@ export const PositionsTable: React.FC<{
                                     setSparkModalPos(p);
                                   }}
                                   className="inline-flex cursor-pointer select-none items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-400 border border-amber-500/30 hover:border-amber-400 hover:bg-amber-500/25 transition-all"
-                                  title="Click to view full DGX Spark AI institutional analysis & order flow thesis"
+                                  title={`Click to view full DGX Spark AI analysis (Reviewed: ${sInfo.evaluatedAt ? formatTimeWithClock(sInfo.evaluatedAt, now) : 'Recently'})`}
                                 >
                                   <Sparkles className="h-2.5 w-2.5 text-amber-400" />
                                   <span>{sInfo.badge}</span>
@@ -559,20 +561,28 @@ export const PositionsTable: React.FC<{
                           )}
                         </div>
                         {(() => {
-                          const sInfo = parseSparkSummary(p.spark_rationale);
+                          const sInfo = parseSparkSummary(p.spark_rationale, p.spark_evaluated_at);
                           return (
                             <div
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setSparkModalPos(p);
                               }}
-                              className="mt-1 flex cursor-pointer select-none items-start gap-1.5 rounded bg-bg-2/80 px-2 py-1 text-2xs text-fg-3 border border-line/50 hover:border-amber-500/40 hover:bg-amber-500/5 transition-all group"
+                              className="mt-1 flex cursor-pointer select-none flex-col gap-1 rounded bg-bg-2/80 px-2.5 py-1.5 text-2xs text-fg-3 border border-line/50 hover:border-amber-500/40 hover:bg-amber-500/5 transition-all group"
                               title="Click to view full DGX Spark AI institutional analysis & thesis"
                             >
-                              <Sparkles className="h-3 w-3 shrink-0 text-amber-400 mt-0.5 group-hover:scale-110 transition-transform" />
-                              <span className="line-clamp-2 text-fg-3 font-mono text-[11px] leading-tight group-hover:text-fg-1 transition-colors">
-                                {sInfo.text}
-                              </span>
+                              <div className="flex items-start gap-1.5">
+                                <Sparkles className="h-3 w-3 shrink-0 text-amber-400 mt-0.5 group-hover:scale-110 transition-transform" />
+                                <span className="line-clamp-2 text-fg-3 font-mono text-[11px] leading-tight group-hover:text-fg-1 transition-colors">
+                                  {sInfo.text}
+                                </span>
+                              </div>
+                              {sInfo.evaluatedAt ? (
+                                <div className="text-[10px] text-fg-4 font-mono pl-4.5 flex items-center gap-1">
+                                  <span className="text-amber-400/80 font-semibold">Reviewed:</span>
+                                  <span>{formatTimeWithClock(sInfo.evaluatedAt, now)}</span>
+                                </div>
+                              ) : null}
                             </div>
                           );
                         })()}

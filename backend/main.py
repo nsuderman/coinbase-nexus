@@ -523,6 +523,7 @@ async def api_re_evaluate_position(
 
         pos["spark_rationale"] = json.dumps(full_report_obj)
         pos["spark_conviction"] = conf
+        pos["spark_evaluated_at"] = now_ts
         pos["updated_at"] = now_ts
         upsert_position(pos)
 

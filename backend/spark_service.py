@@ -1142,7 +1142,7 @@ class DGXSparkService:
 
         t0 = time.perf_counter()
         try:
-            async with asyncio.timeout(15.0):
+            async with asyncio.timeout(35.0):
                 res = await self._client.chat.completions.create(
                     model=settings.spark_model,
                     messages=[

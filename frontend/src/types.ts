@@ -105,6 +105,7 @@ export interface Position {
   alpha_score: number;
   spark_conviction: number;
   spark_rationale: string;
+  spark_evaluated_at?: number;
   opened_at: number;
   updated_at: number;
 }

@@ -75,6 +75,13 @@ export const clockTime = (tsSec: number): string =>
     hour12: false,
   });
 
+export const formatTimeWithClock = (tsSec: number, nowMs = Date.now()): string => {
+  if (!tsSec) return '—';
+  const clk = clockTime(tsSec);
+  const ago = timeAgo(tsSec, nowMs);
+  return `${clk} (${ago})`;
+};
+
 /** "BIP-20DEC30-CDE" display helpers */
 export const marketKind = (contractType: string): string =>
   contractType === 'PERP_FUTURE' ? 'Perp' : 'Spot';

@@ -132,6 +132,7 @@ def init_db() -> None:
                 alpha_score REAL NOT NULL DEFAULT 0.0,
                 spark_conviction REAL NOT NULL DEFAULT 0.0,
                 spark_rationale TEXT NOT NULL DEFAULT '',
+                spark_evaluated_at REAL NOT NULL DEFAULT 0.0,
                 opened_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
@@ -240,6 +241,13 @@ def init_db() -> None:
             )
         if get_kv("algo_config") is None:
             set_kv("algo_config", DEFAULT_CONFIG)
+
+        # Migration: ensure positions table has spark_evaluated_at
+        try:
+            _conn.execute("ALTER TABLE positions ADD COLUMN spark_evaluated_at REAL DEFAULT 0.0")
+            _conn.commit()
+        except Exception:
+            pass
 
         # One-time migration: ensure historical CLOSE_* rows include their OPEN_* entry fee in realized_pnl
         if not get_kv("fee_accounting_v2"):
@@ -353,6 +361,7 @@ def list_positions() -> list[dict[str, Any]]:
 
 
 def upsert_position(pos: dict[str, Any]) -> None:
+    pos.setdefault("spark_evaluated_at", 0.0)
     with _lock:
         _conn.execute(
             """
@@ -363,7 +372,7 @@ def upsert_position(pos: dict[str, Any]) -> None:
                 stop_loss, take_profit, high_watermark_price,
                 unrealized_pnl, unrealized_pnl_pct, strategy_id,
                 alpha_score, spark_conviction, spark_rationale,
-                opened_at, updated_at
+                spark_evaluated_at, opened_at, updated_at
             ) VALUES (
                 :id, :product_id, :display_name, :contract_type, :side,
                 :contracts, :contract_size, :base_quantity, :leverage,
@@ -371,7 +380,7 @@ def upsert_position(pos: dict[str, Any]) -> None:
                 :stop_loss, :take_profit, :high_watermark_price,
                 :unrealized_pnl, :unrealized_pnl_pct, :strategy_id,
                 :alpha_score, :spark_conviction, :spark_rationale,
-                :opened_at, :updated_at
+                :spark_evaluated_at, :opened_at, :updated_at
             )
             ON CONFLICT(id) DO UPDATE SET
                 contracts = excluded.contracts,
@@ -387,6 +396,7 @@ def upsert_position(pos: dict[str, Any]) -> None:
                 unrealized_pnl_pct = excluded.unrealized_pnl_pct,
                 spark_conviction = excluded.spark_conviction,
                 spark_rationale = excluded.spark_rationale,
+                spark_evaluated_at = CASE WHEN excluded.spark_evaluated_at > 0 THEN excluded.spark_evaluated_at ELSE positions.spark_evaluated_at END,
                 updated_at = excluded.updated_at
             """,
             pos,

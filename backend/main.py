@@ -505,10 +505,24 @@ async def api_re_evaluate_position(
         conf = float(sup.get("confidence") or 0.0)
         pat = sup.get("pattern_detected", "")
         reason_txt = sup.get("reason", "")
+        now_ts = time.time()
 
-        pos["spark_rationale"] = f"[{verdict} {conf:.0f}% · {pat}]: {reason_txt}"
+        full_report_obj = {
+            "verdict": verdict,
+            "confidence": conf,
+            "pattern": pat,
+            "summary": reason_txt,
+            "orderflow": sup.get("orderflow_analysis", ""),
+            "structure": sup.get("structure_analysis", ""),
+            "risk": sup.get("risk_assessment", ""),
+            "thesis": sup.get("detailed_thesis", reason_txt),
+            "suggested_stop_pct": sup.get("suggested_stop_pct"),
+            "evaluated_at": sup.get("evaluated_at", now_ts),
+        }
+
+        pos["spark_rationale"] = json.dumps(full_report_obj)
         pos["spark_conviction"] = conf
-        pos["updated_at"] = time.time()
+        pos["updated_at"] = now_ts
         upsert_position(pos)
 
         # Broadcast update to UI via websocket

@@ -2674,8 +2674,20 @@ class AlgoTraderEngine:
                         pat = sup.get("pattern_detected", "")
                         reason_txt = sup.get("reason", "")
 
-                        # Persist Spark Supervisor verdict & rationale on position
-                        pos["spark_rationale"] = f"[{verdict} {conf:.0f}% · {pat}]: {reason_txt}"
+                        # Persist full institutional Spark Supervisor report on position
+                        full_report_obj = {
+                            "verdict": verdict,
+                            "confidence": conf,
+                            "pattern": pat,
+                            "summary": reason_txt,
+                            "orderflow": sup.get("orderflow_analysis", ""),
+                            "structure": sup.get("structure_analysis", ""),
+                            "risk": sup.get("risk_assessment", ""),
+                            "thesis": sup.get("detailed_thesis", reason_txt),
+                            "suggested_stop_pct": sup.get("suggested_stop_pct"),
+                            "evaluated_at": sup.get("evaluated_at", now_ts),
+                        }
+                        pos["spark_rationale"] = json.dumps(full_report_obj)
                         pos["spark_conviction"] = conf
                         upsert_position(pos)
 

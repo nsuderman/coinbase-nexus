@@ -1,5 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { Activity, Check, Copy, RefreshCw, ShieldCheck, Sparkles, TrendingDown, TrendingUp, X } from 'lucide-react';
+import {
+  Activity,
+  ArrowRight,
+  Check,
+  Compass,
+  Copy,
+  Layers,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  TrendingUp,
+  Waves,
+} from 'lucide-react';
 import type { Position } from '../../types';
 import { cn } from '../../lib/cn';
 import { formatPct, formatPrice, formatUsd, timeAgo } from '../../lib/format';
@@ -10,6 +23,15 @@ interface Props {
   position: Position | null;
   onClose: () => void;
   onPositionUpdated?: (updated: Position) => void;
+}
+
+interface StructuredReport {
+  summary?: string;
+  orderflow?: string;
+  structure?: string;
+  risk?: string;
+  thesis?: string;
+  suggested_stop_pct?: number | null;
 }
 
 export const SparkDetailModal: React.FC<Props> = ({
@@ -39,27 +61,50 @@ export const SparkDetailModal: React.FC<Props> = ({
 
   const rationale = localPos.spark_rationale || '';
 
-  // Parse structured verdict [VERDICT CONF% · PATTERN]: details
+  // Parse structured report or string
   let verdict = 'HOLD';
   let confidence = localPos.spark_conviction || 85;
   let pattern = 'ACTIVE_MONITORING';
   let detailedNotes = rationale;
+  let report: StructuredReport | null = null;
 
-  const bracketMatch = rationale.match(/^\[([^\]]+)\]:\s*(.*)$/s);
-  if (bracketMatch) {
-    const header = bracketMatch[1];
-    detailedNotes = bracketMatch[2] || rationale;
+  try {
+    if (rationale.startsWith('{')) {
+      const data = JSON.parse(rationale);
+      verdict = String(data.verdict || 'HOLD').toUpperCase();
+      confidence = Number(data.confidence || 85);
+      pattern = String(data.pattern || 'ACTIVE_MONITORING');
+      detailedNotes = data.thesis || data.summary || rationale;
+      report = {
+        summary: data.summary,
+        orderflow: data.orderflow,
+        structure: data.structure,
+        risk: data.risk,
+        thesis: data.thesis,
+        suggested_stop_pct: data.suggested_stop_pct,
+      };
+    }
+  } catch {
+    report = null;
+  }
 
-    const parts = header.split('·').map((s) => s.trim());
-    if (parts.length >= 2) {
-      pattern = parts[1];
-      const vParts = parts[0].split(' ').map((s) => s.trim());
-      verdict = vParts[0];
-      const confNum = parseInt(vParts[1]?.replace('%', '') || '', 10);
-      if (!isNaN(confNum)) confidence = confNum;
-    } else {
-      const vParts = parts[0].split(' ').map((s) => s.trim());
-      verdict = vParts[0];
+  if (!report) {
+    const bracketMatch = rationale.match(/^\[([^\]]+)\]:\s*(.*)$/s);
+    if (bracketMatch) {
+      const header = bracketMatch[1];
+      detailedNotes = bracketMatch[2] || rationale;
+
+      const parts = header.split('·').map((s) => s.trim());
+      if (parts.length >= 2) {
+        pattern = parts[1];
+        const vParts = parts[0].split(' ').map((s) => s.trim());
+        verdict = vParts[0];
+        const confNum = parseInt(vParts[1]?.replace('%', '') || '', 10);
+        if (!isNaN(confNum)) confidence = confNum;
+      } else {
+        const vParts = parts[0].split(' ').map((s) => s.trim());
+        verdict = vParts[0];
+      }
     }
   }
 
@@ -70,7 +115,10 @@ export const SparkDetailModal: React.FC<Props> = ({
       : 0;
 
   const copyNotes = () => {
-    navigator.clipboard.writeText(rationale || detailedNotes);
+    const textToCopy = report
+      ? `[${verdict} ${confidence}% · ${pattern}]\n\nSummary:\n${report.summary || ''}\n\nOrder Flow:\n${report.orderflow || ''}\n\nStructure:\n${report.structure || ''}\n\nRisk Plan:\n${report.risk || ''}\n\nThesis:\n${report.thesis || ''}`
+      : rationale || detailedNotes;
+    navigator.clipboard.writeText(textToCopy);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -141,19 +189,19 @@ export const SparkDetailModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-[3px]" onClick={onClose} />
-      <div className="relative w-full max-w-xl animate-fade-in rounded-xl border border-line bg-panel shadow-pop">
+      <div className="absolute inset-0 bg-black/75 backdrop-blur-[3px]" onClick={onClose} />
+      <div className="relative w-full max-w-2xl max-h-[90vh] flex flex-col animate-fade-in rounded-xl border border-line bg-panel shadow-pop">
         {/* Modal Header */}
-        <header className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
+        <header className="flex items-start justify-between gap-4 border-b border-line px-5 py-4 shrink-0">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-400 shadow-sm">
               <Sparkles className="h-5 w-5 animate-pulse" />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-base font-semibold text-fg">DGX Spark AI Position Analysis</h2>
+                <h2 className="text-base font-semibold text-fg">DGX Spark AI Institutional Supervisor</h2>
                 <Badge tone="accent" className="font-mono text-[10px]">
-                  LIVE SUPERVISOR
+                  QWEN 32B · GB10
                 </Badge>
               </div>
               <p className="mt-0.5 text-xs text-fg-3">
@@ -166,7 +214,8 @@ export const SparkDetailModal: React.FC<Props> = ({
           <CloseButton onClick={onClose} />
         </header>
 
-        <div className="space-y-4 px-5 py-4">
+        {/* Scrollable Content Body */}
+        <div className="space-y-4 px-5 py-4 overflow-y-auto">
           {/* Verdict Banner */}
           <div className={cn('flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3.5', vStyle.bg)}>
             <div className="flex items-center gap-2.5">
@@ -178,38 +227,99 @@ export const SparkDetailModal: React.FC<Props> = ({
             </div>
             <div className="flex items-center gap-3">
               <div className="text-right">
-                <div className="text-2xs uppercase tracking-wider text-fg-4 font-mono">Pattern / Thesis</div>
+                <div className="text-2xs uppercase tracking-wider text-fg-4 font-mono">Pattern / Setup</div>
                 <div className="text-xs font-mono font-medium text-fg-2">{pattern.replace(/_/g, ' ')}</div>
               </div>
               <div className="h-7 w-px bg-line/60" />
               <div className="text-right">
-                <div className="text-2xs uppercase tracking-wider text-fg-4 font-mono">Confidence</div>
+                <div className="text-2xs uppercase tracking-wider text-fg-4 font-mono">Conviction</div>
                 <div className="text-sm font-bold font-mono text-fg">{confidence.toFixed(0)}%</div>
               </div>
             </div>
           </div>
 
-          {/* Full Detailed Output Box */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-2xs font-semibold uppercase tracking-wider text-fg-3 font-mono flex items-center gap-1.5">
-                <Activity className="h-3 w-3 text-amber-400" />
-                Full AI Supervisor Rationale & Order Flow Thesis
-              </span>
-              <button
-                type="button"
-                onClick={copyNotes}
-                className="inline-flex items-center gap-1 text-2xs text-fg-3 hover:text-fg transition-colors"
-                title="Copy full thesis"
-              >
-                {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                <span>{copied ? 'Copied' : 'Copy'}</span>
-              </button>
-            </div>
-            <div className="rounded-lg border border-line bg-bg-2 p-3.5 text-xs text-fg-2 font-mono leading-relaxed select-text shadow-inner">
-              {detailedNotes || 'No notes available yet.'}
-            </div>
+          {/* Quick Copy Row */}
+          <div className="flex items-center justify-between">
+            <span className="text-2xs font-semibold uppercase tracking-wider text-fg-4 font-mono">
+              Quantitative Multi-Factor Inspection
+            </span>
+            <button
+              type="button"
+              onClick={copyNotes}
+              className="inline-flex items-center gap-1 text-2xs text-fg-3 hover:text-fg transition-colors"
+              title="Copy complete institutional analysis to clipboard"
+            >
+              {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+              <span>{copied ? 'Copied' : 'Copy Full Analysis'}</span>
+            </button>
           </div>
+
+          {report ? (
+            /* Multi-Section Institutional Deep Dive */
+            <div className="space-y-3">
+              {/* Executive Summary */}
+              {report.summary && (
+                <div className="rounded-lg border border-primary/25 bg-primary/5 p-3">
+                  <div className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-primary font-mono mb-1">
+                    <Compass className="h-3.5 w-3.5 text-primary" />
+                    Executive Desk Summary
+                  </div>
+                  <p className="text-xs text-fg leading-relaxed font-sans">{report.summary}</p>
+                </div>
+              )}
+
+              {/* Order Flow & Microstructure */}
+              {report.orderflow && (
+                <div className="rounded-lg border border-line bg-bg-2 p-3">
+                  <div className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-cyan-400 font-mono mb-1">
+                    <Waves className="h-3.5 w-3.5 text-cyan-400" />
+                    Order Flow & Tape Aggression
+                  </div>
+                  <p className="text-xs text-fg-2 leading-relaxed font-mono">{report.orderflow}</p>
+                </div>
+              )}
+
+              {/* Market Structure & Trend Momentum */}
+              {report.structure && (
+                <div className="rounded-lg border border-line bg-bg-2 p-3">
+                  <div className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-amber-400 font-mono mb-1">
+                    <TrendingUp className="h-3.5 w-3.5 text-amber-400" />
+                    Price Action & Trend Structure
+                  </div>
+                  <p className="text-xs text-fg-2 leading-relaxed font-mono">{report.structure}</p>
+                </div>
+              )}
+
+              {/* Risk & Invalidation Plan */}
+              {report.risk && (
+                <div className="rounded-lg border border-line bg-bg-2 p-3">
+                  <div className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-rose-400 font-mono mb-1">
+                    <ShieldAlert className="h-3.5 w-3.5 text-rose-400" />
+                    Risk Plan & Invalidation Level
+                  </div>
+                  <p className="text-xs text-fg-2 leading-relaxed font-mono">{report.risk}</p>
+                </div>
+              )}
+
+              {/* Comprehensive Institutional Thesis */}
+              {report.thesis && (
+                <div className="rounded-lg border border-line/80 bg-bg-1/80 p-3.5">
+                  <div className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-fg-3 font-mono mb-1.5">
+                    <Layers className="h-3.5 w-3.5 text-amber-400" />
+                    Full Strategy Rationale
+                  </div>
+                  <p className="text-xs text-fg-1 leading-relaxed font-sans select-text">{report.thesis}</p>
+                </div>
+              )}
+            </div>
+          ) : (
+            /* Fallback Plain Text Box */
+            <div className="space-y-1.5">
+              <div className="rounded-lg border border-line bg-bg-2 p-3.5 text-xs text-fg-2 font-mono leading-relaxed select-text shadow-inner">
+                {detailedNotes || 'No notes available yet.'}
+              </div>
+            </div>
+          )}
 
           {/* Execution & Risk Telemetry Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
@@ -256,13 +366,17 @@ export const SparkDetailModal: React.FC<Props> = ({
             </div>
           </div>
 
-          {error && <div className="rounded-md bg-rose-500/10 border border-rose-500/30 p-2.5 text-xs text-rose-300">{error}</div>}
+          {error && (
+            <div className="rounded-md bg-rose-500/10 border border-rose-500/30 p-2.5 text-xs text-rose-300">
+              {error}
+            </div>
+          )}
         </div>
 
         {/* Modal Footer */}
-        <footer className="flex items-center justify-between border-t border-line px-5 py-3.5 bg-bg-1/40 rounded-b-xl">
+        <footer className="flex items-center justify-between border-t border-line px-5 py-3.5 bg-bg-1/40 rounded-b-xl shrink-0">
           <div className="text-2xs text-fg-4 font-mono">
-            Updated {timeAgo(localPos.updated_at || localPos.opened_at, Date.now() / 1000)}
+            Evaluated {timeAgo(localPos.updated_at || localPos.opened_at, Date.now() / 1000)}
           </div>
           <div className="flex items-center gap-2">
             <Button
@@ -273,7 +387,7 @@ export const SparkDetailModal: React.FC<Props> = ({
               className="inline-flex items-center gap-1.5"
             >
               <RefreshCw className={cn('h-3.5 w-3.5 text-amber-400', reEvaluating && 'animate-spin')} />
-              <span>{reEvaluating ? 'Analyzing...' : 'Re-Evaluate with Spark'}</span>
+              <span>{reEvaluating ? 'Analyzing Orderbook & Tape...' : 'Re-Evaluate with Spark'}</span>
             </Button>
             <Button variant="ghost" size="sm" onClick={onClose}>
               Close

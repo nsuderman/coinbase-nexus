@@ -27,6 +27,30 @@ const bracketProgress = (side: string, entry: number, mark: number, sl: number, 
   };
 };
 
+function parseSparkSummary(raw?: string): { badge: string; text: string } {
+  if (!raw) return { badge: 'Spark AI', text: 'Monitoring live order flow' };
+  try {
+    if (raw.startsWith('{')) {
+      const data = JSON.parse(raw);
+      const v = String(data.verdict || 'HOLD').toUpperCase();
+      const conf = data.confidence ? `${Math.round(data.confidence)}%` : '';
+      const pat = data.pattern ? ` · ${String(data.pattern).replace(/_/g, ' ')}` : '';
+      return {
+        badge: `${v} ${conf}`.trim(),
+        text: `[${v} ${conf}${pat}]: ${data.summary || data.thesis || ''}`,
+      };
+    }
+  } catch {}
+  if (raw.startsWith('[')) {
+    const sp = raw.split(']');
+    return {
+      badge: sp[0].replace('[', ''),
+      text: raw,
+    };
+  }
+  return { badge: 'Spark AI', text: raw };
+}
+
 export const PositionsTable: React.FC<{
   nexus: Nexus;
   compact?: boolean;
@@ -387,24 +411,23 @@ export const PositionsTable: React.FC<{
                                 1.0R Locked · {isMacro ? '0.65%' : '0.85%'} HWM Trail
                               </Badge>
                             )}
-                            {p.spark_rationale && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setSparkModalPos(p);
-                                }}
-                                className="inline-flex cursor-pointer select-none items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-400 border border-amber-500/30 hover:border-amber-400 hover:bg-amber-500/25 transition-all"
-                                title="Click to view full DGX Spark AI analysis & order flow thesis"
-                              >
-                                <Sparkles className="h-2.5 w-2.5 text-amber-400" />
-                                <span>
-                                  {p.spark_rationale.startsWith('[')
-                                    ? p.spark_rationale.split(']')[0].replace('[', '')
-                                    : 'Spark AI'}
-                                </span>
-                              </button>
-                            )}
+                            {p.spark_rationale && (() => {
+                              const sInfo = parseSparkSummary(p.spark_rationale);
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSparkModalPos(p);
+                                  }}
+                                  className="inline-flex cursor-pointer select-none items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-400 border border-amber-500/30 hover:border-amber-400 hover:bg-amber-500/25 transition-all"
+                                  title="Click to view full DGX Spark AI institutional analysis & order flow thesis"
+                                >
+                                  <Sparkles className="h-2.5 w-2.5 text-amber-400" />
+                                  <span>{sInfo.badge}</span>
+                                </button>
+                              );
+                            })()}
                           </div>
                           <div className="text-2xs text-fg-4">
                             {timeAgo(p.opened_at, now)}
@@ -535,19 +558,24 @@ export const PositionsTable: React.FC<{
                             </span>
                           )}
                         </div>
-                        <div
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSparkModalPos(p);
-                          }}
-                          className="mt-1 flex cursor-pointer select-none items-start gap-1.5 rounded bg-bg-2/80 px-2 py-1 text-2xs text-fg-3 border border-line/50 hover:border-amber-500/40 hover:bg-amber-500/5 transition-all group"
-                          title="Click to view full DGX Spark AI analysis & order flow thesis"
-                        >
-                          <Sparkles className="h-3 w-3 shrink-0 text-amber-400 mt-0.5 group-hover:scale-110 transition-transform" />
-                          <span className="line-clamp-2 text-fg-3 font-mono text-[11px] leading-tight group-hover:text-fg-1 transition-colors">
-                            {p.spark_rationale || 'DGX Spark monitoring live order flow'}
-                          </span>
-                        </div>
+                        {(() => {
+                          const sInfo = parseSparkSummary(p.spark_rationale);
+                          return (
+                            <div
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSparkModalPos(p);
+                              }}
+                              className="mt-1 flex cursor-pointer select-none items-start gap-1.5 rounded bg-bg-2/80 px-2 py-1 text-2xs text-fg-3 border border-line/50 hover:border-amber-500/40 hover:bg-amber-500/5 transition-all group"
+                              title="Click to view full DGX Spark AI institutional analysis & thesis"
+                            >
+                              <Sparkles className="h-3 w-3 shrink-0 text-amber-400 mt-0.5 group-hover:scale-110 transition-transform" />
+                              <span className="line-clamp-2 text-fg-3 font-mono text-[11px] leading-tight group-hover:text-fg-1 transition-colors">
+                                {sInfo.text}
+                              </span>
+                            </div>
+                          );
+                        })()}
                       </td>
                     )}
                     <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>

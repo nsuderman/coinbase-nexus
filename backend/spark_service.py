@@ -1084,30 +1084,35 @@ class DGXSparkService:
         }
 
         system_prompt = (
-            "You are the AI Position Supervisor on an institutional Coinbase Derivatives (CDE Perpetuals) trading desk.\n"
+            "You are the Lead Quantitative Portfolio Supervisor on an institutional Coinbase Derivatives (CDE Perpetuals) trading desk.\n"
             "You supervise an active open position to determine whether the trend is intact, stalling, ready for profit-taking, or reversing.\n\n"
             "CORE RULES:\n"
             "1. HOLD:\n"
-            "   - The trend remains healthy and aligned with the trade direction. Let the brackets and trailing stops work. (Default).\n"
+            "   - Trend remains healthy and aligned with the trade direction. Let brackets and trailing stops work. (Default).\n"
             "2. TIGHTEN_STOP:\n"
-            "   - Momentum is stalling, volume is fading near key resistance/support, or price is stalling near TP1. Suggest a tighter protective stop percentage (closer to market price than current stop, suggested_stop_pct between 0.5% and 1.2%) to lock in unrealized gain.\n"
+            "   - Momentum is stalling, volume is fading near key resistance/support, or price is stalling near TP1. Suggest a tighter protective stop percentage (suggested_stop_pct between 0.5% and 1.2%) to lock in unrealized gain.\n"
             "3. TAKE_PROFIT:\n"
-            "   - Price surged into key resistance/support with an exhaustion climax / liquidity spike (RVOL >= 2.0x, extreme RSI, long rejection wick), or unrealized_pnl_pct >= 1.25% with fading tape. Recommend taking profit / scaling out half to bank gains before mean-reversion.\n"
+            "   - Price surged into key resistance/support with an exhaustion climax / liquidity spike (RVOL >= 2.0x, extreme RSI, long rejection wick), or unrealized_pnl_pct >= 1.25% with fading tape. Recommend taking profit / scaling out half.\n"
             "4. CLOSE_EARLY:\n"
-            "   - High-conviction reversal against the position: price lost or reclaimed VWAP on heavy counter-trend volume, a failed breakout, or a double top/bottom reversal wick. Exiting immediately cuts loss at -0.3R to -0.5R instead of taking a full -1.0R loss.\n\n"
+            "   - High-conviction reversal against the position: price lost or reclaimed VWAP on heavy counter-trend volume, a failed breakout, or reversal wick. Cut loss early at -0.3R to -0.5R.\n\n"
+            "Provide a thorough, institutional-grade breakdown across order flow, structure, and risk.\n"
             "Output ONLY a single valid JSON object (no markdown) with this schema:\n"
             "{\n"
             '  "verdict": "HOLD" | "TIGHTEN_STOP" | "TAKE_PROFIT" | "CLOSE_EARLY",\n'
             '  "pattern_detected": "SHORT_NAME_IN_SNAKE_CASE",\n'
-            '  "reason": "One concise quantitative sentence under 25 words naming the key metrics.",\n'
-            '  "suggested_stop_pct": float or null,\n'
-            '  "confidence": 0 to 100\n'
+            '  "confidence": 0 to 100,\n'
+            '  "summary": "Concise 1-sentence punchy summary for the trading table (under 25 words).",\n'
+            '  "orderflow_analysis": "Detailed 1-2 sentences on L2 orderbook imbalance, buyer vs seller tape delta aggression, and liquidity absorption.",\n'
+            '  "structure_analysis": "Detailed 1-2 sentences on price vs VWAP deviation, EMA9/21 alignment, RSI momentum runway, and volume profile.",\n'
+            '  "risk_assessment": "Detailed 1-2 sentences on current stop buffer, structural invalidation price level, and recommended trailing stop action.",\n'
+            '  "detailed_thesis": "Comprehensive 2-3 sentence institutional rationale synthesizing why this position should be held, tightened, banked, or cut.",\n'
+            '  "suggested_stop_pct": float or null\n'
             "}"
         )
 
         t0 = time.perf_counter()
         try:
-            async with asyncio.timeout(10.0):
+            async with asyncio.timeout(15.0):
                 res = await self._client.chat.completions.create(
                     model=settings.spark_model,
                     messages=[
@@ -1115,7 +1120,7 @@ class DGXSparkService:
                         {"role": "user", "content": json.dumps(payload)},
                     ],
                     temperature=0.1,
-                    max_tokens=160,
+                    max_tokens=650,
                     extra_body=NO_THINKING,
                     response_format={"type": "json_object"},
                 )
@@ -1124,10 +1129,16 @@ class DGXSparkService:
             verdict = str(parsed.get("verdict") or "HOLD").upper()
             if verdict not in ("HOLD", "TIGHTEN_STOP", "TAKE_PROFIT", "CLOSE_EARLY"):
                 verdict = "HOLD"
+            summary_txt = str(parsed.get("summary") or parsed.get("reason") or "Supervised by DGX Spark")
             result = {
                 "verdict": verdict,
                 "pattern_detected": str(parsed.get("pattern_detected") or "UNSPECIFIED"),
-                "reason": str(parsed.get("reason") or "Supervised by DGX Spark"),
+                "reason": summary_txt,
+                "summary": summary_txt,
+                "orderflow_analysis": str(parsed.get("orderflow_analysis") or ""),
+                "structure_analysis": str(parsed.get("structure_analysis") or ""),
+                "risk_assessment": str(parsed.get("risk_assessment") or ""),
+                "detailed_thesis": str(parsed.get("detailed_thesis") or summary_txt),
                 "suggested_stop_pct": float(parsed["suggested_stop_pct"]) if isinstance(parsed.get("suggested_stop_pct"), (int, float)) else None,
                 "confidence": float(parsed.get("confidence") or 75.0),
                 "evaluated_at": time.time(),
@@ -1139,6 +1150,11 @@ class DGXSparkService:
                 "verdict": "HOLD",
                 "pattern_detected": "FALLBACK_HOLD",
                 "reason": f"Spark Supervisor fallback ({exc}); mechanical brackets active",
+                "summary": f"Spark Supervisor fallback ({exc}); mechanical brackets active",
+                "orderflow_analysis": "Order flow data buffered; awaiting next tick cluster.",
+                "structure_analysis": "Mechanical brackets and trailing stop guardian active.",
+                "risk_assessment": f"Current stop maintained at ${current_sl:,.2f}.",
+                "detailed_thesis": f"Spark supervisor encountered a transient timeout ({exc}); position remains protected by hard mechanical risk stops.",
                 "suggested_stop_pct": None,
                 "confidence": 50.0,
                 "evaluated_at": time.time(),

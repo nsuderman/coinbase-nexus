@@ -66,6 +66,7 @@ class AlgoTraderEngine:
         saved_measures = get_kv("live_cfm_margin_measures") or {}
         self.live_intraday_measure: dict[str, Any] = dict(saved_measures.get("intraday") or {})
         self.live_overnight_measure: dict[str, Any] = dict(saved_measures.get("overnight") or {})
+        self._last_supervisor_ts_by_pid: dict[str, float] = {}
         self.last_cycle_report: dict[str, Any] | None = None
         self._broadcaster: Callable[[dict[str, Any]], Any] | None = None
         self._lock = asyncio.Lock()
@@ -2588,6 +2589,55 @@ class AlgoTraderEngine:
                             report["executed"] += 1
 
                 hold_age_s = now_ts - float(pos.get("opened_at") or 0.0)
+
+                # DGX Spark AI Position Supervisor (evaluates open positions after 120s to detect momentum stalls/reversals)
+                if (
+                    self.config.get("spark_gate_enabled", True)
+                    and hold_age_s >= 120.0
+                    and pos.get("strategy_id") != "MANUAL_DESK"
+                    and (now_ts - self._last_supervisor_ts_by_pid.get(pos["product_id"], 0.0) >= 90.0)
+                ):
+                    self._last_supervisor_ts_by_pid[pos["product_id"]] = now_ts
+                    try:
+                        sup = await spark_service.supervisor_review(pos)
+                        verdict = str(sup.get("verdict") or "HOLD").upper()
+                        conf = float(sup.get("confidence") or 0.0)
+                        if verdict == "CLOSE_EARLY" and conf >= 75.0:
+                            logger.info(
+                                "[DGX Spark Supervisor CLOSE_EARLY] %s %s (%s%% conf): %s",
+                                pos["side"], pos["product_id"], conf, sup.get("reason", "")
+                            )
+                            await self.close_position(
+                                pos["id"],
+                                reason=f"DGX Spark Supervisor Early Exit ({sup.get('pattern_detected')}: {sup.get('reason')})",
+                            )
+                            report["exits"] += 1
+                            continue
+                        elif verdict == "TIGHTEN_STOP" and conf >= 70.0 and sup.get("suggested_stop_pct"):
+                            tight_pct = float(sup["suggested_stop_pct"]) / 100.0
+                            cur_p = float(market_hub.tickers.get(pos["product_id"], {}).get("price") or pos.get("current_price") or 0.0)
+                            if cur_p > 0 and 0.005 <= tight_pct <= 0.020:
+                                if pos["side"] == "LONG":
+                                    cand_sl = round(cur_p * (1.0 - tight_pct), 6)
+                                    if cand_sl > float(pos["stop_loss"]):
+                                        pos["stop_loss"] = cand_sl
+                                        upsert_position(pos)
+                                        logger.info(
+                                            "[DGX Spark Supervisor TIGHTEN_STOP] %s %s stop tightened to %s (%s%% conf): %s",
+                                            pos["side"], pos["product_id"], cand_sl, conf, sup.get("reason", "")
+                                        )
+                                else:
+                                    cand_sl = round(cur_p * (1.0 + tight_pct), 6)
+                                    if cand_sl < float(pos["stop_loss"]):
+                                        pos["stop_loss"] = cand_sl
+                                        upsert_position(pos)
+                                        logger.info(
+                                            "[DGX Spark Supervisor TIGHTEN_STOP] %s %s stop tightened to %s (%s%% conf): %s",
+                                            pos["side"], pos["product_id"], cand_sl, conf, sup.get("reason", "")
+                                        )
+                    except Exception as s_exc:
+                        logger.debug("Supervisor check on %s failed: %s", pos["product_id"], s_exc)
+
                 if hold_age_s < min_hold_sec:
                     continue
                 # Never auto-close user-opened or manual positions on HMM/Alpha flips
@@ -3208,9 +3258,37 @@ class AlgoTraderEngine:
                 )
                 if exec_strat_id == "CHOP_RANGE_SCALP" and (chop_scalp_open_count >= 2 or len(open_by_pid) >= max(1, max_pos - 1)):
                     continue
+
+                # Pre-Flight AI Gatekeeper Review (DGX Spark)
+                custom_sl_pct: float | None = None
+                if self.config.get("spark_gate_enabled", True):
+                    gate_eval = await spark_service.gatekeeper_review(cand)
+                    dec = gate_eval.get("decision", "APPROVE")
+                    conf = float(gate_eval.get("confidence") or 0.0)
+                    if dec == "VETO":
+                        logger.info(
+                            "[DGX Spark Gatekeeper VETO] %s %s blocked (%s%% conf): %s",
+                            c_side, pid, conf, gate_eval.get("reason", "")
+                        )
+                        status_by_pid[pid] = "SPARK_VETO"
+                        self.last_closed_by_pid[pid] = now_ts + 900.0  # 15m cooldown on vetoed setups
+                        continue
+                    elif dec == "ADJUST_STOP" and gate_eval.get("suggested_stop_pct"):
+                        custom_sl_pct = min(2.20, max(0.85, float(gate_eval["suggested_stop_pct"])))
+                        logger.info(
+                            "[DGX Spark Gatekeeper ADJUST_STOP] %s %s calibrated stop to %.2f%% (%s%% conf): %s",
+                            c_side, pid, custom_sl_pct, conf, gate_eval.get("reason", "")
+                        )
+                    else:
+                        logger.info(
+                            "[DGX Spark Gatekeeper APPROVE] %s %s approved (%s%% conf, %s): %s",
+                            c_side, pid, conf, gate_eval.get("pattern_detected", ""), gate_eval.get("reason", "")
+                        )
+
                 new_pos = await self.open_position(
                     product_id=pid,
                     side=c_side,
+                    stop_loss_pct=custom_sl_pct,
                     strategy_id=exec_strat_id,
                     rationale=cand["quant_summary"],
                     spark_conviction=cand["conviction_abs"],

@@ -83,6 +83,8 @@ class DGXSparkService:
         self._ws_broadcaster: Callable[[dict[str, Any]], Any] | None = None
         self.overnight_derisk_decision: dict[str, Any] | None = None
         self._last_overnight_eval_ts: float = 0.0
+        self.latest_gatekeeper: dict[str, dict[str, Any]] = {}
+        self.latest_supervisor: dict[str, dict[str, Any]] = {}
 
     def set_broadcaster(self, fn: Callable[[dict[str, Any]], Any]) -> None:
         self._ws_broadcaster = fn
@@ -907,6 +909,226 @@ class DGXSparkService:
             }
         )
         return assistant_msg
+
+    async def gatekeeper_review(
+        self, candidate: dict[str, Any], chart_context: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Pre-entry AI Gatekeeper powered by DGX Spark (Qwen on NVIDIA GB10).
+        Evaluates candidate setup right before order submission to stop entries into toxic setups:
+        counter-trend surges, falling knives, and exhaustion chases at extremes.
+        """
+        pid = str(candidate.get("product_id") or "")
+        side = str(candidate.get("recommended_side") or candidate.get("side") or "LONG").upper()
+        conv = float(candidate.get("conviction_abs") or candidate.get("conviction") or 0.0)
+        snap = quant_engine.snapshots.get(pid, {})
+
+        ctx = chart_context or {}
+        price = float(ctx.get("price") or candidate.get("price") or snap.get("price") or 0.0)
+        vwap = float(ctx.get("vwap") or snap.get("vwap") or snap.get("bb_mid") or price)
+        ema9 = float(ctx.get("ema9_15m") or snap.get("ema9") or snap.get("bb_mid") or price)
+        ema21 = float(ctx.get("ema21_15m") or snap.get("ema21") or snap.get("bb_mid") or price)
+        rsi = float(ctx.get("rsi_14") or snap.get("rsi_14") or 50.0)
+        rvol = float(ctx.get("relative_volume") or snap.get("relative_volume") or snap.get("rvol") or 1.0)
+        z_score = float(ctx.get("z_score") or snap.get("z_score") or 0.0)
+        obi = float(ctx.get("obi_pct") or snap.get("obi_pct") or 0.0)
+        tape = float(ctx.get("tape_delta_pct") or snap.get("tape_delta_pct") or 0.0)
+        regime = str(ctx.get("macro_hmm") or snap.get("hmm_state") or quant_engine.market_regime_summary.get("hmm_regime", "CHOP"))
+        strat = str(candidate.get("dominant_strategy") or candidate.get("strategy") or "VOL_BREAKOUT_PERP")
+
+        payload = {
+            "product_id": pid,
+            "side": side,
+            "price": price,
+            "scanner_conviction": conv,
+            "strategy": strat,
+            "market_regime": regime,
+            "vwap": vwap,
+            "price_vs_vwap_pct": round(((price - vwap) / vwap * 100.0) if vwap > 0 else 0.0, 2),
+            "ema9_15m": ema9,
+            "ema21_15m": ema21,
+            "rsi_14": rsi,
+            "rvol": rvol,
+            "z_score": z_score,
+            "orderbook_imbalance_pct": obi,
+            "tape_delta_pct": tape,
+            "is_vcp": bool(snap.get("is_vcp")) or "VCP" in strat,
+        }
+
+        system_prompt = (
+            "You are the pre-entry AI Gatekeeper on an institutional Coinbase Derivatives (CDE Perpetuals) trading desk.\n"
+            "A quantitative scanner has selected a candidate trade. You inspect the multi-timeframe chart, VWAP alignment, EMA9 pullback structure, and order book before the order is placed on Coinbase.\n\n"
+            "YOUR MISSION: Protect the account from toxic entries: counter-trend squeezes, falling knives, and exhaustion chases at the extremes.\n\n"
+            "CORE RULES:\n"
+            "1. SHORT:\n"
+            "   - Favorable in BEAR or NEUTRAL regimes. Wants downward momentum: price below VWAP & EMA9, failure/rejection at resistance, or a breakdown.\n"
+            "   - APPROVE when price is below VWAP & EMA9 with negative tape/OBI and reasonable extension.\n"
+            "   - VETO a short into a counter-trend surge: consecutive strong green candles, price reclaiming VWAP, long lower wicks, or an oversold capitulation bounce.\n"
+            "2. LONG:\n"
+            "   - Favorable in BULL or NEUTRAL regimes. Wants upward momentum: price above VWAP & EMA9, higher lows, a clean breakout or an EMA9/VWAP bounce.\n"
+            "   - APPROVE when price is above VWAP & EMA9 with positive tape/OBI.\n"
+            "   - VETO a long into a cascade: consecutive heavy red candles, price losing VWAP, long upper wicks, or a falling knife.\n"
+            "3. EXTENSION:\n"
+            "   - If price is already over-extended from VWAP (>2.2% dev) on fading relative volume, VETO to avoid buying tops or shorting bottoms.\n"
+            "4. ADJUST_STOP:\n"
+            "   - If setup is good but the proposed stop sits inside market noise or swing wicks, suggest a better structural invalidation stop level (suggested_stop_pct between 0.8% and 2.2%).\n\n"
+            "Output ONLY a single valid JSON object (no markdown) with this schema:\n"
+            "{\n"
+            '  "decision": "APPROVE" | "VETO" | "ADJUST_STOP",\n'
+            '  "pattern_detected": "SHORT_NAME_IN_SNAKE_CASE",\n'
+            '  "reason": "One concise quantitative sentence under 25 words naming the key metrics.",\n'
+            '  "suggested_stop_pct": float or null,\n'
+            '  "confidence": 0 to 100\n'
+            "}"
+        )
+
+        t0 = time.perf_counter()
+        try:
+            async with asyncio.timeout(10.0):
+                res = await self._client.chat.completions.create(
+                    model=settings.spark_model,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": json.dumps(payload)},
+                    ],
+                    temperature=0.1,
+                    max_tokens=160,
+                    extra_body=NO_THINKING,
+                    response_format={"type": "json_object"},
+                )
+            text = (res.choices[0].message.content or "").strip()
+            parsed = json.loads(text)
+            dec = str(parsed.get("decision") or "APPROVE").upper()
+            if dec not in ("APPROVE", "VETO", "ADJUST_STOP"):
+                dec = "APPROVE"
+            result = {
+                "decision": dec,
+                "pattern_detected": str(parsed.get("pattern_detected") or "UNSPECIFIED"),
+                "reason": str(parsed.get("reason") or "Evaluated by DGX Spark Gatekeeper"),
+                "suggested_stop_pct": float(parsed["suggested_stop_pct"]) if isinstance(parsed.get("suggested_stop_pct"), (int, float)) else None,
+                "confidence": float(parsed.get("confidence") or 80.0),
+                "evaluated_at": time.time(),
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+            }
+        except Exception as exc:
+            logger.warning("[DGX Spark Gatekeeper fallback] %s: %s (defaulting to APPROVE)", pid, exc)
+            result = {
+                "decision": "APPROVE",
+                "pattern_detected": "FALLBACK_PASS",
+                "reason": f"Spark Gatekeeper fallback ({exc}); mechanical setup passed",
+                "suggested_stop_pct": None,
+                "confidence": 60.0,
+                "evaluated_at": time.time(),
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+        self.latest_gatekeeper[pid] = result
+        return result
+
+    async def supervisor_review(
+        self, position: dict[str, Any], chart_context: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Active Position Supervisor powered by DGX Spark (Qwen on NVIDIA GB10).
+        Evaluates open positions periodically to detect early momentum stalls, exhaustion wicks,
+        tighten trailing stops dynamically, and close positions before full stop-out.
+        """
+        pid = str(position.get("product_id") or "")
+        side = str(position.get("side") or "LONG").upper()
+        entry = float(position.get("entry_price") or 0.0)
+        snap = quant_engine.snapshots.get(pid, {})
+
+        ctx = chart_context or {}
+        price = float(ctx.get("price") or snap.get("price") or entry)
+        unrealized_pnl_pct = round(((price - entry) / entry * 100.0) if side == "LONG" else ((entry - price) / entry * 100.0), 2) if entry > 0 else 0.0
+        now_ts = time.time()
+        opened_at = float(position.get("opened_at") or now_ts)
+        minutes_in_trade = round((now_ts - opened_at) / 60.0, 1)
+        vwap = float(ctx.get("vwap") or snap.get("vwap") or snap.get("bb_mid") or price)
+        ema9 = float(ctx.get("ema9_15m") or snap.get("ema9") or snap.get("bb_mid") or price)
+        rsi = float(ctx.get("rsi_14") or snap.get("rsi_14") or 50.0)
+        obi = float(ctx.get("obi_pct") or snap.get("obi_pct") or 0.0)
+        tape = float(ctx.get("tape_delta_pct") or snap.get("tape_delta_pct") or 0.0)
+        current_sl = float(position.get("stop_loss") or 0.0)
+        current_sl_dist_pct = round(abs(price - current_sl) / price * 100.0, 2) if (price > 0 and current_sl > 0) else 1.65
+
+        payload = {
+            "product_id": pid,
+            "side": side,
+            "entry_price": entry,
+            "current_price": price,
+            "unrealized_pnl_pct": unrealized_pnl_pct,
+            "minutes_in_trade": minutes_in_trade,
+            "vwap": vwap,
+            "price_vs_vwap_pct": round(((price - vwap) / vwap * 100.0) if vwap > 0 else 0.0, 2),
+            "ema9_15m": ema9,
+            "rsi_14": rsi,
+            "current_stop_loss": current_sl,
+            "current_stop_dist_pct": current_sl_dist_pct,
+            "orderbook_imbalance_pct": obi,
+            "tape_delta_pct": tape,
+        }
+
+        system_prompt = (
+            "You are the AI Position Supervisor on an institutional Coinbase Derivatives (CDE Perpetuals) trading desk.\n"
+            "You supervise an active open position to determine whether the trend is intact, stalling, or reversing.\n\n"
+            "CORE RULES:\n"
+            "1. HOLD:\n"
+            "   - The trend remains healthy and aligned with the trade direction. Let the brackets and trailing stops work. (Default).\n"
+            "2. TIGHTEN_STOP:\n"
+            "   - Momentum is stalling, volume is fading near key resistance/support, or price is stalling near TP1. Suggest a tighter protective stop percentage (closer to market price than current stop, suggested_stop_pct between 0.5% and 1.2%) to lock in unrealized gain.\n"
+            "3. CLOSE_EARLY:\n"
+            "   - High-conviction reversal against the position: price lost or reclaimed VWAP on heavy counter-trend volume, a failed breakout, or a double top/bottom reversal wick. Exiting immediately cuts loss at -0.3R to -0.5R instead of taking a full -1.0R loss.\n\n"
+            "Output ONLY a single valid JSON object (no markdown) with this schema:\n"
+            "{\n"
+            '  "verdict": "HOLD" | "TIGHTEN_STOP" | "CLOSE_EARLY",\n'
+            '  "pattern_detected": "SHORT_NAME_IN_SNAKE_CASE",\n'
+            '  "reason": "One concise quantitative sentence under 25 words naming the key metrics.",\n'
+            '  "suggested_stop_pct": float or null,\n'
+            '  "confidence": 0 to 100\n'
+            "}"
+        )
+
+        t0 = time.perf_counter()
+        try:
+            async with asyncio.timeout(10.0):
+                res = await self._client.chat.completions.create(
+                    model=settings.spark_model,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": json.dumps(payload)},
+                    ],
+                    temperature=0.1,
+                    max_tokens=160,
+                    extra_body=NO_THINKING,
+                    response_format={"type": "json_object"},
+                )
+            text = (res.choices[0].message.content or "").strip()
+            parsed = json.loads(text)
+            verdict = str(parsed.get("verdict") or "HOLD").upper()
+            if verdict not in ("HOLD", "TIGHTEN_STOP", "CLOSE_EARLY"):
+                verdict = "HOLD"
+            result = {
+                "verdict": verdict,
+                "pattern_detected": str(parsed.get("pattern_detected") or "UNSPECIFIED"),
+                "reason": str(parsed.get("reason") or "Supervised by DGX Spark"),
+                "suggested_stop_pct": float(parsed["suggested_stop_pct"]) if isinstance(parsed.get("suggested_stop_pct"), (int, float)) else None,
+                "confidence": float(parsed.get("confidence") or 75.0),
+                "evaluated_at": time.time(),
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+            }
+        except Exception as exc:
+            logger.warning("[DGX Spark Supervisor fallback] %s: %s (defaulting to HOLD)", pid, exc)
+            result = {
+                "verdict": "HOLD",
+                "pattern_detected": "FALLBACK_HOLD",
+                "reason": f"Spark Supervisor fallback ({exc}); mechanical brackets active",
+                "suggested_stop_pct": None,
+                "confidence": 50.0,
+                "evaluated_at": time.time(),
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+        self.latest_supervisor[pid] = result
+        return result
 
 
 spark_service = DGXSparkService()

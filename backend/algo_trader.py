@@ -16,6 +16,7 @@ from backend.db import (
     agent_cycle_stats,
     delete_position,
     get_champions_cup_telemetry,
+    get_desk_recent_form,
     get_equity_history,
     get_kv,
     get_performance_analytics,
@@ -32,6 +33,12 @@ from backend.db import (
 )
 from backend.quant_engine import quant_engine
 from backend.spark_service import spark_service
+from backend.telegram_alerts import (
+    notify_gatekeeper_veto,
+    notify_supervisor_action,
+    notify_trade_closed,
+    notify_trade_opened,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -968,6 +975,8 @@ class AlgoTraderEngine:
             }
             insert_trade(trade_rec)
             self.last_trade_ts = now
+            if venue == "COINBASE_LIVE":
+                notify_trade_opened(trade_rec)
 
             ev = self._log_event(
                 "EXECUTION",
@@ -1152,6 +1161,8 @@ class AlgoTraderEngine:
             }
             insert_trade(trade_rec)
             self.last_trade_ts = now
+            if venue == "COINBASE_LIVE":
+                notify_trade_opened(trade_rec)
 
             ev = self._log_event(
                 "EXECUTION",
@@ -1377,6 +1388,8 @@ class AlgoTraderEngine:
             }
             insert_trade(trade_rec)
             self.last_trade_ts = now
+            if venue == "COINBASE_LIVE":
+                asyncio.create_task(self._run_trade_autopsy_and_alert(trade_rec, pos))
             if "Front-Loaded Loser Cut" in reason:
                 self.last_squeeze_ts_by_side[side] = now
                 set_kv("last_squeeze_ts_by_side", self.last_squeeze_ts_by_side)
@@ -1418,6 +1431,20 @@ class AlgoTraderEngine:
                 }
             )
             return trade_rec
+
+    async def _run_trade_autopsy_and_alert(
+        self, trade_rec: dict[str, Any], pos: dict[str, Any]
+    ) -> None:
+        """Run post-mortem autopsy with DGX Spark and dispatch Telegram alert."""
+        autopsy = None
+        try:
+            autopsy = await spark_service.generate_trade_autopsy(trade_rec, pos)
+        except Exception as exc:
+            logger.debug("Autopsy task failed: %s", exc)
+        try:
+            notify_trade_closed(trade_rec, autopsy)
+        except Exception as exc:
+            logger.debug("Trade closed notification failed: %s", exc)
 
     async def scale_out_position(
         self,
@@ -1559,6 +1586,8 @@ class AlgoTraderEngine:
             }
             insert_trade(trade_rec)
             self.last_trade_ts = now
+            if venue == "COINBASE_LIVE":
+                asyncio.create_task(self._run_trade_autopsy_and_alert(trade_rec, pos))
             if "Front-Loaded Loser Cut" in reason:
                 self.last_squeeze_ts_by_side[side] = now
                 set_kv("last_squeeze_ts_by_side", self.last_squeeze_ts_by_side)
@@ -1707,6 +1736,8 @@ class AlgoTraderEngine:
             }
             insert_trade(trade_rec)
             self.last_trade_ts = now
+            if venue == "COINBASE_LIVE":
+                asyncio.create_task(self._run_trade_autopsy_and_alert(trade_rec, pos))
             if "Front-Loaded Loser Cut" in reason:
                 self.last_squeeze_ts_by_side[side] = now
                 set_kv("last_squeeze_ts_by_side", self.last_squeeze_ts_by_side)
@@ -2491,6 +2522,43 @@ class AlgoTraderEngine:
         min_hold_sec = float(self.config.get("min_hold_sec") or 1800.0)
         cooldown_sec = float(self.config.get("symbol_cooldown_sec") or 900.0)
 
+        # CFM Overnight Margin Guardian Check (runs between 15:25 and 15:45 CT ahead of 16:00 CT margin hike)
+        from zoneinfo import ZoneInfo
+        from datetime import datetime
+        ct_dt = datetime.now(ZoneInfo("America/Chicago"))
+        if (
+            self.config.get("trading_mode") == "LIVE"
+            and 15 <= ct_dt.hour < 16
+            and 25 <= ct_dt.minute <= 45
+            and positions
+            and (now_ts - getattr(self, "_last_ov_guardian_ts", 0.0) >= 300.0)
+        ):
+            self._last_ov_guardian_ts = now_ts
+            port_ov = get_kv("portfolio") or {}
+            total_cash = float(port_ov.get("cash_balance") or 0.0)
+            proj_ov_margin = sum(float(p.get("margin_used_usd") or 0.0) * 2.2 for p in positions)
+            ov_risk = await spark_service.evaluate_overnight_margin(positions, total_cash, proj_ov_margin)
+            if ov_risk.get("action") in ("TRIM_50", "CLOSE"):
+                tgt_pid = ov_risk.get("target_product_id")
+                tgt_pos = next((p for p in positions if p["product_id"] == tgt_pid), None)
+                if tgt_pos:
+                    logger.info(
+                        "[CFM Overnight Margin Guardian] %s %s: %s",
+                        ov_risk["action"], tgt_pid, ov_risk.get("reason", "")
+                    )
+                    if ov_risk["action"] == "CLOSE":
+                        await self.close_position(
+                            tgt_pos["id"],
+                            reason=f"CFM Overnight Margin Guardian ({ov_risk.get('reason')})",
+                        )
+                        report["exits"] += 1
+                    else:
+                        await self.scale_out_position(
+                            tgt_pos["id"],
+                            fraction=0.50,
+                            reason=f"CFM Overnight Margin Guardian ({ov_risk.get('reason')})",
+                        )
+
         # 1. Check open positions for quantitative signal reversal, HMM regime flip, or sideways zombie chop
         #    Require minimum hold duration (default 5m) and strong opposing conviction
         #    so AI and mean-reversion trades aren't whipsawed out for taker fees seconds after entry.
@@ -2607,12 +2675,25 @@ class AlgoTraderEngine:
                                 "[DGX Spark Supervisor CLOSE_EARLY] %s %s (%s%% conf): %s",
                                 pos["side"], pos["product_id"], conf, sup.get("reason", "")
                             )
+                            notify_supervisor_action(pos["product_id"], pos["side"], sup)
                             await self.close_position(
                                 pos["id"],
                                 reason=f"DGX Spark Supervisor Early Exit ({sup.get('pattern_detected')}: {sup.get('reason')})",
                             )
                             report["exits"] += 1
                             continue
+                        elif verdict in ("TAKE_PROFIT", "SCALE_OUT_HALF") and conf >= 70.0:
+                            cur_pnl = float(pos.get("unrealized_pnl_pct") or 0.0)
+                            if cur_pnl >= 0.40 and pos["id"] not in self._tp1_banked_ids:
+                                scaled = await self.scale_out_position(
+                                    pos["id"],
+                                    fraction=0.50,
+                                    reason=f"DGX Spark Supervisor Profit Scale-Out ({sup.get('pattern_detected')}: {sup.get('reason')})",
+                                )
+                                if scaled:
+                                    notify_supervisor_action(pos["product_id"], pos["side"], sup)
+                                    report["executed"] += 1
+                                    continue
                         elif verdict == "TIGHTEN_STOP" and conf >= 70.0 and sup.get("suggested_stop_pct"):
                             tight_pct = float(sup["suggested_stop_pct"]) / 100.0
                             cur_p = float(market_hub.tickers.get(pos["product_id"], {}).get("price") or pos.get("current_price") or 0.0)
@@ -2622,6 +2703,7 @@ class AlgoTraderEngine:
                                     if cand_sl > float(pos["stop_loss"]):
                                         pos["stop_loss"] = cand_sl
                                         upsert_position(pos)
+                                        notify_supervisor_action(pos["product_id"], pos["side"], sup)
                                         logger.info(
                                             "[DGX Spark Supervisor TIGHTEN_STOP] %s %s stop tightened to %s (%s%% conf): %s",
                                             pos["side"], pos["product_id"], cand_sl, conf, sup.get("reason", "")
@@ -2631,6 +2713,7 @@ class AlgoTraderEngine:
                                     if cand_sl < float(pos["stop_loss"]):
                                         pos["stop_loss"] = cand_sl
                                         upsert_position(pos)
+                                        notify_supervisor_action(pos["product_id"], pos["side"], sup)
                                         logger.info(
                                             "[DGX Spark Supervisor TIGHTEN_STOP] %s %s stop tightened to %s (%s%% conf): %s",
                                             pos["side"], pos["product_id"], cand_sl, conf, sup.get("reason", "")
@@ -3262,7 +3345,11 @@ class AlgoTraderEngine:
                 # Pre-Flight AI Gatekeeper Review (DGX Spark)
                 custom_sl_pct: float | None = None
                 if self.config.get("spark_gate_enabled", True):
-                    gate_eval = await spark_service.gatekeeper_review(cand)
+                    gate_eval = await spark_service.gatekeeper_review(
+                        cand,
+                        open_positions=positions,
+                        desk_recent_form=get_desk_recent_form(),
+                    )
                     dec = gate_eval.get("decision", "APPROVE")
                     conf = float(gate_eval.get("confidence") or 0.0)
                     if dec == "VETO":
@@ -3272,6 +3359,7 @@ class AlgoTraderEngine:
                         )
                         status_by_pid[pid] = "SPARK_VETO"
                         self.last_closed_by_pid[pid] = now_ts + 900.0  # 15m cooldown on vetoed setups
+                        notify_gatekeeper_veto(pid, c_side, gate_eval)
                         continue
                     elif dec == "ADJUST_STOP" and gate_eval.get("suggested_stop_pct"):
                         custom_sl_pct = min(2.20, max(0.85, float(gate_eval["suggested_stop_pct"])))

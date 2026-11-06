@@ -189,6 +189,20 @@ def init_db() -> None:
                 btc_price REAL NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS trade_autopsies (
+                trade_id TEXT PRIMARY KEY,
+                product_id TEXT NOT NULL,
+                side TEXT NOT NULL,
+                realized_pnl REAL NOT NULL,
+                realized_pnl_pct REAL NOT NULL,
+                holding_sec REAL NOT NULL,
+                grade TEXT NOT NULL,
+                verdict TEXT NOT NULL,
+                lessons TEXT NOT NULL,
+                full_analysis_json TEXT NOT NULL,
+                created_at REAL NOT NULL
+            );
+
             -- One row per autonomous agent run (decision funnel + outcome)
             CREATE TABLE IF NOT EXISTS agent_cycles (
                 cycle INTEGER PRIMARY KEY,
@@ -1024,6 +1038,81 @@ def reset_paper_account(initial_capital: float = 10000.0) -> dict[str, Any]:
         )
         _conn.commit()
     return fresh_portfolio
+
+
+def insert_trade_autopsy(autopsy: dict[str, Any]) -> None:
+    with _lock:
+        _conn.execute(
+            """
+            INSERT OR REPLACE INTO trade_autopsies (
+                trade_id, product_id, side, realized_pnl, realized_pnl_pct,
+                holding_sec, grade, verdict, lessons, full_analysis_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                autopsy["trade_id"],
+                autopsy["product_id"],
+                autopsy["side"],
+                float(autopsy.get("realized_pnl") or 0.0),
+                float(autopsy.get("realized_pnl_pct") or 0.0),
+                float(autopsy.get("holding_sec") or 0.0),
+                str(autopsy.get("grade") or "B"),
+                str(autopsy.get("verdict") or "NEUTRAL"),
+                str(autopsy.get("lessons") or ""),
+                json.dumps(autopsy),
+                float(autopsy.get("created_at") or time.time()),
+            ),
+        )
+        _conn.commit()
+
+
+def get_recent_autopsies(limit: int = 10) -> list[dict[str, Any]]:
+    with _lock:
+        cursor = _conn.execute(
+            "SELECT full_analysis_json FROM trade_autopsies ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        )
+        rows = cursor.fetchall()
+        return [json.loads(r[0]) for r in rows if r[0]]
+
+
+def get_desk_recent_form(limit: int = 8) -> dict[str, Any]:
+    """Calculate the desk recent form over the last N closed trades."""
+    with _lock:
+        cursor = _conn.execute(
+            "SELECT realized_pnl, realized_pnl_pct, created_at FROM trades WHERE action LIKE 'CLOSE_%' ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        )
+        rows = cursor.fetchall()
+
+    if not rows:
+        return {"mode": "NORMAL", "consecutive_losses": 0, "win_rate_pct": 50.0, "recent_pnl": 0.0, "sample_size": 0}
+
+    pnls = [float(r[0] or 0.0) for r in rows]
+    wins = sum(1 for p in pnls if p > 0)
+    win_rate = (wins / len(pnls) * 100.0) if pnls else 50.0
+
+    consecutive_losses = 0
+    for p in pnls:
+        if p <= 0:
+            consecutive_losses += 1
+        else:
+            break
+
+    if consecutive_losses >= 2 or win_rate < 35.0:
+        mode = "CAUTIOUS"
+    elif win_rate >= 65.0 and len(pnls) >= 4:
+        mode = "GOOD_RUN"
+    else:
+        mode = "NORMAL"
+
+    return {
+        "mode": mode,
+        "consecutive_losses": consecutive_losses,
+        "win_rate_pct": round(win_rate, 1),
+        "recent_pnl": round(sum(pnls), 2),
+        "sample_size": len(pnls),
+    }
 
 
 init_db()

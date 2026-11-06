@@ -911,7 +911,11 @@ class DGXSparkService:
         return assistant_msg
 
     async def gatekeeper_review(
-        self, candidate: dict[str, Any], chart_context: dict[str, Any] | None = None
+        self,
+        candidate: dict[str, Any],
+        chart_context: dict[str, Any] | None = None,
+        open_positions: list[dict[str, Any]] | None = None,
+        desk_recent_form: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Pre-entry AI Gatekeeper powered by DGX Spark (Qwen on NVIDIA GB10).
         Evaluates candidate setup right before order submission to stop entries into toxic setups:
@@ -935,6 +939,11 @@ class DGXSparkService:
         regime = str(ctx.get("macro_hmm") or snap.get("hmm_state") or quant_engine.market_regime_summary.get("hmm_regime", "CHOP"))
         strat = str(candidate.get("dominant_strategy") or candidate.get("strategy") or "VOL_BREAKOUT_PERP")
 
+        existing_summary = [
+            f"{p.get('product_id')} ({p.get('side')}, pnl: {p.get('unrealized_pnl_pct', 0.0):+.2f}%)"
+            for p in (open_positions or [])
+        ]
+
         payload = {
             "product_id": pid,
             "side": side,
@@ -952,12 +961,14 @@ class DGXSparkService:
             "orderbook_imbalance_pct": obi,
             "tape_delta_pct": tape,
             "is_vcp": bool(snap.get("is_vcp")) or "VCP" in strat,
+            "open_positions_portfolio": existing_summary,
+            "desk_recent_form": desk_recent_form or {"mode": "NORMAL", "win_rate_pct": 50.0},
         }
 
         system_prompt = (
             "You are the pre-entry AI Gatekeeper on an institutional Coinbase Derivatives (CDE Perpetuals) trading desk.\n"
             "A quantitative scanner has selected a candidate trade. You inspect the multi-timeframe chart, VWAP alignment, EMA9 pullback structure, and order book before the order is placed on Coinbase.\n\n"
-            "YOUR MISSION: Protect the account from toxic entries: counter-trend squeezes, falling knives, and exhaustion chases at the extremes.\n\n"
+            "YOUR MISSION: Protect the account from toxic entries: counter-trend squeezes, falling knives, exhaustion chases, and excessive portfolio correlation.\n\n"
             "CORE RULES:\n"
             "1. SHORT:\n"
             "   - Favorable in BEAR or NEUTRAL regimes. Wants downward momentum: price below VWAP & EMA9, failure/rejection at resistance, or a breakdown.\n"
@@ -970,7 +981,10 @@ class DGXSparkService:
             "3. EXTENSION:\n"
             "   - If price is already over-extended from VWAP (>2.2% dev) on fading relative volume, VETO to avoid buying tops or shorting bottoms.\n"
             "4. ADJUST_STOP:\n"
-            "   - If setup is good but the proposed stop sits inside market noise or swing wicks, suggest a better structural invalidation stop level (suggested_stop_pct between 0.8% and 2.2%).\n\n"
+            "   - If setup is good but the proposed stop sits inside market noise or swing wicks, suggest a better structural invalidation stop level (suggested_stop_pct between 0.8% and 2.2%).\n"
+            "5. PORTFOLIO CORRELATION & DESK FORM:\n"
+            "   - Check open_positions_portfolio. If the desk already holds 2 or more positions in the same direction (e.g. 2 crypto LONGS), VETO adding a 3rd highly-correlated crypto asset unless it is an uncorrelated hedge (like GOL/OIL/INDEX) or a textbook A+ setup.\n"
+            "   - If desk_recent_form mode is 'CAUTIOUS' (recent losing run), APPROVE only clean, textbook setups; reject marginal candidates.\n\n"
             "Output ONLY a single valid JSON object (no markdown) with this schema:\n"
             "{\n"
             '  "decision": "APPROVE" | "VETO" | "ADJUST_STOP",\n'
@@ -1029,7 +1043,7 @@ class DGXSparkService:
     ) -> dict[str, Any]:
         """Active Position Supervisor powered by DGX Spark (Qwen on NVIDIA GB10).
         Evaluates open positions periodically to detect early momentum stalls, exhaustion wicks,
-        tighten trailing stops dynamically, and close positions before full stop-out.
+        take profit on liquidity spikes, tighten trailing stops dynamically, and close positions before full stop-out.
         """
         pid = str(position.get("product_id") or "")
         side = str(position.get("side") or "LONG").upper()
@@ -1047,6 +1061,7 @@ class DGXSparkService:
         rsi = float(ctx.get("rsi_14") or snap.get("rsi_14") or 50.0)
         obi = float(ctx.get("obi_pct") or snap.get("obi_pct") or 0.0)
         tape = float(ctx.get("tape_delta_pct") or snap.get("tape_delta_pct") or 0.0)
+        rvol = float(ctx.get("relative_volume") or snap.get("relative_volume") or snap.get("rvol") or 1.0)
         current_sl = float(position.get("stop_loss") or 0.0)
         current_sl_dist_pct = round(abs(price - current_sl) / price * 100.0, 2) if (price > 0 and current_sl > 0) else 1.65
 
@@ -1061,6 +1076,7 @@ class DGXSparkService:
             "price_vs_vwap_pct": round(((price - vwap) / vwap * 100.0) if vwap > 0 else 0.0, 2),
             "ema9_15m": ema9,
             "rsi_14": rsi,
+            "rvol": rvol,
             "current_stop_loss": current_sl,
             "current_stop_dist_pct": current_sl_dist_pct,
             "orderbook_imbalance_pct": obi,
@@ -1069,17 +1085,19 @@ class DGXSparkService:
 
         system_prompt = (
             "You are the AI Position Supervisor on an institutional Coinbase Derivatives (CDE Perpetuals) trading desk.\n"
-            "You supervise an active open position to determine whether the trend is intact, stalling, or reversing.\n\n"
+            "You supervise an active open position to determine whether the trend is intact, stalling, ready for profit-taking, or reversing.\n\n"
             "CORE RULES:\n"
             "1. HOLD:\n"
             "   - The trend remains healthy and aligned with the trade direction. Let the brackets and trailing stops work. (Default).\n"
             "2. TIGHTEN_STOP:\n"
             "   - Momentum is stalling, volume is fading near key resistance/support, or price is stalling near TP1. Suggest a tighter protective stop percentage (closer to market price than current stop, suggested_stop_pct between 0.5% and 1.2%) to lock in unrealized gain.\n"
-            "3. CLOSE_EARLY:\n"
+            "3. TAKE_PROFIT:\n"
+            "   - Price surged into key resistance/support with an exhaustion climax / liquidity spike (RVOL >= 2.0x, extreme RSI, long rejection wick), or unrealized_pnl_pct >= 1.25% with fading tape. Recommend taking profit / scaling out half to bank gains before mean-reversion.\n"
+            "4. CLOSE_EARLY:\n"
             "   - High-conviction reversal against the position: price lost or reclaimed VWAP on heavy counter-trend volume, a failed breakout, or a double top/bottom reversal wick. Exiting immediately cuts loss at -0.3R to -0.5R instead of taking a full -1.0R loss.\n\n"
             "Output ONLY a single valid JSON object (no markdown) with this schema:\n"
             "{\n"
-            '  "verdict": "HOLD" | "TIGHTEN_STOP" | "CLOSE_EARLY",\n'
+            '  "verdict": "HOLD" | "TIGHTEN_STOP" | "TAKE_PROFIT" | "CLOSE_EARLY",\n'
             '  "pattern_detected": "SHORT_NAME_IN_SNAKE_CASE",\n'
             '  "reason": "One concise quantitative sentence under 25 words naming the key metrics.",\n'
             '  "suggested_stop_pct": float or null,\n'
@@ -1104,7 +1122,7 @@ class DGXSparkService:
             text = (res.choices[0].message.content or "").strip()
             parsed = json.loads(text)
             verdict = str(parsed.get("verdict") or "HOLD").upper()
-            if verdict not in ("HOLD", "TIGHTEN_STOP", "CLOSE_EARLY"):
+            if verdict not in ("HOLD", "TIGHTEN_STOP", "TAKE_PROFIT", "CLOSE_EARLY"):
                 verdict = "HOLD"
             result = {
                 "verdict": verdict,
@@ -1129,6 +1147,152 @@ class DGXSparkService:
 
         self.latest_supervisor[pid] = result
         return result
+
+    async def generate_trade_autopsy(
+        self, trade: dict[str, Any], position: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Post-mortem trade autopsy powered by DGX Spark.
+        Analyzes trade lifecycle (entry, holding, exit) and assigns an execution quality grade.
+        """
+        from backend.db import insert_trade_autopsy
+
+        trade_id = str(trade.get("id") or f"trd-{int(time.time() * 1000)}")
+        pid = str(trade.get("product_id") or "")
+        side = str(trade.get("position_side") or trade.get("side") or "").upper()
+        pnl = float(trade.get("realized_pnl") or 0.0)
+        pnl_pct = float(trade.get("realized_pnl_pct") or 0.0)
+        opened_at = float((position or {}).get("opened_at") or trade.get("created_at") or time.time())
+        closed_at = float(trade.get("created_at") or time.time())
+        holding_sec = max(1.0, closed_at - opened_at)
+
+        payload = {
+            "product_id": pid,
+            "side": side,
+            "realized_pnl_usd": round(pnl, 2),
+            "realized_pnl_pct": round(pnl_pct, 2),
+            "holding_minutes": round(holding_sec / 60.0, 1),
+            "strategy": str(trade.get("strategy_id") or "UNKNOWN"),
+            "entry_rationale": str(trade.get("rationale") or (position or {}).get("spark_rationale") or ""),
+        }
+
+        system_prompt = (
+            "You are the Head Risk Officer auditing a closed trade on an institutional Coinbase Derivatives desk.\n"
+            "Evaluate execution quality, holding duration, and outcome. Assign a letter grade (A+, A, B, C, F).\n"
+            "Rules:\n"
+            "- A+/A: Disciplined winner or well-managed scratch that protected capital.\n"
+            "- B: Standard execution within risk bounds.\n"
+            "- C: Minor flaw (e.g. held too long during stall or exited prematurely).\n"
+            "- F: Toxic chase, poor timing, or undisciplined loss.\n\n"
+            "Output ONLY a single valid JSON object (no markdown) with this schema:\n"
+            "{\n"
+            '  "grade": "A+" | "A" | "B" | "C" | "F",\n'
+            '  "verdict": "OPTIMAL_WIN" | "GOOD_RISK_LOSS" | "PREMATURE_EXIT" | "CHASE_MISTAKE",\n'
+            '  "lessons": "One key actionable takeaway under 25 words for future setups."\n'
+            "}"
+        )
+
+        try:
+            async with asyncio.timeout(8.0):
+                res = await self._client.chat.completions.create(
+                    model=settings.spark_model,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": json.dumps(payload)},
+                    ],
+                    temperature=0.1,
+                    max_tokens=140,
+                    extra_body=NO_THINKING,
+                    response_format={"type": "json_object"},
+                )
+            parsed = json.loads((res.choices[0].message.content or "").strip())
+            grade = str(parsed.get("grade") or ("A" if pnl > 0 else "C")).upper()
+            verdict = str(parsed.get("verdict") or ("OPTIMAL_WIN" if pnl > 0 else "GOOD_RISK_LOSS")).upper()
+            lessons = str(parsed.get("lessons") or ("Trade executed within risk limits." if pnl > 0 else "Tighten entry pullback requirements."))
+        except Exception as exc:
+            logger.debug("Trade autopsy fallback on %s: %s", pid, exc)
+            grade = "A" if pnl > 0 else "B"
+            verdict = "OPTIMAL_WIN" if pnl > 0 else "GOOD_RISK_LOSS"
+            lessons = "Execution followed quantitative brackets."
+
+        autopsy = {
+            "trade_id": trade_id,
+            "product_id": pid,
+            "side": side,
+            "realized_pnl": pnl,
+            "realized_pnl_pct": pnl_pct,
+            "holding_sec": holding_sec,
+            "grade": grade,
+            "verdict": verdict,
+            "lessons": lessons,
+            "created_at": time.time(),
+        }
+        try:
+            insert_trade_autopsy(autopsy)
+        except Exception as db_exc:
+            logger.debug("Could not insert trade autopsy: %s", db_exc)
+
+        return autopsy
+
+    async def evaluate_overnight_margin(
+        self,
+        open_positions: list[dict[str, Any]],
+        cash_balance: float,
+        projected_ov_margin: float,
+    ) -> dict[str, Any]:
+        """Evaluates CFM overnight margin surge risk (intraday -> overnight transition at 4:00 PM CT)."""
+        buying_power = cash_balance - projected_ov_margin
+        is_stressed = buying_power < (cash_balance * 0.20) or projected_ov_margin > (cash_balance * 0.75)
+
+        if not is_stressed or not open_positions:
+            return {"action": "HOLD_ALL", "reason": "Overnight margin buffer is healthy (>20%)."}
+
+        # Ask Spark which position to derisk
+        pos_summaries = [
+            {
+                "product_id": p.get("product_id"),
+                "side": p.get("side"),
+                "margin_used": p.get("margin_used_usd"),
+                "unrealized_pnl_pct": p.get("unrealized_pnl_pct", 0.0),
+                "strategy": p.get("strategy_id"),
+            }
+            for p in open_positions
+        ]
+        payload = {
+            "cash_balance": round(cash_balance, 2),
+            "projected_overnight_margin": round(projected_ov_margin, 2),
+            "projected_buying_power": round(buying_power, 2),
+            "positions": pos_summaries,
+        }
+        system_prompt = (
+            "You are the Overnight Risk Manager on a Coinbase Financial Markets derivatives desk.\n"
+            "Overnight margin rates double at 4:00 PM CT. Margin is tight. Select the single weakest position to trim or close.\n"
+            "Return JSON: {\"target_product_id\": string, \"action\": \"TRIM_50\" | \"CLOSE\", \"reason\": string}"
+        )
+        try:
+            async with asyncio.timeout(8.0):
+                res = await self._client.chat.completions.create(
+                    model=settings.spark_model,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": json.dumps(payload)},
+                    ],
+                    temperature=0.1,
+                    max_tokens=120,
+                    extra_body=NO_THINKING,
+                    response_format={"type": "json_object"},
+                )
+            parsed = json.loads((res.choices[0].message.content or "").strip())
+            return {
+                "action": str(parsed.get("action") or "TRIM_50"),
+                "target_product_id": str(parsed.get("target_product_id") or open_positions[0]["product_id"]),
+                "reason": str(parsed.get("reason") or "Derisked ahead of overnight margin window."),
+            }
+        except Exception as exc:
+            return {
+                "action": "TRIM_50",
+                "target_product_id": open_positions[0]["product_id"],
+                "reason": f"Fallback derisking weakest position: {exc}",
+            }
 
 
 spark_service = DGXSparkService()

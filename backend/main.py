@@ -25,6 +25,7 @@ from backend.config import settings
 from backend.db import (
     DEFAULT_CONFIG,
     agent_cycle_stats,
+    get_desk_recent_form,
     get_equity_history,
     get_kv,
     init_db,
@@ -37,6 +38,7 @@ from backend.db import (
 )
 from backend.quant_engine import quant_engine
 from backend.spark_service import spark_service
+from backend.telegram_alerts import notify_gatekeeper_veto
 
 logging.basicConfig(
     level=logging.INFO,
@@ -386,6 +388,7 @@ class OpenOrderRequest(BaseModel):
     stop_loss_pct: float | None = None
     take_profit_pct: float | None = None
     rationale: str = ""
+    force: bool = False
 
 
 @app.post("/api/orders/open")
@@ -394,15 +397,65 @@ async def api_open_order(
     user: AuthenticatedUser = Depends(get_current_user),
 ):
     try:
+        sl_pct = body.stop_loss_pct
+        strat_id = "MANUAL_DESK"
+        spark_conv = 80.0
+        rationale_txt = body.rationale or f"Manual {body.side} execution by {user.email}"
+
+        # Pre-Flight AI Gatekeeper Review (DGX Spark)
+        if algo_trader.config.get("spark_gate_enabled", True):
+            cand = quant_engine.snapshots.get(body.product_id)
+            if not cand:
+                tk = algo_trader.market_hub.tickers.get(body.product_id, {})
+                cand = {
+                    "product_id": body.product_id,
+                    "display_name": tk.get("display_name", body.product_id),
+                    "price": float(tk.get("price") or 0.0),
+                    "recommended_side": body.side,
+                    "signal": "MANUAL",
+                    "alpha_score": 50.0,
+                    "conviction_abs": 75.0,
+                    "rsi_14": float(tk.get("rsi_14") or 50.0),
+                    "vwap_dev_pct": float(tk.get("vwap_dev_pct") or 0.0),
+                    "ema9_dist_pct": float(tk.get("ema9_dist_pct") or 0.0),
+                    "obi_pct": float(tk.get("obi_pct") or 0.0),
+                    "rvol": float(tk.get("rvol") or 1.0),
+                    "efficiency_ratio": 0.50,
+                    "quant_summary": f"Manual desk order for {body.product_id}",
+                }
+            gate_eval = await spark_service.gatekeeper_review(
+                cand,
+                open_positions=list_positions(),
+                desk_recent_form=get_desk_recent_form(),
+            )
+            dec = gate_eval.get("decision", "APPROVE")
+            conf = float(gate_eval.get("confidence") or 0.0)
+            pat = gate_eval.get("pattern_detected", "")
+            reason_txt = gate_eval.get("reason", "")
+
+            if dec == "VETO" and not body.force:
+                notify_gatekeeper_veto(body.product_id, body.side, gate_eval)
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"DGX Spark Gatekeeper VETO ({pat} · {conf:.0f}% conf): {reason_txt}. To override, pass force=true."
+                )
+            elif dec == "ADJUST_STOP" and not sl_pct and gate_eval.get("suggested_stop_pct"):
+                sl_pct = min(2.20, max(0.85, float(gate_eval["suggested_stop_pct"])))
+
+            spark_conv = conf
+            prefix = "OVERRIDE " if (dec == "VETO" and body.force) else ""
+            rationale_txt = f"[{prefix}{dec} {conf:.0f}% · {pat}]: {reason_txt}"
+
         pos = await algo_trader.open_position(
             product_id=body.product_id,
             side=body.side,
             notional_usd=body.notional_usd,
             leverage=body.leverage,
-            stop_loss_pct=body.stop_loss_pct,
+            stop_loss_pct=sl_pct,
             take_profit_pct=body.take_profit_pct,
-            strategy_id="MANUAL_DESK",
-            rationale=body.rationale or f"Manual {body.side} execution by {user.email}",
+            strategy_id=strat_id,
+            rationale=rationale_txt,
+            spark_conviction=spark_conv,
         )
         return {
             "ok": True,
@@ -410,6 +463,8 @@ async def api_open_order(
             "portfolio": algo_trader.get_portfolio_summary(),
             "trades": list_trades(60),
         }
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

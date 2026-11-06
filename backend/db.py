@@ -383,6 +383,8 @@ def upsert_position(pos: dict[str, Any]) -> None:
                 high_watermark_price = excluded.high_watermark_price,
                 unrealized_pnl = excluded.unrealized_pnl,
                 unrealized_pnl_pct = excluded.unrealized_pnl_pct,
+                spark_conviction = excluded.spark_conviction,
+                spark_rationale = excluded.spark_rationale,
                 updated_at = excluded.updated_at
             """,
             pos,

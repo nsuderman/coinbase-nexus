@@ -2658,27 +2658,34 @@ class AlgoTraderEngine:
 
                 hold_age_s = now_ts - float(pos.get("opened_at") or 0.0)
 
-                # DGX Spark AI Position Supervisor (evaluates open positions after 120s to detect momentum stalls/reversals)
+                # DGX Spark AI Position Supervisor (evaluates open positions after 30s to detect momentum stalls/reversals)
                 if (
                     self.config.get("spark_gate_enabled", True)
-                    and hold_age_s >= 120.0
-                    and pos.get("strategy_id") != "MANUAL_DESK"
-                    and (now_ts - self._last_supervisor_ts_by_pid.get(pos["product_id"], 0.0) >= 90.0)
+                    and hold_age_s >= 30.0
+                    and (now_ts - self._last_supervisor_ts_by_pid.get(pos["product_id"], 0.0) >= 60.0)
                 ):
                     self._last_supervisor_ts_by_pid[pos["product_id"]] = now_ts
                     try:
                         sup = await spark_service.supervisor_review(pos)
                         verdict = str(sup.get("verdict") or "HOLD").upper()
                         conf = float(sup.get("confidence") or 0.0)
+                        pat = sup.get("pattern_detected", "")
+                        reason_txt = sup.get("reason", "")
+
+                        # Persist Spark Supervisor verdict & rationale on position
+                        pos["spark_rationale"] = f"[{verdict} {conf:.0f}% · {pat}]: {reason_txt}"
+                        pos["spark_conviction"] = conf
+                        upsert_position(pos)
+
                         if verdict == "CLOSE_EARLY" and conf >= 75.0:
                             logger.info(
                                 "[DGX Spark Supervisor CLOSE_EARLY] %s %s (%s%% conf): %s",
-                                pos["side"], pos["product_id"], conf, sup.get("reason", "")
+                                pos["side"], pos["product_id"], conf, reason_txt
                             )
                             notify_supervisor_action(pos["product_id"], pos["side"], sup)
                             await self.close_position(
                                 pos["id"],
-                                reason=f"DGX Spark Supervisor Early Exit ({sup.get('pattern_detected')}: {sup.get('reason')})",
+                                reason=f"DGX Spark Supervisor Early Exit ({pat}: {reason_txt})",
                             )
                             report["exits"] += 1
                             continue
@@ -2688,7 +2695,7 @@ class AlgoTraderEngine:
                                 scaled = await self.scale_out_position(
                                     pos["id"],
                                     fraction=0.50,
-                                    reason=f"DGX Spark Supervisor Profit Scale-Out ({sup.get('pattern_detected')}: {sup.get('reason')})",
+                                    reason=f"DGX Spark Supervisor Profit Scale-Out ({pat}: {reason_txt})",
                                 )
                                 if scaled:
                                     notify_supervisor_action(pos["product_id"], pos["side"], sup)
@@ -2706,7 +2713,7 @@ class AlgoTraderEngine:
                                         notify_supervisor_action(pos["product_id"], pos["side"], sup)
                                         logger.info(
                                             "[DGX Spark Supervisor TIGHTEN_STOP] %s %s stop tightened to %s (%s%% conf): %s",
-                                            pos["side"], pos["product_id"], cand_sl, conf, sup.get("reason", "")
+                                            pos["side"], pos["product_id"], cand_sl, conf, reason_txt
                                         )
                                 else:
                                     cand_sl = round(cur_p * (1.0 + tight_pct), 6)
@@ -2716,8 +2723,13 @@ class AlgoTraderEngine:
                                         notify_supervisor_action(pos["product_id"], pos["side"], sup)
                                         logger.info(
                                             "[DGX Spark Supervisor TIGHTEN_STOP] %s %s stop tightened to %s (%s%% conf): %s",
-                                            pos["side"], pos["product_id"], cand_sl, conf, sup.get("reason", "")
+                                            pos["side"], pos["product_id"], cand_sl, conf, reason_txt
                                         )
+                        else:
+                            logger.info(
+                                "[DGX Spark Supervisor HOLD] %s %s (%s%% conf, %s): %s",
+                                pos["side"], pos["product_id"], conf, pat, reason_txt
+                            )
                     except Exception as s_exc:
                         logger.debug("Supervisor check on %s failed: %s", pos["product_id"], s_exc)
 

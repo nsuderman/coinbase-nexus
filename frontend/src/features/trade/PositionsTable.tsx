@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X } from 'lucide-react';
+import { Sparkles, X } from 'lucide-react';
 import type { Nexus } from '../../hooks/useNexus';
 import { useNow } from '../../hooks/useNow';
 import { cn } from '../../lib/cn';
@@ -385,6 +385,19 @@ export const PositionsTable: React.FC<{
                                 1.0R Locked · {isMacro ? '0.65%' : '0.85%'} HWM Trail
                               </Badge>
                             )}
+                            {p.spark_rationale && (
+                              <Badge
+                                tone="accent"
+                                className="cursor-help inline-flex items-center gap-1 font-mono text-[10px]"
+                              >
+                                <Sparkles className="h-2.5 w-2.5 text-amber-400" />
+                                <span title={p.spark_rationale}>
+                                  {p.spark_rationale.startsWith('[')
+                                    ? p.spark_rationale.split(']')[0].replace('[', '')
+                                    : 'Spark AI'}
+                                </span>
+                              </Badge>
+                            )}
                           </div>
                           <div className="text-2xs text-fg-4">
                             {timeAgo(p.opened_at, now)}
@@ -504,10 +517,25 @@ export const PositionsTable: React.FC<{
                       </div>
                     </td>
                     {!compact && (
-                      <td className="max-w-[220px] px-3 py-2.5">
-                        <div className="truncate text-fg-2">{p.strategy_id.replace(/_/g, ' ').toLowerCase()}</div>
-                        <div className="truncate text-2xs text-fg-4" title={p.spark_rationale}>
-                          {p.spark_rationale}
+                      <td className="max-w-[260px] px-3 py-2.5">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="truncate text-fg-2 font-medium">
+                            {p.strategy_id.replace(/_/g, ' ').toLowerCase()}
+                          </span>
+                          {p.spark_conviction > 0 && (
+                            <span className="shrink-0 text-[10px] text-fg-4 font-mono">
+                              {p.spark_conviction.toFixed(0)}%
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className="mt-1 flex items-start gap-1.5 rounded bg-bg-2/80 px-2 py-1 text-2xs text-fg-3 border border-line/50"
+                          title={p.spark_rationale}
+                        >
+                          <Sparkles className="h-3 w-3 shrink-0 text-amber-400 mt-0.5" />
+                          <span className="line-clamp-2 text-fg-3 font-mono text-[11px] leading-tight">
+                            {p.spark_rationale || 'DGX Spark monitoring live order flow'}
+                          </span>
                         </div>
                       </td>
                     )}

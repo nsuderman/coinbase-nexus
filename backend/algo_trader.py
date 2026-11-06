@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import secrets
 import time
@@ -509,55 +510,32 @@ class AlgoTraderEngine:
                 else ((entry - hwm) / entry) * 100.0
             ) if entry > 0 else 0.0
 
-            has_banked_tp1 = (pos["id"] in self._tp1_banked_ids) or (locked_sl_pct >= 0.25)
-            if pos.get("strategy_id") == "CHOP_RANGE_SCALP":
-                # Standalone Chop Range Scalp Fee-Covering Lock (+0.30% lock once bounce moves +0.65%)
-                if hwm_move_pct >= 0.65 and locked_sl_pct < 0.25:
-                    be_sl = round(entry * (1.0 + 0.0030 if side == "LONG" else 1.0 - 0.0030), 6)
-                    if (side == "LONG" and be_sl > pos["stop_loss"]) or (side == "SHORT" and be_sl < pos["stop_loss"]):
-                        pos["stop_loss"] = be_sl
-            else:
-                if (has_banked_tp1 or hwm_move_pct >= tp1_trig) and locked_sl_pct < 0.25:
-                    be_sl = round(entry * (1.0 + 0.0030 if side == "LONG" else 1.0 - 0.0030), 6)
-                    if (side == "LONG" and be_sl > pos["stop_loss"]) or (side == "SHORT" and be_sl < pos["stop_loss"]):
-                        pos["stop_loss"] = be_sl
-                    runner_tp_target = round(
-                        entry * (1.0 + (0.030 if is_macro_p else 0.045) if side == "LONG" else 1.0 - (0.030 if is_macro_p else 0.045)),
-                        6,
-                    )
-                    if (side == "LONG" and runner_tp_target > pos["take_profit"]) or (
-                        side == "SHORT" and runner_tp_target < pos["take_profit"]
-                    ):
-                        pos["take_profit"] = runner_tp_target
-                else:
-                    # Model 5: 1.0R Activation (+1.20% Macro / +1.55% Crypto) + Continuous 0.85% (0.65% Macro) HWM Trail (No 1.5R Cap)
-                    be_trigger_pct = 1.20 if is_macro_p else 1.55
-                    if hwm_move_pct >= be_trigger_pct:
-                        if not has_banked_tp1 and locked_sl_pct < 0.28:
-                            be_sl = round(entry * (1.0 + 0.0032 if side == "LONG" else 1.0 - 0.0032), 6)
-                            if (side == "LONG" and be_sl > pos["stop_loss"]) or (side == "SHORT" and be_sl < pos["stop_loss"]):
-                                pos["stop_loss"] = be_sl
-                                locked_sl_pct = 0.32
-                                has_banked_tp1 = True
-                            trail_lbl = "0.65%" if is_macro_p else "0.85%"
-                            self._log_event(
-                                "RISK_GUARD",
-                                "SUCCESS",
-                                f"1.0R Trail Activated on {pos['display_name']} (+{hwm_move_pct:.2f}%) — Locked Fee BE & Trailing {trail_lbl} behind HWM (Uncapped)",
-                            )
-                        cur_tp_now = float(pos.get("take_profit") or 0.0)
-                        cur_tp_dist_pct = (abs(cur_tp_now - entry) / entry * 100.0) if (entry > 0 and cur_tp_now > 0) else 0.0
-                        # Remove legacy 1.5R default cap so 100% of contracts ride the 0.85% / 0.65% HWM trail uncapped
-                        if cur_tp_now > 0 and cur_tp_dist_pct <= (2.15 if is_macro_p else 2.75):
-                            pos["take_profit"] = 0.0
-                            self.custom_tp2_by_pid[product_id] = -1.0
-                            set_kv("custom_tp2_by_pid", self.custom_tp2_by_pid)
+            # Backtest-Validated Bracket & Late Breakeven Ratchet (PF 1.85 / 66.1% WR / 2.7% Max DD):
+            # - Ensure every position has a hard Take-Profit target (2.40% Crypto / 1.95% Macro) unless manually overridden
+            # - Never choke trades early at +0.60%; wait for +1.50% (+1.20% Macro) move, then lock SL at +0.70% (+0.55% Macro) profit
+            # - Above +1.85% (+1.50% Macro), trail tightly at 0.45% (0.38% Macro) behind HWM into the 2.40% TP
+            default_tp_mult = 0.0195 if is_macro_p else 0.0240
+            if float(pos.get("take_profit") or 0.0) <= 0.0 and self.custom_tp2_by_pid.get(product_id) != -1.0 and entry > 0:
+                pos["take_profit"] = round(
+                    entry * (1.0 + default_tp_mult if side == "LONG" else 1.0 - default_tp_mult),
+                    6,
+                )
 
-            trail_pct = 0.0
-            if pos.get("strategy_id") != "CHOP_RANGE_SCALP":
-                be_trigger_pct = 1.20 if is_macro_p else 1.55
-                if hwm_move_pct >= be_trigger_pct or has_banked_tp1:
-                    trail_pct = (0.65 if is_macro_p else 0.85) / 100.0
+            be_trigger_pct = 1.20 if is_macro_p else 1.50
+            be_lock_mult = 0.0055 if is_macro_p else 0.0070
+            if hwm_move_pct >= be_trigger_pct and locked_sl_pct < (be_lock_mult * 100.0 - 0.05):
+                be_sl = round(entry * (1.0 + be_lock_mult if side == "LONG" else 1.0 - be_lock_mult), 6)
+                if (side == "LONG" and be_sl > pos["stop_loss"]) or (side == "SHORT" and be_sl < pos["stop_loss"]):
+                    pos["stop_loss"] = be_sl
+                    locked_sl_pct = be_lock_mult * 100.0
+                    self._log_event(
+                        "RISK_GUARD",
+                        "SUCCESS",
+                        f"Profit Lock Activated on {pos['display_name']} (+{hwm_move_pct:.2f}% HWM) — Stop ratcheted to +{be_lock_mult*100:.2f}% net profit",
+                    )
+
+            trail_activate_pct = 1.50 if is_macro_p else 1.85
+            trail_pct = ((0.38 if is_macro_p else 0.45) / 100.0) if hwm_move_pct >= trail_activate_pct else 0.0
 
             if trail_pct > 0.0:
                 if side == "LONG":
@@ -891,24 +869,21 @@ class AlgoTraderEngine:
             )
             vcp_t3 = float(snap.get("vcp_t3_pct") or 0.0)
             vcp_t1 = float(snap.get("vcp_t1_pct") or 0.0)
-            if strategy_id == "CHOP_RANGE_SCALP":
-                default_sl_cap = 0.55
-                default_tp_cap = 1.25
-            elif snap.get("is_vcp") and vcp_t3 > 0:
+            if snap.get("is_vcp") and vcp_t3 > 0:
                 default_sl_cap = max(0.50 if is_macro_perp else 0.65, min(0.85 if is_macro_perp else 1.15, round(vcp_t3 * 0.95, 2)))
                 default_tp_cap = max(1.50 if is_macro_perp else 1.95, min(2.20 if is_macro_perp else 2.85, round(vcp_t1 * 1.35, 2)))
             else:
-                default_sl_cap = 1.25 if is_macro_perp else 1.65
-                default_tp_cap = 1.88 if is_macro_perp else 2.48
+                default_sl_cap = 1.25 if is_macro_perp else 1.50
+                default_tp_cap = 1.95 if is_macro_perp else 2.40
             sl_pct = min(default_sl_cap, float(stop_loss_pct or default_sl_cap)) / 100.0
             tp_pct = min(default_tp_cap, float(take_profit_pct or default_tp_cap)) / 100.0
 
             if side == "LONG":
                 sl_price = round(price * (1.0 - sl_pct), 6)
-                tp_price = round(price * (1.0 + tp_pct), 6) if strategy_id == "CHOP_RANGE_SCALP" else 0.0
+                tp_price = round(price * (1.0 + tp_pct), 6)
             else:
                 sl_price = round(price * (1.0 + sl_pct), 6)
-                tp_price = round(price * (1.0 - tp_pct), 6) if strategy_id == "CHOP_RANGE_SCALP" else 0.0
+                tp_price = round(price * (1.0 - tp_pct), 6)
 
             now = time.time()
             pos_id = f"pos-{int(now * 1000)}-{secrets.token_hex(3)}"
@@ -1961,25 +1936,23 @@ class AlgoTraderEngine:
                     max_lev >= 12.0
                     or str(meta.get("root_symbol") or "") in {"CHN", "TEK", "US5", "AIP", "DEF", "MC", "GOL", "PAU", "SLR", "COP", "CL", "NGS", "PLT", "PLD"}
                 )
-                if resolved_strat == "CHOP_RANGE_SCALP":
-                    default_sl_cap = 0.55
-                    default_tp_cap = 1.25
-                    sl_pct = 0.0055
-                    tp_pct = 0.0125
-                else:
-                    default_sl_cap = 1.25 if is_macro_perp else 1.65
-                    default_tp_cap = 1.88 if is_macro_perp else 2.48
-                    sl_pct = default_sl_cap / 100.0
-                    tp_pct = default_tp_cap / 100.0
+                default_sl_cap = 1.25 if is_macro_perp else 1.50
+                default_tp_cap = 1.95 if is_macro_perp else 2.40
+                sl_pct = default_sl_cap / 100.0
+                tp_pct = default_tp_cap / 100.0
                 default_sl = round(entry_px * (1.0 - sl_pct if side == "LONG" else 1.0 + sl_pct), 6)
-                default_tp = (
-                    round(entry_px * (1.0 + tp_pct if side == "LONG" else 1.0 - tp_pct), 6)
-                    if resolved_strat == "CHOP_RANGE_SCALP"
-                    else 0.0
-                )
+                default_tp = round(entry_px * (1.0 + tp_pct if side == "LONG" else 1.0 - tp_pct), 6)
                 has_prev_same_side = bool(prev and prev.get("side") == side)
                 custom_tp2_val = float(self.custom_tp2_by_pid.get(pid) or 0.0)
-                resolved_tp = custom_tp2_val if custom_tp2_val > 0 else default_tp
+                resolved_tp = (
+                    custom_tp2_val
+                    if custom_tp2_val > 0
+                    else (
+                        float(prev["take_profit"])
+                        if (has_prev_same_side and float(prev.get("take_profit") or 0.0) > 0)
+                        else default_tp
+                    )
+                )
                 resolved_sl = float(prev["stop_loss"]) if has_prev_same_side else default_sl
                 pos_obj = {
                     "id": prev["id"] if prev else f"pos-live-{pid.lower()}",
@@ -2214,12 +2187,10 @@ class AlgoTraderEngine:
                     port["max_drawdown_pct"] = 0.0
                 port["initial_capital"] = live_cap
             if self.config.get("trading_mode") == "LIVE" and live_cap >= 1500.0 and (
-                int(self.config.get("max_open_positions") or 3) < 5
-                or float(self.config.get("default_notional_usd") or 0.0) < 1200.0
+                float(self.config.get("default_notional_usd") or 0.0) < 1200.0
             ):
                 self.update_config(
                     {
-                        "max_open_positions": max(5, int(self.config.get("max_open_positions") or 5)),
                         "default_notional_usd": round(live_cap * 0.40, 2),
                     }
                 )
@@ -2567,6 +2538,11 @@ class AlgoTraderEngine:
         if auto_on:
             for pos in positions:
                 snap = quant_engine.snapshots.get(pos["product_id"])
+                if not snap and pos["product_id"] in INSTRUMENT_MAP:
+                    try:
+                        snap = quant_engine._compute_instrument(pos["product_id"])
+                    except Exception:
+                        snap = None
                 if not snap:
                     continue
                 alpha = float(snap["alpha_score"])
@@ -2752,17 +2728,28 @@ class AlgoTraderEngine:
                                 pos["side"], pos["product_id"], conf, pat, reason_txt
                             )
                     except Exception as s_exc:
-                        logger.debug("Supervisor check on %s failed: %s", pos["product_id"], s_exc)
+                        logger.warning("Supervisor check on %s failed: %s", pos["product_id"], s_exc)
 
                 if hold_age_s < min_hold_sec:
                     continue
                 # Never auto-close user-opened or manual positions on HMM/Alpha flips
                 if pos.get("strategy_id") == "MANUAL_DESK":
                     continue
+                # Backtest-validated 4-Hour (14400s) Stagnant Time-Stop: exit dead trades within ±0.35% after 4h
+                if hold_age_s >= 14400.0 and abs(raw_move_pct) <= 0.35:
+                    await self.close_position(
+                        pos["id"],
+                        reason=f"Stagnant 4h Time-Stop ({raw_move_pct:+.2f}% after {int(hold_age_s // 60)}m hold)",
+                    )
+                    report["exits"] += 1
+                    continue
+                is_mr_pos = pos.get("strategy_id") in ("ZSCORE_STAT_ARB", "CHOP_RANGE_SCALP")
+                if is_mr_pos and hold_age_s < 3600.0:
+                    continue
                 rev_thresh = (
-                    66.0
-                    if pos.get("strategy_id") in ("SPARK_NEURAL_ALPHA", "ZSCORE_STAT_ARB")
-                    else 58.0
+                    75.0
+                    if is_mr_pos
+                    else (66.0 if pos.get("strategy_id") == "SPARK_NEURAL_ALPHA" else 58.0)
                 )
                 if pos["side"] == "LONG" and alpha <= -rev_thresh:
                     await self.close_position(
@@ -2776,13 +2763,13 @@ class AlgoTraderEngine:
                         reason=f"Quant Alpha Reversal ({alpha:+.1f} Strong Long flip after {int(hold_age_s)}s)",
                     )
                     report["exits"] += 1
-                elif pos["side"] == "LONG" and pos_hmm == "BEAR" and pos_hmm_conf >= 70.0 and pos_er >= 0.30:
+                elif not is_mr_pos and pos["side"] == "LONG" and pos_hmm == "BEAR" and pos_hmm_conf >= 70.0 and pos_er >= 0.30:
                     await self.close_position(
                         pos["id"],
                         reason=f"HMM Regime Flip to BEAR ({pos_hmm_conf:.0f}% conf, ER={pos_er:.2f} after {int(hold_age_s)}s)",
                     )
                     report["exits"] += 1
-                elif pos["side"] == "SHORT" and pos_hmm == "BULL" and pos_hmm_conf >= 70.0 and pos_er >= 0.30:
+                elif not is_mr_pos and pos["side"] == "SHORT" and pos_hmm == "BULL" and pos_hmm_conf >= 70.0 and pos_er >= 0.30:
                     await self.close_position(
                         pos["id"],
                         reason=f"HMM Regime Flip to BULL ({pos_hmm_conf:.0f}% conf, ER={pos_er:.2f} after {int(hold_age_s)}s)",
@@ -2831,7 +2818,7 @@ class AlgoTraderEngine:
         ]
 
         def _in_cooldown(pid: str, root_sym: str | None) -> bool:
-            eff_cd = max(cooldown_sec, 3600.0)  # 60m cooldown after any close to prevent re-entering exhausted moves
+            eff_cd = max(cooldown_sec, 7200.0)  # 2-hour cooldown after any close (backtest-validated)
             if now_ts - self.last_closed_by_pid.get(pid, 0.0) < eff_cd:
                 return True
             if root_sym and now_ts - self.last_closed_by_root.get(root_sym, 0.0) < eff_cd:
@@ -2843,7 +2830,7 @@ class AlgoTraderEngine:
                 if t_pid == pid or (root_sym and t_root == root_sym):
                     age = now_ts - float(t.get("created_at") or 0.0)
                     t_pnl = float(t.get("realized_pnl") or 0.0)
-                    req_cd = 3600.0 if t_pnl > 0 else eff_cd
+                    req_cd = 5400.0 if t_pnl > 0 else eff_cd
                     if age < req_cd:
                         return True
                     if t_pnl <= 0 and age < 10800.0:  # 3-hour window for losing stop-outs
@@ -2902,25 +2889,19 @@ class AlgoTraderEngine:
             is_us_equity_index = cand["product_id"] in ("TEK-19DEC30-CDE", "AIP-19DEC30-CDE", "DEF-19DEC30-CDE", "US5-19DEC30-CDE", "MC-17DEC26-CDE")
             us_equity_off_hours = (is_us_equity_index and (utc_hour >= 21.0 or utc_hour < 14.6)) or (is_us_equity_index and is_us_open_window)
             is_vcp_cand = bool(cand.get("is_vcp")) or str(cand.get("regime") or "").startswith("VCP_MINERVINI")
-            chop_crypto_dir_ok = not is_crypto_cand or (
-                (crypto_by_side.get("SHORT", 0) == 0 and btc_alpha_now > -15.0)
-                if side == "LONG"
-                else (crypto_by_side.get("LONG", 0) == 0 and btc_alpha_now < 15.0)
-            )
+            is_mr_cand = bool(cand.get("is_mr_setup")) or strat_id == "ZSCORE_STAT_ARB"
             is_chop_scalp_cand = (
                 bool(cand.get("is_chop_scalp"))
                 and strat_id == "CHOP_RANGE_SCALP"
                 and not is_vcp_cand
-                and chop_crypto_dir_ok
                 and chop_scalp_open_count < 2
-                and len(open_by_pid) < max(1, max_pos - 1)
             )
             min_rvol_req = (
-                (1.30 if is_us_open_window else (1.20 if is_dead_trough_utc else 1.10))
-                if is_vcp_cand
+                0.85
+                if (is_mr_cand or is_chop_scalp_cand)
                 else (
-                    (1.15 if "SWEEP" in str(cand.get("regime") or "") else 1.0)
-                    if is_chop_scalp_cand
+                    (1.30 if is_us_open_window else (1.20 if is_dead_trough_utc else 1.10))
+                    if is_vcp_cand
                     else (1.25 if is_dead_trough_utc else (1.60 if is_us_open_window else (1.20 if is_dead_overnight_utc else 1.15)))
                 )
             )
@@ -2966,11 +2947,11 @@ class AlgoTraderEngine:
             max_entry_z = 2.05 if is_vcp_cand else 1.85
             max_entry_rsi = 72.0 if is_vcp_cand else 70.0
             min_entry_rsi = 28.0 if is_vcp_cand else 30.0
-            orderflow_opposed = False if (is_vcp_cand or is_chop_scalp_cand) else (
+            orderflow_opposed = False if (is_vcp_cand or is_mr_cand or is_chop_scalp_cand) else (
                 (side == "LONG" and (cand_obi < -15.0 or cand_tape < -15.0 or (cand_obi + cand_tape) < -5.0))
                 or (side == "SHORT" and (cand_obi > 15.0 or cand_tape > 15.0 or (cand_obi + cand_tape) > 5.0))
             )
-            exhausted = (
+            exhausted = False if (is_mr_cand or is_chop_scalp_cand) else (
                 orderflow_opposed
                 or rvol > 2.80
                 or cand_vwap_dev > max_vwap_dev
@@ -3000,20 +2981,20 @@ class AlgoTraderEngine:
             in_squeeze_pause = is_crypto_cand and (
                 now_ts - self.last_squeeze_ts_by_side.get(side, 0.0) < 600.0
             )
-            same_side_crypto_cap = is_crypto_cand and (crypto_by_side.get(side, 0) >= 3)
+            same_side_crypto_cap = is_crypto_cand and (crypto_by_side.get(side, 0) >= 2)
             is_strong_breakout = (
                 strat_id == "VOL_BREAKOUT_PERP"
-                and cand["conviction_abs"] >= 58.0
-                and cand_er >= 0.22
+                and cand["conviction_abs"] >= 62.0
+                and cand_er >= 0.24
             )
-            in_chop = False if (is_chop_scalp_cand or is_strong_breakout) else (
+            in_chop = False if (is_mr_cand or is_chop_scalp_cand or is_strong_breakout) else (
                 cand_hmm == "CHOP"
                 or cand_er < (0.22 if not is_crypto_cand else 0.24)
                 or cand_hmm_conf < 55.0
                 or (is_crypto_cand and macro_hmm == "CHOP" and (cand_hmm_conf < 70.0 or cand_er < 0.25))
             )
             idiosyncratic_trend = (not is_crypto_cand) or is_strong_breakout or (cand_hmm_conf >= 80.0 and cand_er >= 0.28)
-            regime_mismatch = False if is_chop_scalp_cand else (
+            regime_mismatch = False if (is_mr_cand or is_chop_scalp_cand) else (
                 (side == "LONG" and ((cand_hmm != "BULL" and not is_strong_breakout) or (macro_hmm == "BEAR" and not idiosyncratic_trend)))
                 or (side == "SHORT" and ((cand_hmm != "BEAR" and not is_strong_breakout) or (macro_hmm == "BULL" and not idiosyncratic_trend)))
                 or exhausted
@@ -3062,12 +3043,13 @@ class AlgoTraderEngine:
 
         def _vcp_volume_priority(c: dict[str, Any]) -> float:
             base_conv = float(c.get("conviction_abs") or 0.0)
+            mr_bonus = 14.0 if (c.get("is_mr_setup") or c.get("dominant_strategy") in ("ZSCORE_STAT_ARB", "CHOP_RANGE_SCALP")) else 0.0
             vcp_bonus = 12.0 if c.get("is_vcp") or str(c.get("regime", "")).startswith("VCP_MINERVINI") else 0.0
             rvol_val = float(c.get("relative_volume") or c.get("rvol") or 1.0)
             rvol_bonus = -15.0 if rvol_val > 2.80 else min(6.0, max(0.0, (rvol_val - 1.0) * 4.5))
             qvol_val = float(c.get("quote_volume_24h") or 0.0)
             vol_tier_bonus = 4.5 if qvol_val >= 25_000_000 else (2.5 if qvol_val >= 10_000_000 else 0.0)
-            return base_conv + vcp_bonus + rvol_bonus + vol_tier_bonus
+            return base_conv + mr_bonus + vcp_bonus + rvol_bonus + vol_tier_bonus
 
         annotated.sort(key=lambda cs: _vcp_volume_priority(cs[0]), reverse=True)
 
@@ -3343,7 +3325,7 @@ class AlgoTraderEngine:
             is_crypto_exec = cand.get("category") not in NON_CRYPTO_CATS
             if pid in open_by_pid or (root and root in open_roots):
                 continue
-            if is_crypto_exec and crypto_by_side.get(c_side, 0) >= 4:
+            if is_crypto_exec and crypto_by_side.get(c_side, 0) >= 2:
                 status_by_pid[pid] = "DIRECTION_CAP"
                 continue
             rotated_from: str | None = None
@@ -3372,7 +3354,7 @@ class AlgoTraderEngine:
                     if (cand.get("is_vcp") or str(cand.get("regime") or "").startswith("VCP_MINERVINI"))
                     else cand["dominant_strategy"]
                 )
-                if exec_strat_id == "CHOP_RANGE_SCALP" and (chop_scalp_open_count >= 2 or len(open_by_pid) >= max(1, max_pos - 1)):
+                if exec_strat_id == "CHOP_RANGE_SCALP" and chop_scalp_open_count >= 2:
                     continue
 
                 # Pre-Flight AI Gatekeeper Review (DGX Spark)

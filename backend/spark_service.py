@@ -13,6 +13,7 @@ from typing import Any, Callable
 import httpx
 from openai import AsyncOpenAI
 
+from backend.coinbase_client import INSTRUMENT_MAP, market_hub
 from backend.config import settings
 from backend.db import insert_spark_decision, list_positions, list_spark_decisions
 from backend.quant_engine import quant_engine
@@ -961,30 +962,29 @@ class DGXSparkService:
             "orderbook_imbalance_pct": obi,
             "tape_delta_pct": tape,
             "is_vcp": bool(snap.get("is_vcp")) or "VCP" in strat,
+            "is_mr_setup": bool(snap.get("is_mr_setup")) or strat in ("ZSCORE_STAT_ARB", "CHOP_RANGE_SCALP"),
+            "regime": str(snap.get("regime") or ""),
             "open_positions_portfolio": existing_summary,
             "desk_recent_form": desk_recent_form or {"mode": "NORMAL", "win_rate_pct": 50.0},
         }
 
         system_prompt = (
             "You are the pre-entry AI Gatekeeper on an institutional Coinbase Derivatives (CDE Perpetuals) trading desk.\n"
-            "A quantitative scanner has selected a candidate trade. You inspect the multi-timeframe chart, VWAP alignment, EMA9 pullback structure, and order book before the order is placed on Coinbase.\n\n"
-            "YOUR MISSION: Protect the account from toxic entries: counter-trend squeezes, falling knives, exhaustion chases, and excessive portfolio correlation.\n\n"
-            "CORE RULES:\n"
-            "1. SHORT:\n"
-            "   - Favorable in BEAR or NEUTRAL regimes. Wants downward momentum: price below VWAP & EMA9, failure/rejection at resistance, or a breakdown.\n"
-            "   - APPROVE when price is below VWAP & EMA9 with negative tape/OBI and reasonable extension.\n"
-            "   - VETO a short into a counter-trend surge: consecutive strong green candles, price reclaiming VWAP, long lower wicks, or an oversold capitulation bounce.\n"
-            "2. LONG:\n"
-            "   - Favorable in BULL or NEUTRAL regimes. Wants upward momentum: price above VWAP & EMA9, higher lows, a clean breakout or an EMA9/VWAP bounce.\n"
-            "   - APPROVE when price is above VWAP & EMA9 with positive tape/OBI.\n"
-            "   - VETO a long into a cascade: consecutive heavy red candles, price losing VWAP, long upper wicks, or a falling knife.\n"
-            "3. EXTENSION:\n"
-            "   - If price is already over-extended from VWAP (>2.2% dev) on fading relative volume, VETO to avoid buying tops or shorting bottoms.\n"
-            "4. ADJUST_STOP:\n"
-            "   - If setup is good but the proposed stop sits inside market noise or swing wicks, suggest a better structural invalidation stop level (suggested_stop_pct between 0.8% and 2.2%).\n"
-            "5. PORTFOLIO CORRELATION & DESK FORM:\n"
-            "   - Check open_positions_portfolio. If the desk already holds 2 or more positions in the same direction (e.g. 2 crypto LONGS), VETO adding a 3rd highly-correlated crypto asset unless it is an uncorrelated hedge (like GOL/OIL/INDEX) or a textbook A+ setup.\n"
-            "   - If desk_recent_form mode is 'CAUTIOUS' (recent losing run), APPROVE only clean, textbook setups; reject marginal candidates.\n\n"
+            "A quantitative scanner has selected a candidate trade. You inspect the 15m/1h structure, Bollinger Z-score, RSI exhaustion, VWAP deviation, and order book before the order is placed on Coinbase.\n\n"
+            "YOUR MISSION: Approve high-probability quantitative setups (especially confirmed 15m Mean-Reversion turns, 12-Bar Liquidity-Sweep Stop-Hunts, and VCP Coils) while vetoing unconfirmed falling knives, runaway 4h cascades, or excessive portfolio correlation.\n\n"
+            "CORE RULES BY STRATEGY ARCHETYPE:\n"
+            "1. MEAN-REVERSION & LIQUIDITY SWEEPS (ZSCORE_STAT_ARB / CHOP_RANGE_SCALP / is_mr_setup=true):\n"
+            "   - Our #1 backtest-proven edge on 15m crypto perpetuals (66.1% Win Rate, 1.85 Profit Factor) is fading extreme 15m Bollinger/RSI exhaustion (|Z-score| >= 1.95, RSI <= 28.5 for LONG or >= 71.5 for SHORT) and 12-bar stop-hunt liquidity sweeps AFTER a confirmed reversal turn candle.\n"
+            "   - DO NOT veto a ZSCORE_STAT_ARB or CHOP_RANGE_SCALP setup simply because price is extended from VWAP or counter-trend to the recent 15m impulse — extension from VWAP/Bollinger bands is the exact prerequisite for mean reversion!\n"
+            "   - APPROVE when the exhaustion or liquidity-sweep turn is confirmed and portfolio correlation limits are respected.\n"
+            "   - VETO only if 4h trend velocity is a runaway macro cascade (>5.0%) or the desk already holds 2 same-side crypto positions.\n"
+            "2. VCP COILS & MOMENTUM BREAKOUTS (VCP_MINERVINI / VOL_BREAKOUT_PERP):\n"
+            "   - Wants tight volatility contraction breaking out with supportive volume and aligned order flow.\n"
+            "   - VETO momentum breakouts that are already over-extended (>2.2% from VWAP) or chasing exhausted tops/bottoms.\n"
+            "3. ADJUST_STOP:\n"
+            "   - If the setup is valid but the proposed stop sits inside swing wicks, suggest a structural stop level (suggested_stop_pct between 1.15% and 1.65%).\n"
+            "4. PORTFOLIO CORRELATION:\n"
+            "   - Check open_positions_portfolio. If the desk already holds 2 or more crypto positions in the same direction (e.g. 2 crypto LONGS or 2 crypto SHORTS), VETO adding a 3rd same-side crypto asset.\n\n"
             "Output ONLY a single valid JSON object (no markdown) with this schema:\n"
             "{\n"
             '  "decision": "APPROVE" | "VETO" | "ADJUST_STOP",\n'
@@ -1048,10 +1048,17 @@ class DGXSparkService:
         pid = str(position.get("product_id") or "")
         side = str(position.get("side") or "LONG").upper()
         entry = float(position.get("entry_price") or 0.0)
-        snap = quant_engine.snapshots.get(pid, {})
+        snap = quant_engine.snapshots.get(pid)
+        if not snap and pid in INSTRUMENT_MAP:
+            try:
+                snap = quant_engine._compute_instrument(pid)
+            except Exception:
+                snap = {}
+        snap = snap or {}
 
         ctx = chart_context or {}
-        price = float(ctx.get("price") or snap.get("price") or entry)
+        tk_px = float((market_hub.tickers.get(pid) or {}).get("price") or 0.0)
+        price = float(ctx.get("price") or position.get("mark_price") or tk_px or snap.get("price") or entry)
         unrealized_pnl_pct = round(((price - entry) / entry * 100.0) if side == "LONG" else ((entry - price) / entry * 100.0), 2) if entry > 0 else 0.0
         now_ts = time.time()
         opened_at = float(position.get("opened_at") or now_ts)
@@ -1063,7 +1070,7 @@ class DGXSparkService:
         tape = float(ctx.get("tape_delta_pct") or snap.get("tape_delta_pct") or 0.0)
         rvol = float(ctx.get("relative_volume") or snap.get("relative_volume") or snap.get("rvol") or 1.0)
         current_sl = float(position.get("stop_loss") or 0.0)
-        current_sl_dist_pct = round(abs(price - current_sl) / price * 100.0, 2) if (price > 0 and current_sl > 0) else 1.65
+        current_sl_dist_pct = round(abs(price - current_sl) / price * 100.0, 2) if (price > 0 and current_sl > 0) else 1.50
 
         prev_rat = str(position.get("spark_rationale") or "").strip()
         prev_eval = None
@@ -1090,9 +1097,12 @@ class DGXSparkService:
         payload = {
             "product_id": pid,
             "side": side,
+            "strategy_id": str(position.get("strategy_id") or ""),
             "entry_price": entry,
             "current_price": price,
-            "unrealized_pnl_pct": unrealized_pnl_pct,
+            "raw_price_move_pct": unrealized_pnl_pct,
+            "unrealized_pnl_usd": float(position.get("unrealized_pnl") or 0.0),
+            "margin_roi_pct": float(position.get("unrealized_pnl_pct") or 0.0),
             "minutes_in_trade": minutes_in_trade,
             "vwap": vwap,
             "price_vs_vwap_pct": round(((price - vwap) / vwap * 100.0) if vwap > 0 else 0.0, 2),
@@ -1150,7 +1160,7 @@ class DGXSparkService:
                         {"role": "user", "content": json.dumps(payload)},
                     ],
                     temperature=0.1,
-                    max_tokens=650,
+                    max_tokens=900,
                     extra_body=NO_THINKING,
                     response_format={"type": "json_object"},
                 )

@@ -2012,7 +2012,7 @@ class AlgoTraderEngine:
                         if prev
                         else ((orig_open_trd or {}).get("rationale") or snap.get("quant_summary") or f"Synced live Coinbase CFM {side} contract ({contracts:g}x @ ${entry_px:,.2f})")
                     ),
-                    "spark_evaluated_at": float(prev.get("spark_evaluated_at") or 0.0),
+                    "spark_evaluated_at": float(prev.get("spark_evaluated_at") or 0.0) if prev else 0.0,
                     "opened_at": float(prev["opened_at"]) if prev else float((orig_open_trd or {}).get("created_at") or now),
                     "updated_at": now,
                 }
@@ -2722,10 +2722,10 @@ class AlgoTraderEngine:
                                     notify_supervisor_action(pos["product_id"], pos["side"], sup)
                                     report["executed"] += 1
                                     continue
-                        elif verdict == "TIGHTEN_STOP" and conf >= 70.0 and sup.get("suggested_stop_pct"):
-                            tight_pct = float(sup["suggested_stop_pct"]) / 100.0
-                            cur_p = float(market_hub.tickers.get(pos["product_id"], {}).get("price") or pos.get("current_price") or 0.0)
-                            if cur_p > 0 and 0.005 <= tight_pct <= 0.020:
+                        elif verdict == "TIGHTEN_STOP" and conf >= 70.0:
+                            tight_pct = float(sup.get("suggested_stop_pct") or 0.8) / 100.0
+                            cur_p = float(market_hub.tickers.get(pos["product_id"], {}).get("price") or pos.get("mark_price") or pos.get("entry_price") or 0.0)
+                            if cur_p > 0 and 0.003 <= tight_pct <= 0.030:
                                 if pos["side"] == "LONG":
                                     cand_sl = round(cur_p * (1.0 - tight_pct), 6)
                                     if cand_sl > float(pos["stop_loss"]):

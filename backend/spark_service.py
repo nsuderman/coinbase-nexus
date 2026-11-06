@@ -1136,7 +1136,7 @@ class DGXSparkService:
             '  "structure_analysis": "Detailed 1-2 sentences on price vs VWAP deviation, EMA9/21 alignment, RSI momentum runway, and volume profile.",\n'
             '  "risk_assessment": "Detailed 1-2 sentences on current stop buffer, structural invalidation price level, and recommended trailing stop action.",\n'
             '  "detailed_thesis": "Comprehensive 2-3 sentence institutional rationale synthesizing why this position should be held, tightened, banked, or cut.",\n'
-            '  "suggested_stop_pct": float or null\n'
+            '  "suggested_stop_pct": float or null (REQUIRED float between 0.5 and 1.2 if verdict is TIGHTEN_STOP, e.g. 0.8)\n'
             "}"
         )
 

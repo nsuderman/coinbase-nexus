@@ -39,7 +39,7 @@ from backend.db import (
 )
 from backend.quant_engine import quant_engine
 from backend.spark_service import spark_service
-from backend.telegram_alerts import notify_gatekeeper_veto
+from backend.telegram_alerts import notify_gatekeeper_veto, notify_supervisor_action
 
 logging.basicConfig(
     level=logging.INFO,
@@ -520,6 +520,36 @@ async def api_re_evaluate_position(
             "suggested_stop_pct": sup.get("suggested_stop_pct"),
             "evaluated_at": sup.get("evaluated_at", now_ts),
         }
+
+        # Execute stop-loss tightening if verdict is TIGHTEN_STOP with >= 70% conviction
+        if verdict == "TIGHTEN_STOP" and conf >= 70.0:
+            tight_pct = float(sup.get("suggested_stop_pct") or 0.8) / 100.0
+            cur_p = float(
+                market_hub.tickers.get(pos["product_id"], {}).get("price")
+                or pos.get("mark_price")
+                or pos.get("entry_price")
+                or 0.0
+            )
+            if cur_p > 0 and 0.003 <= tight_pct <= 0.030:
+                cur_sl = float(pos.get("stop_loss") or 0.0)
+                if pos["side"] == "LONG":
+                    cand_sl = round(cur_p * (1.0 - tight_pct), 6)
+                    if cand_sl > cur_sl:
+                        pos["stop_loss"] = cand_sl
+                        notify_supervisor_action(pos["product_id"], pos["side"], sup)
+                        logger.info(
+                            "[Spark On-Demand TIGHTEN_STOP] %s %s stop tightened to %s (%s%% conf): %s",
+                            pos["side"], pos["product_id"], cand_sl, conf, reason_txt,
+                        )
+                else:
+                    cand_sl = round(cur_p * (1.0 + tight_pct), 6)
+                    if cur_sl == 0.0 or cand_sl < cur_sl:
+                        pos["stop_loss"] = cand_sl
+                        notify_supervisor_action(pos["product_id"], pos["side"], sup)
+                        logger.info(
+                            "[Spark On-Demand TIGHTEN_STOP] %s %s stop tightened to %s (%s%% conf): %s",
+                            pos["side"], pos["product_id"], cand_sl, conf, reason_txt,
+                        )
 
         pos["spark_rationale"] = json.dumps(full_report_obj)
         pos["spark_conviction"] = conf

@@ -44,6 +44,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "symbol_cooldown_sec": 5400,
     "spark_gate_enabled": True,
     "spark_eval_interval_sec": 90,
+    "spark_supervisor_interval_sec": 150,
+    "spark_supervisor_grace_sec": 60,
     "strategies": {
         "VCP_MINERVINI": {
             "id": "VCP_MINERVINI",

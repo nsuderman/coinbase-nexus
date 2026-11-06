@@ -2657,12 +2657,14 @@ class AlgoTraderEngine:
                             report["executed"] += 1
 
                 hold_age_s = now_ts - float(pos.get("opened_at") or 0.0)
+                supervisor_interval_s = float(self.config.get("spark_supervisor_interval_sec") or 150.0)
+                supervisor_grace_s = float(self.config.get("spark_supervisor_grace_sec") or 60.0)
 
-                # DGX Spark AI Position Supervisor (evaluates open positions after 30s to detect momentum stalls/reversals)
+                # DGX Spark AI Position Supervisor (evaluates open positions after grace period, default every 150s)
                 if (
                     self.config.get("spark_gate_enabled", True)
-                    and hold_age_s >= 30.0
-                    and (now_ts - self._last_supervisor_ts_by_pid.get(pos["product_id"], 0.0) >= 60.0)
+                    and hold_age_s >= supervisor_grace_s
+                    and (now_ts - self._last_supervisor_ts_by_pid.get(pos["product_id"], 0.0) >= supervisor_interval_s)
                 ):
                     self._last_supervisor_ts_by_pid[pos["product_id"]] = now_ts
                     try:

@@ -2755,7 +2755,7 @@ class AlgoTraderEngine:
                 else (
                     (1.15 if "SWEEP" in str(cand.get("regime") or "") else 1.0)
                     if is_chop_scalp_cand
-                    else (1.85 if is_dead_trough_utc else (1.60 if is_us_open_window else (1.50 if is_dead_overnight_utc else 1.20)))
+                    else (1.25 if is_dead_trough_utc else (1.60 if is_us_open_window else (1.20 if is_dead_overnight_utc else 1.15)))
                 )
             )
             illiquid = (
@@ -2788,21 +2788,21 @@ class AlgoTraderEngine:
             cand_vel_1h = float(cand.get("velocity_15m_pct") or 0.0)
             cand_vel_2h = float(cand.get("velocity_2h_pct") or 0.0)
             # Multi-Timeframe Alignment + VCP vs Non-VCP Anti-Chase Gate (calibrated for 15m structural candles: 2.25h EMA9, 7.5h VWAP):
-            # Confirmed VCP setups can break out up to 1.35% from 15m EMA9 (Z <= 1.90, RSI 30-70).
-            # Non-VCP momentum setups must be within 1.15% of 15m EMA9 and 2.10% of 7.5h VWAP (Z <= 1.65, RSI 32.5-67.5, Conviction >= 60, RVOL >= 1.20x).
+            # Confirmed VCP setups can break out up to 1.45% from 15m EMA9 (Z <= 2.05, RSI 28-72).
+            # Non-VCP momentum setups must be within 1.30% of 15m EMA9 and 2.35% of 7.5h VWAP (Z <= 1.85, RSI 30-70, Conviction >= 55, RVOL >= 1.15x-1.25x).
             cand_vwap_dev = abs(float(cand.get("vwap_dev_pct") or 0.0))
             cand_ema9_dist = abs(float(cand.get("ema9_dist_pct") or 0.0))
             cand_obi = float(cand.get("obi_pct") or 0.0)
             cand_tape = float(cand.get("tape_delta_pct") or 0.0)
             req_conv_thresh = max(min_alpha, 72.0 if is_us_open_window else min_alpha)
-            max_ema9_dist = 1.35 if is_vcp_cand else 1.15
-            max_vwap_dev = 2.40 if is_vcp_cand else 2.10
-            max_entry_z = 1.90 if is_vcp_cand else 1.65
-            max_entry_rsi = 70.0 if is_vcp_cand else 67.5
-            min_entry_rsi = 30.0 if is_vcp_cand else 32.5
+            max_ema9_dist = 1.45 if is_vcp_cand else 1.30
+            max_vwap_dev = 2.60 if is_vcp_cand else 2.35
+            max_entry_z = 2.05 if is_vcp_cand else 1.85
+            max_entry_rsi = 72.0 if is_vcp_cand else 70.0
+            min_entry_rsi = 28.0 if is_vcp_cand else 30.0
             orderflow_opposed = False if (is_vcp_cand or is_chop_scalp_cand) else (
-                (side == "LONG" and (cand_obi < -10.0 or cand_tape < -10.0 or (cand_obi + cand_tape) < 5.0))
-                or (side == "SHORT" and (cand_obi > 10.0 or cand_tape > 10.0 or (cand_obi + cand_tape) > -5.0))
+                (side == "LONG" and (cand_obi < -15.0 or cand_tape < -15.0 or (cand_obi + cand_tape) < -5.0))
+                or (side == "SHORT" and (cand_obi > 15.0 or cand_tape > 15.0 or (cand_obi + cand_tape) > 5.0))
             )
             exhausted = (
                 orderflow_opposed
@@ -2814,20 +2814,20 @@ class AlgoTraderEngine:
                     side == "LONG"
                     and (
                         cand_rsi > max_entry_rsi
-                        or cand_rsi < 48.0
+                        or cand_rsi < 42.0
                         or cand_z > max_entry_z
-                        or cand_z < 0.0
-                        or (cand_vel_1h <= -0.35 and cand_vel_2h <= 0.0)
+                        or cand_z < -0.65
+                        or (cand_vel_1h <= -0.45 and cand_vel_2h <= -0.15)
                     )
                 )
                 or (
                     side == "SHORT"
                     and (
                         cand_rsi < min_entry_rsi
-                        or cand_rsi > 52.0
+                        or cand_rsi > 58.0
                         or cand_z < -max_entry_z
-                        or cand_z > 0.0
-                        or (cand_vel_1h >= 0.35 and cand_vel_2h >= 0.0)
+                        or cand_z > 0.65
+                        or (cand_vel_1h >= 0.45 and cand_vel_2h >= 0.15)
                     )
                 )
             )
@@ -2835,16 +2835,21 @@ class AlgoTraderEngine:
                 now_ts - self.last_squeeze_ts_by_side.get(side, 0.0) < 600.0
             )
             same_side_crypto_cap = is_crypto_cand and (crypto_by_side.get(side, 0) >= 3)
-            in_chop = False if is_chop_scalp_cand else (
-                cand_hmm == "CHOP"
-                or cand_er < (0.24 if not is_crypto_cand else 0.26)
-                or cand_hmm_conf < 60.0
-                or (is_crypto_cand and macro_hmm == "CHOP" and (cand_hmm_conf < 72.0 or cand_er < 0.26))
+            is_strong_breakout = (
+                strat_id == "VOL_BREAKOUT_PERP"
+                and cand["conviction_abs"] >= 58.0
+                and cand_er >= 0.22
             )
-            idiosyncratic_trend = (not is_crypto_cand) or (cand_hmm_conf >= 85.0 and cand_er >= 0.30)
+            in_chop = False if (is_chop_scalp_cand or is_strong_breakout) else (
+                cand_hmm == "CHOP"
+                or cand_er < (0.22 if not is_crypto_cand else 0.24)
+                or cand_hmm_conf < 55.0
+                or (is_crypto_cand and macro_hmm == "CHOP" and (cand_hmm_conf < 70.0 or cand_er < 0.25))
+            )
+            idiosyncratic_trend = (not is_crypto_cand) or is_strong_breakout or (cand_hmm_conf >= 80.0 and cand_er >= 0.28)
             regime_mismatch = False if is_chop_scalp_cand else (
-                (side == "LONG" and (cand_hmm != "BULL" or (macro_hmm == "BEAR" and not idiosyncratic_trend)))
-                or (side == "SHORT" and (cand_hmm != "BEAR" or (macro_hmm == "BULL" and not idiosyncratic_trend)))
+                (side == "LONG" and ((cand_hmm != "BULL" and not is_strong_breakout) or (macro_hmm == "BEAR" and not idiosyncratic_trend)))
+                or (side == "SHORT" and ((cand_hmm != "BEAR" and not is_strong_breakout) or (macro_hmm == "BULL" and not idiosyncratic_trend)))
                 or exhausted
             )
             if cand["price"] <= 0:
@@ -3041,36 +3046,36 @@ class AlgoTraderEngine:
                 cur_is_vcp = bool(snap_cur.get("is_vcp")) or str(snap_cur.get("regime") or "").startswith("VCP_MINERVINI")
                 cur_ema9_dist = abs(float(snap_cur.get("ema9_dist_pct") or 0.0))
                 cur_vwap_dev = abs(float(snap_cur.get("vwap_dev_pct") or 0.0))
-                spark_req_alpha = min_alpha if cur_is_vcp else max(64.0, min_alpha)
-                spark_max_ema9 = 0.85 if cur_is_vcp else 0.50
-                spark_max_vwap = 1.85 if cur_is_vcp else 1.35
-                spark_max_z = 1.90 if cur_is_vcp else 1.45
-                spark_max_rsi = 70.0 if cur_is_vcp else 64.0
-                spark_min_rsi = 30.0 if cur_is_vcp else 36.0
+                spark_req_alpha = min_alpha if cur_is_vcp else max(min_alpha, 56.0)
+                spark_max_ema9 = 1.05 if cur_is_vcp else 0.85
+                spark_max_vwap = 2.15 if cur_is_vcp else 1.85
+                spark_max_z = 2.05 if cur_is_vcp else 1.85
+                spark_max_rsi = 72.0 if cur_is_vcp else 70.0
+                spark_min_rsi = 28.0 if cur_is_vcp else 30.0
                 spark_rvol = float(snap_cur.get("relative_volume") or snap_cur.get("rvol") or 1.0)
                 spark_exhausted = (
                     spark_rvol > 2.80
                     or cur_ema9_dist > spark_max_ema9
                     or cur_vwap_dev > spark_max_vwap
-                    or abs(cur_vel_2h) > 4.20
+                    or abs(cur_vel_2h) > 4.50
                     or (
                         act == "LONG"
                         and (
                             cur_rsi > spark_max_rsi
-                            or cur_rsi < 48.0
+                            or cur_rsi < 42.0
                             or cur_z > spark_max_z
-                            or cur_z < 0.0
-                            or (cur_vel_1h <= -0.15 and cur_vel_2h <= 0.0)
+                            or cur_z < -0.65
+                            or (cur_vel_1h <= -0.45 and cur_vel_2h <= -0.15)
                         )
                     )
                     or (
                         act == "SHORT"
                         and (
                             cur_rsi < spark_min_rsi
-                            or cur_rsi > 52.0
+                            or cur_rsi > 58.0
                             or cur_z < -spark_max_z
-                            or cur_z > 0.0
-                            or (cur_vel_1h >= 0.15 and cur_vel_2h >= 0.0)
+                            or cur_z > 0.65
+                            or (cur_vel_1h >= 0.45 and cur_vel_2h >= 0.15)
                         )
                     )
                 )
@@ -3079,23 +3084,24 @@ class AlgoTraderEngine:
                     now_ts - self.last_squeeze_ts_by_side.get(act, 0.0) < 600.0
                 )
                 spark_dir_cap = is_crypto_spk and (crypto_by_side.get(act, 0) >= 3)
-                spark_in_chop = (
+                spark_is_strong_move = conv >= 60.0 and abs(cur_alpha) >= 56.0 and cur_er >= 0.22
+                spark_in_chop = False if spark_is_strong_move else (
                     cur_hmm == "CHOP"
-                    or cur_er < (0.24 if not is_crypto_spk else 0.26)
-                    or cur_hmm_conf < 60.0
-                    or (is_crypto_spk and macro_hmm == "CHOP" and (cur_hmm_conf < 72.0 or cur_er < 0.26))
+                    or cur_er < (0.22 if not is_crypto_spk else 0.24)
+                    or cur_hmm_conf < 55.0
+                    or (is_crypto_spk and macro_hmm == "CHOP" and (cur_hmm_conf < 70.0 or cur_er < 0.25))
                 )
-                spark_idiosyncratic = (not is_crypto_spk) or (cur_hmm_conf >= 85.0 and cur_er >= 0.30)
+                spark_idiosyncratic = (not is_crypto_spk) or spark_is_strong_move or (cur_hmm_conf >= 80.0 and cur_er >= 0.28)
                 spark_regime_mismatch = (
-                    (act == "LONG" and (cur_hmm != "BULL" or (macro_hmm == "BEAR" and not spark_idiosyncratic)))
-                    or (act == "SHORT" and (cur_hmm != "BEAR" or (macro_hmm == "BULL" and not spark_idiosyncratic)))
+                    (act == "LONG" and ((cur_hmm != "BULL" and not spark_is_strong_move) or (macro_hmm == "BEAR" and not spark_idiosyncratic)))
+                    or (act == "SHORT" and ((cur_hmm != "BEAR" and not spark_is_strong_move) or (macro_hmm == "BULL" and not spark_idiosyncratic)))
                     or spark_exhausted
                 )
                 alpha_conflict = (
                     (act == "LONG" and cur_alpha < spark_req_alpha)
                     or (act == "SHORT" and cur_alpha > -spark_req_alpha)
                 )
-                if conv < max(62.0, spark_req_alpha) or abs(cur_alpha) < spark_req_alpha:
+                if conv < max(min_alpha, 55.0) or abs(cur_alpha) < spark_req_alpha:
                     spark_info["status"] = "BELOW_THRESHOLD"
                 elif status_by_pid.get(pid) == "LOW_LIQUIDITY":
                     spark_info["status"] = "LOW_LIQUIDITY"

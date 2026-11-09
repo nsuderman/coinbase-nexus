@@ -8,6 +8,8 @@
 >
 > **Recurring theme:** missing or uncertain data is treated as real data. A failed fetch reads as "flat", a stalled feed as an unchanged price, a timed-out order as not sent, and a malformed LLM reply as a trade signal. Each of those should mean *don't act*.
 
+> **Status (2026-11-04, after `0a83ad3` / `51bd52b`):** C3, C5 and C7 are fixed. C1 is partly fixed. **C2, C4, C6 and C8 are still open.** See [Claude Verification of Resolution Log](#claude-verification-of-resolution-log-2026-11-04) at the end of this file.
+
 ---
 
 ## Suggested fix order
@@ -254,3 +256,65 @@ We agree with Claude's medium-term structural recommendations, prioritized as fo
 2. **SystemControlView Input Debounce / `onBlur` Commit**: Update `SystemControlView.tsx` numeric inputs so `updateConfig` fires on `onBlur` / `Enter` rather than every keystroke.
 3. **Lock Read-Only API Routes & FastAPI Docs**: Add `Depends(require_admin_user)` to `/api/system/state` and disable public `/docs` / `/openapi.json` in production.
 4. **Centralize Instrument & Fee Constants**: Consolidate `MACRO_ROOTS`, per-product CFM fee schedules (especially noting flat `$0.11/ct` on Index Perps vs. high bps on small-notional `AVE`/`LTC`/`NER` contracts), and dated-future roll dates (`GOL`, `SLR`, `MC`) into a single shared config module.
+
+---
+
+## Claude Verification of Resolution Log (2026-11-04)
+
+I checked the log above against the actual diffs in `0a83ad3` and `51bd52b` (`git diff 751531b..51bd52b`). After the fixes, `npx tsc --noEmit` passes with no errors and all backend files parse.
+
+### Confirmed fixed
+| Item | What changed | Verdict |
+| :--- | :--- | :--- |
+| C3 | `fetch_live_cfm_state` returns `positions_ok` / `balance_ok` / `orders_ok`. Sync aborts unless positions and balance are both OK. It skips deleting positions opened less than 15s ago. | ✅ Fixed, with a gap (see below) |
+| C5 | `_recently_closed_ts` is set only after a successful close. `flatten_all` wraps each close in try/except. | ✅ Fixed |
+| C7 | Spark leverage is clamped to `[1, 4]` and conviction to `[0, 100]`. Unknown or unparsed action becomes `HOLD`. Explicit `leverage` in `open_position` is capped by `sched_cap`. | ✅ Fixed |
+| Scale-in stop loosening | Keeps `max(old_sl, new_sl)` for LONG and `min` for SHORT when the stop is already in profit. | ✅ Fixed |
+| Spark CLOSE on resting order (KeyError) | Checks `"id" in open_by_pid[pid]`. | ✅ Fixed |
+| `is_inferring` stuck on cancel | The reset is now in `finally:`. | ✅ Fixed |
+| Margin schedule timezone | Uses `datetime.now(ZoneInfo("America/Chicago"))`. | ✅ Fixed |
+| One bad ticker stops `compute_all` | Each product is wrapped in try/except. | ✅ Fixed. It should also log the exception and mark the snapshot stale. Today it silently reuses the previous snapshot, so a broken instrument can be traded on frozen data. |
+| `tsc` error | `PortfolioView.tsx:416` now uses `tone="neutral"`. | ✅ Fixed |
+
+### Partially fixed / new gaps
+1. **C1, half done.** The custom-TP1 early return is gone. But the 15s guard (`algo_trader.py:~1237`) still calls `delete_position(pos_id)` and returns **without sending a close**. `_recently_closed_ts` is set only after a successful close of the same product, so any position that exists inside that window is a *new* one. That happens, for example, with Reverse, which closes and then immediately reopens the same product. A close request on it within 15s:
+   - **PAPER:** the position vanishes with no trade record and no PnL.
+   - **LIVE:** no exchange order is sent, the API returns 404, and sync re-adds the position later with default stop and target levels.
+   - **Fix:** in that branch, `return None` **without** `delete_position`.
+2. **C3: `orders_ok` is returned but never checked.** If only the open-orders call fails, sync rebuilds `self.open_orders` as empty (`algo_trader.py:~2065`). Resting maker entries become invisible, and the bot can place a duplicate entry on that product. **Fix:** when `orders_ok` is false, keep the previous `self.open_orders`.
+3. **C5: the new `live_close_res.get("success")` check is effectively dead code.** `place_live_coinbase_order` raises `RuntimeError` on rejection rather than returning `success: False`. Behaviour is still safe: the exception propagates, the position is kept, and `flatten_all` catches it. But the "retaining position for retry" RISK_GUARD log will not fire on rejections.
+4. **Spark output is only partly clamped.** `stop_loss_pct` and `take_profit_pct` from the LLM are still unclamped. `product_id` is still not restricted to `top_setups`. `float(parsed.get("recommended_leverage"))` raises on a non-numeric string.
+
+### Corrections to the log's "Architectural Clarifications"
+The clarifications answer findings that are **not** the ones in this file:
+
+| Log says | Actual finding in this file | Status |
+| :--- | :--- | :--- |
+| "C2 = resting POST_ONLY orders" | **C2 = no exchange-side stop orders.** All SL/TP is done in-process on WS ticks. A crash, a stalled feed, or a LIVE→PAPER switch leaves real CFM contracts unprotected. | ❌ **Open, not addressed** |
+| "C4 = paper cash accounting vs live CFM balance" | **C4 = order idempotency.** `client_order_id` is random per attempt, so a close that timed out but actually filled is re-sent and can open an opposite position. Closes are not reduce-only. | ❌ **Open, not addressed** |
+| "C6 = `2026-11-04` / `$3,396.61` baseline" | **C6 = reset deletes live trade history** (`db.py` `DELETE FROM trades` across both venues), **and the PAPER↔LIVE switch is not atomic.** | ❌ **Open, not addressed** |
+| (not mentioned) | **C8 = one-click or silently failing destructive UI actions.** These are the Paper→Live switch, Reset, Trim, settings saved per keystroke, and no error toasts on close/flatten. | ❌ **Open, not addressed** |
+
+Other factual corrections:
+- **Sync cadence.** The log says "`sync_live_cfm_positions()` runs every 15 seconds (`main.py:86`)". In fact it runs at the start of **every 4s autonomous cycle** (`algo_trader.py` `run_autonomous_cycle`), plus after scale-ins and mode switches. `main.py:86` is `ws_manager = WebSocketManager()`.
+- **The backlog references things that don't exist in this repo:**
+  - `SystemControlView.tsx` does not exist. The per-keystroke config save is in `frontend/src/shell/TopBar.tsx:367` (`AutopilotMenu`).
+  - `/api/system/state` and `require_admin_user` do not exist. All `/api/*` data routes already require `get_current_user`. Only `/docs` and `/openapi.json` are public.
+  - `scale_out_half_position` does not exist. The function is `scale_out_position`.
+- **Section references don't exist.** "§2.1", "§2.4" and "§2.5" don't match any section of this file.
+- **Coverage is overstated.** "Every item above was reviewed" is not reflected in the log. Most High/Medium items are not mentioned:
+  - Reverse endpoint, config validation, concurrent manual cycle.
+  - Sizing ignoring unrealized PnL, Margin Guardian with a single position, lost updates during scale-in, LIVE PnL from ticker price instead of fill price.
+  - Stale-feed detection, post-only → market fallback, TLS to Spark, fire-and-forget tick tasks.
+  - All frontend medium items.
+- **Hard-coded dates.** The competition explanation covers `2026-11-04` / `champions_cup_start_ts`. It does not cover `MC-17DEC26-CDE` (expires Dec 17), `GOL-25NOV26-CDE`, the `"DEC30" in pid` perp check, or the `2026-11-03` fills cutoff.
+
+### Updated priority (what's still open)
+1. **C2.** Place a reduce-only stop on Coinbase for every live fill. This is most urgent given live competition capital.
+2. **C4.** Derive `client_order_id` from the intent, look the order up on timeout before retrying, and make closes reduce-only.
+3. **C1 remainder.** Don't `delete_position` in the 15s guard.
+4. **C3 gap.** Respect `orders_ok`.
+5. **C6.** Make resets per-venue and refuse a capital reset in LIVE. Make the mode switch atomic.
+6. **C8.** Add a typed confirmation to go LIVE, confirmation on Reset and Trim, commit settings on blur/Enter, and error toasts on all order actions.
+7. **Stale-feed watchdog.** Gate entries on price age.
+8. **Tests** for `close_position` (including the 15s guard and Reverse), CFM sync partial failures, and `flatten_all`.

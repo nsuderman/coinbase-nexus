@@ -13,17 +13,7 @@ Autonomous Coinbase Spot & Derivatives AI Trading Terminal powered by **FastAPI*
 
 ## Architecture & Core Modules
 
-```mermaid
-flowchart LR
-  UI["React + TypeScript Terminal (frontend/)"] <-->|"REST + WebSockets"| API["FastAPI Server (backend/main.py)"]
-  API --> AUTH["Google OAuth (backend/auth.py)"]
-  API --> QE["Quant Signal Engine (backend/quant_engine.py)"]
-  API --> AT["Algo Execution Engine (backend/algo_trader.py)"]
-  API --> LLM["Local LLM Service (backend/spark_service.py)"]
-  AT --> CB["Coinbase Advanced Trade (backend/coinbase_client.py)"]
-  AT --> DB["Persistence Layer (backend/db.py)"]
-  AT --> TG["Telegram Alerts (backend/telegram_alerts.py)"]
-```
+![Architecture Diagram](assets/architecture.png)
 
 | Module | Responsibility |
 | :--- | :--- |
